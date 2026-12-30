@@ -12,15 +12,16 @@
 // The audit records are the last statement of the transaction, through the audit interface's manual shape, as in `approve.ts`.
 import type { PoolClient } from "pg";
 import { memberOfScope } from "../authz/pdp.js";
-import { rlsSettingsOf } from "../authz/context.js";
-import { actions, pageActor, withAuditRetries, type ActionId, type AuditActor, type AuditEntry } from "../audit/index.js";
+import { rlsSettingsOf, type RequestCtx } from "../authz/context.js";
+import { actions, mcpActor, pageActor, withAuditRetries, type ActionId, type AuditActor, type AuditEntry } from "../audit/index.js";
 import type { Audit, AppendedHead } from "../audit/index.js";
 import type { PageSession } from "../auth/sessions.js";
 import type { Clock } from "../clock.js";
 import type { KeyService } from "../crypto/key-service.js";
-import type { Directory } from "../directory/types.js";
+import type { Directory, PersonHandle } from "../directory/types.js";
 import { stewardScopesOf } from "../directory/stewards.js";
 import type { KeyringStore } from "../keyring/store.js";
+import { record, type ReadEntry } from "./read-log.js";
 import type { SealedRow } from "./store.js";
 import { transitionVersion, type TransitionApplyCtx, type TransitionDeps } from "./transition.js";
 import type { WrapState } from "./wrap-spec.js";
@@ -34,14 +35,18 @@ export interface RejectDeps {
   audit: Pick<Audit, "beginFloor" | "append" | "afterCommit" | "newActionId">;
 }
 
-export interface RejectInput {
+interface RejectTarget {
   versionId: string;
-  /** The proposal reference the form carried. */
+  /** The proposal reference the form carried, or the one `brain_reject` read with its access check. */
   proposalRef: string;
-  session: PageSession;
   orgId: string;
   privateScopeId: string;
 }
+/**
+ * Who rejects comes from a verified context only: the page session, or the request context of `brain_reject`. The tool returns the version, so its read is
+ * recorded in the same transaction (REQ-SEC-070 item 1); a page returns none.
+ */
+export type RejectInput = RejectTarget & ({ session: PageSession } | { caller: RequestCtx; read: ReadEntry });
 
 export interface RejectDeclassificationInput {
   /** The request's own ID (the reference of the page). */
@@ -119,9 +124,8 @@ export async function retryOnDeadlock<T>(attempt: () => Promise<T>): Promise<T> 
 export const rejectVersion = (deps: RejectDeps, input: RejectInput): Promise<RejectResult> => retryOnDeadlock(() => withAuditRetries(() => attemptReject(deps, input)));
 
 async function attemptReject(deps: RejectDeps, input: RejectInput): Promise<RejectResult> {
-  const { session } = input;
-  const person = session.handle;
-  const actor: AuditActor = pageActor(session);
+  const person = "session" in input ? input.session.handle : (input.caller.person as PersonHandle);
+  const actor: AuditActor = "session" in input ? pageActor(input.session) : mcpActor(input.caller);
   const floorRead = await deps.audit.beginFloor();
   let head: AppendedHead | undefined;
 
@@ -154,6 +158,7 @@ async function attemptReject(deps: RejectDeps, input: RejectInput): Promise<Reje
         const done = (await tx.query<{ ok: boolean }>("select witan_reject_version($1, $2) as ok", [row.id, at])).rows[0]?.ok;
         if (!done) throw new RejectRefused();
         const cascade = await systemRejectCascade(tx, ctx, { root: row.id, actionId, cause: "source_removed", at });
+        if ("read" in input) await record(tx, person, [input.read]);
         // The last statement on the client (the interface refuses any other after it, but the commit).
         head = await deps.audit.append(tx, floorRead, [actions.versionReject({ actor, actionId, returned: row.id, targetScope: row.targetScopeId as string }), ...cascade]);
       },

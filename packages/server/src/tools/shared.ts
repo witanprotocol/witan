@@ -6,6 +6,7 @@
 import type { Pool } from "pg";
 import { establishContext, ContextRejected, failureClass, type ContextDeps, type Needs, type RequestCtx } from "../authz/context.js";
 import { checkVersions } from "../authz/pep.js";
+import type { Audit } from "../audit/index.js";
 import type { Clock } from "../clock.js";
 import type { Config } from "../config.js";
 import type { TransitionDeps } from "../items/transition.js";
@@ -29,8 +30,10 @@ export interface ToolDeps {
   labels: Config["labels"];
   /** An enforcement-point deny on a version the search had already filtered in: an invariant violation, raised for the operator (never to the caller). */
   alarm: (a: SearchAlarm) => void;
-  /** The transition pool and bounds, for the tools that change a version's state (`brain_propose`; approve and reject later). Absent: those answer `unavailable`. */
+  /** The transition pool and bounds, for the tools that change a version's state (`brain_propose`, `brain_reject`). Absent: those answer `unavailable`. */
   transition?: Pick<TransitionDeps, "pool" | "bounds" | "step" | "monotonicMs" | "report">;
+  /** The audit append path, for the tools whose action is audited (`brain_reject`). Absent: those answer `unavailable`. */
+  audit?: Pick<Audit, "beginFloor" | "append" | "afterCommit" | "newActionId">;
   /**
    * The pool of the change check (`unchangedOf`): its own small pool, so a request that holds a connection of the main pool never waits for a second one
    * of it to ask whether its row moved (Cass R3-1). Absent: the main pool is used (tests that build no pool of their own).

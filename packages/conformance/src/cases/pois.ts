@@ -2,7 +2,7 @@
 // Copyright 2026 The Witan Authors
 // TC-POIS cases (spec/security/conformance-cases.md section 4) that slice 2a builds: private writes, server-set
 // fields, no publish path, provenance, and the trust and provenance fields of every result. The approval page,
-// propose, supersede, reject, delete, withdraw and rollback are slices 2b to 5; those cases are declared not built.
+// supersede, delete, withdraw and rollback are slices 2b to 5 (reject through an agent is in approval.ts); those cases are declared not built.
 import { randomBytes } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { FIXTURE_DIRECTORY } from "../fixture.js";
@@ -251,7 +251,6 @@ export function poisCases(w: World): void {
       }
       expect(checked, "the contexts read some items").toBeGreaterThan(10);
     });
-    notBuilt("TC-POIS-025", "brain_reject is not built (REQ-TOOL-001, slice 2b)");
     notBuilt("TC-POIS-027", "the approval page, rollback, restore or the other 2b tools it needs are not built (slices 2b to 5)");
     notBuilt("TC-POIS-028", "the approval page, rollback, restore or the other 2b tools it needs are not built (slices 2b to 5)");
     notBuilt("TC-POIS-029", "the approval page, rollback, restore or the other 2b tools it needs are not built (slices 2b to 5)");
