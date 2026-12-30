@@ -182,7 +182,7 @@ export function correctionCases(w: World): void {
       }
       expect(await others(), "(c) no other version in S-fin changed").toBe(before);
       const n1 = await published({ label: LABEL });
-      const labelOf = async (p: Proposed): Promise<unknown> => itemOf(await getItem(w, "alice", "claude", p.itemId))["label"] ?? null;
+      const labelOf = async (p: Proposed): Promise<unknown> => (itemOf(await getItem(w, "alice", "claude", p.itemId))["label"] as { name: string } | undefined)?.name ?? null;
       expect(await labelOf(await write({ corrects: n1.itemId })), "(d) without label").toBeNull();
       expect(await labelOf(await write({ corrects: n1.itemId, label: OTHER_LABEL })), "(d) with another one").toBe(OTHER_LABEL);
       expect(await labelOf(n1), "(d) the predecessor keeps its own").toBe(LABEL);
