@@ -211,8 +211,14 @@ describe("witan restore and the sealed directory", () => {
       // Bound after the backup: the keyring has its entry, the restored record does not hold it.
       const later = credId();
       await x.ringPool.query("insert into builtin_lookup (mac, person_handle) values ($1, $2)", [credentialMac(keys, later), ben]);
+      const revisions = async (): Promise<string[]> => (await x.ringPool.query("select revision from builtin_lookup")).rows.map((row) => row.revision as string);
+      const before = await revisions();
       const r = await restore(x);
       expect(r.code).not.toBe(1);
+      // A restored keyring brings back the revisions of its backup, so the restore gives every entry it keeps a new one (#63).
+      const after = await revisions();
+      expect(new Set(after).size).toBe(4);
+      expect(after.filter((v) => before.includes(v))).toEqual([]);
       const e = await entries(x);
       expect(e.get(credentialMac(keys, kept).toString("hex"))).toBe(ben);
       expect(e.has(credentialMac(keys, later).toString("hex"))).toBe(false);
