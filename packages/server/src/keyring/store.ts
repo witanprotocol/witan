@@ -157,11 +157,22 @@ export interface AuditStartMarker {
   tag: Buffer;
 }
 
+/** A read audit period key, wrapped by the shared key of `epoch` (REQ-CRYPT-074). `week` is its Monday, `YYYY-MM-DD`. */
+export interface ReadAuditKeyRecord {
+  keyId: string;
+  week: string;
+  wrapped: Buffer;
+  epoch: number;
+}
+
 /** Which wrapping key a new data key wrap is counted against (REQ-CRYPT-023). */
 export type WrapCounter = { person: { handle: string; version: number } } | { epoch: number };
 
 const KEYRING_LOCK = 7_340_002;
 const SIGNING_KEY_LOCK = 7_340_003;
+const READ_AUDIT_KEY_LOCK = 7_340_004;
+/** A wrapping key is replaced before this many uses (REQ-CRYPT-023). */
+const MAX_KEY_USES = 2 ** 31;
 
 export class KeyringStore {
   protected constructor(protected readonly pool: pg.Pool) {}
@@ -193,9 +204,9 @@ export class KeyringStore {
       `select (exists (select 1 from person_keys) or exists (select 1 from item_data_keys) or exists (select 1 from signing_keys)) as any`,
     );
     if (rows[0]?.any === true) return true;
-    // REQ-CRYPT-120 item 4: a lookup entry, a floor or the sealed directory marker without an org key is a lost keyring too. A keyring that has not run its
+    // REQ-CRYPT-120 item 4: a lookup entry, a floor, the sealed directory marker or a read audit key without an org key is a lost keyring too. A keyring that has not run its
     // migration for them yet (the one-time upgrade checks a slice 2b keyring before any 2c migration) holds none.
-    for (const table of ["builtin_lookup", "record_floors", "sealed_directory_marker"]) {
+    for (const table of ["builtin_lookup", "record_floors", "sealed_directory_marker", "read_audit_period_keys"]) {
       const present = await this.pool.query<{ t: string | null }>("select to_regclass($1) as t", [`public.${table}`]);
       if (present.rows[0]?.t && (await this.pool.query(`select 1 from ${table} limit 1`)).rowCount !== 0) return true;
     }
@@ -548,6 +559,76 @@ export class KeyringStore {
   /** Removes every wrap of a data key: only for a version that was never stored, or an erasure. Never from a transition (Cass C1). */
   async deleteDataKey(dekId: string): Promise<void> {
     await this.pool.query("delete from item_data_keys where dek_id = $1", [dekId]);
+  }
+
+  /**
+   * Reserves `uses` seals under a period key of this week and returns the key (REQ-CRYPT-023, 074). With none that has room, `make` gives a new one for the
+   * current shared epoch, stored with its `created` entry in one transaction under a lock: of two first requests of a week, the second finds the key of the first.
+   */
+  async reserveReadAuditKey(week: string, uses: number, make: (epoch: number) => ReadAuditKeyRecord, created: { at: Date; orgId: string }): Promise<ReadAuditKeyRecord> {
+    const reserve = async (db: Pick<PoolClient, "query">): Promise<ReadAuditKeyRecord | null> => {
+      const { rows } = await db.query<{ key_id: string; week: string; wrapped: Buffer; epoch: number }>(
+        `update read_audit_period_keys set use_count = use_count + $2
+          where key_id = (select key_id from read_audit_period_keys where week = $1::date and use_count + $2 < $3 order by key_id limit 1) and use_count + $2 < $3
+          returning key_id, week::text, wrapped, epoch`,
+        [week, uses, MAX_KEY_USES],
+      );
+      const r = rows[0];
+      return r ? { keyId: r.key_id, week: r.week, wrapped: r.wrapped, epoch: r.epoch } : null;
+    };
+    const there = await reserve(this.pool);
+    if (there) return there;
+    const c = await this.pool.connect();
+    let broken = false;
+    try {
+      await c.query("begin");
+      await c.query("select pg_advisory_xact_lock($1)", [READ_AUDIT_KEY_LOCK]);
+      let key = await reserve(c);
+      if (!key) {
+        const epoch = (await c.query<{ epoch: number }>("select epoch from shared_epochs order by epoch desc limit 1")).rows[0]?.epoch;
+        if (epoch === undefined) throw new Error("no shared key epoch");
+        key = make(epoch);
+        await c.query("insert into read_audit_period_keys (key_id, week, wrapped, epoch, use_count) values ($1, $2::date, $3, $4, $5)", [key.keyId, key.week, key.wrapped, key.epoch, uses]);
+        await c.query("update shared_epochs set wrap_count = wrap_count + 1 where epoch = $1", [epoch]);
+        await writeKeyLog(c, { event: "created", at: created.at, keyId: key.keyId, orgId: created.orgId, trigger: "read" });
+      }
+      await c.query("commit");
+      return key;
+    } catch (e) {
+      await c.query("rollback").catch(() => {
+        broken = true;
+      });
+      throw e;
+    } finally {
+      c.release(broken);
+    }
+  }
+
+  /** The period key of this ID, or null when the keyring holds none. */
+  async readAuditKey(keyId: string): Promise<ReadAuditKeyRecord | null> {
+    const { rows } = await this.pool.query<{ key_id: string; week: string; wrapped: Buffer; epoch: number }>("select key_id, week::text, wrapped, epoch from read_audit_period_keys where key_id = $1", [keyId]);
+    const r = rows[0];
+    return r ? { keyId: r.key_id, week: r.week, wrapped: r.wrapped, epoch: r.epoch } : null;
+  }
+
+  /** Destroys the period keys whose records have all passed their retention, with one key log entry for each (REQ-CRYPT-044, 074). The database decides which. */
+  async destroyExpiredReadAuditKeys(at: Date): Promise<number> {
+    const c = await this.pool.connect();
+    let broken = false;
+    try {
+      await c.query("begin");
+      const { rows } = await c.query<{ key_id: string }>("select witan_read_audit_destroy_keys() as key_id");
+      for (const r of rows) await writeKeyLog(c, { event: "destroyed", at, keyId: r.key_id, trigger: "periodic", reason: "retention" });
+      await c.query("commit");
+      return rows.length;
+    } catch (e) {
+      await c.query("rollback").catch(() => {
+        broken = true;
+      });
+      throw e;
+    } finally {
+      c.release(broken);
+    }
   }
 
   // The sealed directory (REQ-CRYPT-111, 128, 129). Every statement below is parameterised and returns no value of a lookup entry in an error.

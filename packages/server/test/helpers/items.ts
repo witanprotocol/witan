@@ -8,6 +8,7 @@ import type { KeyService } from "../../src/crypto/key-service.js";
 import { ID_PREFIXES, mintId } from "../../src/ids.js";
 import { makeIntegrityReporter } from "../../src/items/integrity.js";
 import { sealVersion, type ItemBody, type OpenContext } from "../../src/items/sealing.js";
+import { ReadAudit, type ReadAuditSink } from "../../src/items/read-audit.js";
 import { loadSealedRows } from "../../src/items/store.js";
 import type { KeyringStore } from "../../src/keyring/store.js";
 
@@ -81,11 +82,15 @@ export async function seedVersion(k: { keys: KeyService; ring: KeyringStore; poo
 
 export const permitFor = (ref: VersionRef, person: string, agent = "agent-x"): Permit => issuePermit(ref, { personHandle: person, agentClientId: agent });
 
+/** A read audit that keeps nothing, for tests of the layers below and above it (the read audit has its own tests). */
+export const noReadAudit: ReadAuditSink = { write: async () => undefined };
+
 /** An open context over the owner pool for the sealed rows, with the integrity reporter on `app`. */
 export function openContext(k: { keys: KeyService; ring: KeyringStore; pool: Pool; app: Pool; clock: Clock }): OpenContext {
   return {
     keys: k.keys,
     ring: k.ring,
+    audit: new ReadAudit(noReadAudit, { person: "", agent: null, session: "" }),
     loadRows: (ids) => loadSealedRows(k.pool, ids),
     report: makeIntegrityReporter({ pool: k.app, ring: k.ring, clock: k.clock }),
   };

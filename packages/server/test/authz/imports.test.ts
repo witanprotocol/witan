@@ -62,9 +62,10 @@ describe("decrypt and permit structure", () => {
     // the cursor module opens its own sealed pagination cursor (a position and an expiry, no item content), the one-time upgrade (`upgrade/precheck.ts`) opens a person record before the serving store can, and
     // `accounts/store.ts` opens the sealed person record that holds a person's second factors (REQ-CRYPT-111): no item content either.
     // The audit log opens its own sealed detail (`audit/detail.ts`), which holds no item content. The page cursors of the queues and the audit view
-    // (`web/page-cursor.ts`, slice 3 Tasks 13 and 14) hold a position and an expiry, no content.
+    // (`web/page-cursor.ts`, slice 3 Tasks 13 and 14) hold a position and an expiry, no content. The read audit (`items/read-audit.ts`) opens its own
+    // records for the local operator's command: who, when and which version IDs, no content.
     expect(importersOf("crypto/aead.js", "open")).toEqual([
-      "accounts/store.ts", "audit/detail.ts", "crypto/local-provider.ts", "items/sealing.ts", "oauth/signer.ts", "search/cursor.ts", "upgrade/precheck.ts", "web/page-cursor.ts",
+      "accounts/store.ts", "audit/detail.ts", "crypto/local-provider.ts", "items/read-audit.ts", "items/sealing.ts", "oauth/signer.ts", "search/cursor.ts", "upgrade/precheck.ts", "web/page-cursor.ts",
     ]);
   });
 
@@ -97,6 +98,18 @@ describe("decrypt and permit structure", () => {
     expect(/readlog\./.test(projection?.text ?? "")).toBe(false);
   });
 
+  it("versions are opened for a caller only by the tools and the page opener, with the read audit of a request context, which only the two contexts make (REQ-CRYPT-073)", () => {
+    const openers = ["tools/get.ts", "tools/propose.ts", "tools/search.ts", "web/page-open.ts"];
+    expect(importersOf("items/sealing.js", "openVersions")).toEqual(openers);
+    for (const f of FILES.filter((x) => openers.includes(x.path))) {
+      expect([...f.text.matchAll(/\bopenVersions\(/g)].length, f.path).toBe([...f.text.matchAll(/\baudit: ctx\.audit\b/g)].length);
+    }
+    expect(FILES.filter((f) => f.text.includes("new ReadAudit(")).map((f) => f.path).sort()).toEqual(["authz/context.ts", "authz/page.ts"]);
+    // No page, tool or listener reads a record back: only the local operator's command does (REQ-CRYPT-131).
+    expect(importersOf("items/read-audit.js", "readAuditOpener")).toEqual(["cli/read-audit.ts"]);
+    expect(FILES.filter((f) => /\bfrom\s+read_audit\b/.test(f.text) && !f.path.startsWith("test-seam/")).map((f) => f.path)).toEqual(["cli/read-audit.ts"]);
+  });
+
   it("only the listed modules import the keyring store", () => {
     const allowed = new Set([
       "accounts/store.ts", "accounts/credentials.ts", "cli/reenable.ts", "directory/accounts.ts", "directory/entry-sweep.ts", "bootstrap.ts", "crypto/key-service.ts", "items/sealing.ts", "items/integrity.ts", "items/write.ts", "items/transition.ts", "items/approve.ts", "items/reject.ts", "oauth/signer.ts", "search/projection.ts",
@@ -109,6 +122,8 @@ describe("decrypt and permit structure", () => {
       // The local operator's signing key command opens the keyring as its owner, as `cli/reenable.ts` does, and the signing key service it shares with
       // the admin page calls the store's rotate and revoke (BP-39 Task 12).
       "cli/keys.ts", "keys/signing-admin.ts",
+      // The read audit keeps its period keys in the keyring; the local operator's command opens it as its owner (REQ-CRYPT-074, 131).
+      "cli/read-audit.ts", "items/read-audit.ts",
       // The start-time step that adds the credential entries of passkeys bound before passkey sign-in takes the gate's owner keyring (slice 2d, REQ-CRYPT-129).
       "directory/credential-entries.ts",
       "cli/audit.ts", "cli/restore.ts", "audit/append.ts", "audit/floor.ts", "audit/gate.ts", "audit/restore.ts", "audit/scheduled-verify.ts", "audit/setup.ts", "audit/verify.ts",

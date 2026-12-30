@@ -12,9 +12,10 @@ import { raiseAlert } from "../alerts/raise.js";
 import { getOrgId } from "../directory/org.js";
 import { stewardScopesOf } from "../directory/stewards.js";
 import { removedAmong, removedSourceWalk, storedSnapshot } from "../items/declass.js";
+import { ReadAudit, type ShownVersions } from "../items/read-audit.js";
 import { record, recordedScope, type ReadEntry } from "../items/read-log.js";
 import type { PersonHandle } from "../directory/types.js";
-import { privateScopeOf, applyRlsSettings, ContextRejected, ContextUnavailable, failureClass, type ContextDeps } from "./context.js";
+import { privateScopeOf, applyRlsSettings, endRequest, ContextRejected, ContextUnavailable, failureClass, type ContextDeps } from "./context.js";
 import { createPdp, type PageActionName, type Pdp } from "./pdp.js";
 import { guarded, requestContextOf, searchAll, strictDecisions, type PepContext, type ScopeInfo } from "./pep.js";
 import { issuePagePermit, type PagePermit, type VersionRef } from "./permit.js";
@@ -26,16 +27,18 @@ export interface PageCtx extends PepContext {
   client: PoolClient;
   /** The scopes this person stewards now, from live facts (not narrowed by any agent). */
   stewardScopes: string[];
-  commit(): Promise<void>;
+  /** As on `RequestCtx`: the read audit record is written by `commit` and by `abort`. */
+  audit: ReadAudit;
+  commit(shown: ShownVersions): Promise<void>;
   abort(): Promise<void>;
 }
 
 /**
  * Opens a page request for a signed-in human: live facts (a disabled person is rejected), the key service serving, one REPEATABLE READ transaction
  * with `witan.steward_scopes` set from the live steward rows and `witan.declass_scope` set to `declassScope` only when the caller has already checked
- * the REQ-SEC-037 qualification for it. The agent field is empty and is never evaluated.
+ * the REQ-SEC-037 qualification for it. The agent field is empty and is never evaluated. `sessionId` is the record ID of the page session.
  */
-export async function establishPageContext(deps: ContextDeps, handle: PersonHandle, opts: { declassScope?: string } = {}): Promise<PageCtx> {
+export async function establishPageContext(deps: ContextDeps, handle: PersonHandle, sessionId: string, opts: { declassScope?: string } = {}): Promise<PageCtx> {
   const { pool, directory, keys, clock } = deps;
   let orgId: string;
   let privateScopeId: string;
@@ -55,18 +58,11 @@ export async function establishPageContext(deps: ContextDeps, handle: PersonHand
     throw new ContextUnavailable(failureClass(e));
   }
   let open = true;
-  const finish = async (sql: "commit" | "rollback"): Promise<void> => {
+  const audit = new ReadAudit(deps.readAudit, { person: handle, agent: null, session: sessionId });
+  const finish = async (sql: "commit" | "rollback", shown: ShownVersions = null): Promise<void> => {
     if (!open) return;
     open = false;
-    let unsound: Error | undefined;
-    try {
-      await client.query(sql);
-    } catch (e) {
-      unsound = e instanceof Error ? e : new Error("query failed");
-      throw e;
-    } finally {
-      client.release(unsound);
-    }
+    await endRequest(client, sql, audit, shown);
   };
   try {
     await client.query("begin isolation level repeatable read");
@@ -78,7 +74,7 @@ export async function establishPageContext(deps: ContextDeps, handle: PersonHand
       org: orgId,
       person: handle,
       agent: "",
-      session: "page",
+      session: sessionId,
       privateScopeId,
       snapshotAt: clock.now(),
       async scopeInfo(ids) {
@@ -112,7 +108,7 @@ export async function establishPageContext(deps: ContextDeps, handle: PersonHand
       stewardScopes,
       ...(opts.declassScope !== undefined ? { declassScope: opts.declassScope } : {}),
     });
-    return { ...ctx, client, stewardScopes, commit: () => finish("commit"), abort: () => finish("rollback") };
+    return { ...ctx, client, stewardScopes, audit, commit: (shown) => finish("commit", shown), abort: () => finish("rollback") };
   } catch (e) {
     await finish("rollback").catch(() => undefined);
     if (e instanceof ContextRejected || e instanceof ContextUnavailable) throw e;
@@ -177,8 +173,10 @@ export async function checkSourceForPage(c: PageCtx, v: VersionRef): Promise<Pag
  * A proposal of another writer whose declassification is still open may carry any of its sources (REQ-SEC-070 item 5), so it is recorded together with all
  * of them, with the kind `request`, whatever the page is and whichever sources it shows. A source the page shows is recorded as read too when the scope it
  * has now is another one than the snapshot of the proposal holds.
+ *
+ * `as` is what the page shows of the versions, for the read audit record that the commit writes (REQ-CRYPT-073).
  */
-export async function commitPageReads(c: PageCtx, versions: readonly VersionRef[]): Promise<void> {
+export async function commitPageReads(c: PageCtx, versions: readonly VersionRef[], as: "content" | "title"): Promise<void> {
   const requests: ReadEntry[] = [];
   for (const v of await notReady(c, versions.filter((x) => x.status === "pending" && x.writerHandle !== c.person))) {
     requests.push({ versionId: v.id, recordedScopeId: recordedScope(v, c.person), kind: "request" }, ...(await requestSources(c, v.id)));
@@ -187,7 +185,7 @@ export async function commitPageReads(c: PageCtx, versions: readonly VersionRef[
   const requested = new Set(requests.map(pair));
   const reads = versions.map((v): ReadEntry => ({ versionId: v.id, recordedScopeId: recordedScope(v, c.person) })).filter((e) => !requested.has(pair(e)));
   await record(c.client, c.person, [...reads, ...requests]);
-  await c.commit();
+  await c.commit({ ids: versions.map((v) => v.id), as });
 }
 
 /** The proposals among these that are not ready for the stewards of their target: a declassification is still open. One definition (migration 0041). */

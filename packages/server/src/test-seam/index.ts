@@ -17,7 +17,7 @@ import type { PersonHandle } from "../directory/types.js";
 import { registerClient } from "../oauth/clients.js";
 import type { KeyService } from "../crypto/key-service.js";
 import type { KeyringStore } from "../keyring/store.js";
-import { retimeReadLog } from "./clock-jump.js";
+import { expireReadAuditAt, retimeReadLog } from "./clock-jump.js";
 import type { Signer } from "../oauth/signer.js";
 import { registerSignHook, seamAllowed } from "./sign-hook.js";
 import { registerTamper } from "./tamper.js";
@@ -344,6 +344,7 @@ export function registerTestSeam(
     clock.setTo(d);
     // A forward jump makes read log entries look older (whole partitions move, never rows) and runs whatever key refresh falls due.
     await retimeReadLog(pool, jumpMs);
+    if (jumpMs > 0) await expireReadAuditAt(pool, deps.keyringPool, d);
     await deps.keys?.tick();
     return reply.code(204).send();
   });

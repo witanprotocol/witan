@@ -123,6 +123,30 @@ Recovery codes are shown once, when a holder binds the first second factor. Keep
 
 **Not built.** The page compares new account, group and scope names by their exact key form; the look-alike check of UTS #39 (a SHOULD) is planned for v0.1, so two names that only look alike are both accepted.
 
+## The read audit: who opened which notes (REQ-CRYPT-073, 074, 131)
+
+Every request that decrypts the title or the content of a note leaves one record, whether an agent asked for it or a person opened a page of the site. If the record cannot be written, the request gives no text: the agent gets `unavailable` and the page says "Unavailable". The server log then has a line that starts with `read audit:` and names the kind of failure.
+
+A record says who (the person handle), through which agent (or none, on a page), in which session, when, which versions were decrypted, and what was shown of each: `content`, `title` or `none`. `none` means that the server opened the version but the answer did not carry it, for example because the request failed later. A record never holds a title, content or a name. It is written before the answer is sent, so it can say that something was shown when the connection broke on the way.
+
+**Reading it.** Only you can, on the host. No page, tool or agent shows these records, and an admin cannot see them.
+
+```sh
+docker compose exec -T witan witan read-audit --from 2026-12-01T00:00:00Z --to 2026-12-08T00:00:00Z > reads.jsonl
+```
+
+- `--from` is included and `--to` is not. Leave both out for everything.
+- `--person` takes a person handle, not a name. The address of a person's page on the admin page ends with it (`/admin/accounts/<handle>`).
+- The records are in order of their day, not of their time; sort them by `time` if you need to.
+- The command writes a `read_audit.read` record to the audit log before it writes anything else. It says which person and which range you asked for. Admins see it in the audit log.
+- Treat the output like the log of a door: it says who read what. Delete the file when you are done with it.
+- A line with `"damaged": true` is a row that was changed in the database, or whose key is gone (`missing_key`) or damaged (`bad_key`). You get it whatever person or range you asked for, because its handle and its day cannot be trusted, and the command then exits with status 1.
+- Exit statuses: 0 done, 1 refused, failed or a damaged row found, 64 wrong arguments.
+
+**What the database shows.** A row has four readable fields: a random ID, the person handle, the day, and the ID of its key. The rest is sealed under a random key of that week, which is kept in the keyring. So a copy of the item store alone shows on which days a person's requests opened notes, and how often, but not which notes, when on that day, or through which agent. The size of a row roughly shows how many versions the request opened.
+
+**How long it stays.** A record is deleted once 90 full days have passed after its day, and the key of a week once that is true for all its records. The server does this when it starts and every 15 minutes, by the date of the database. A backup you keep longer still holds the rows; without the key of their week they stay unreadable. This release does not delete the records of one person earlier.
+
 ## After a restore (R16)
 
 A restore puts back an older state. It can bring back a second factor the holder had removed, recovery codes that were already used, and reset the throttle counters (R16 in `spec/security/threat-model.md`). It also empties the read log, so the server pauses calls that create a version for one observation window after every restore (REQ-SEC-071); reads and confirming proposals go on. Tell the holders of factors that were removed on purpose to remove them again.
