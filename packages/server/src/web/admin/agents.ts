@@ -135,13 +135,15 @@ function detailBody(ctx: AdminCtx, d: AgentDetail, extra: PageExtra): Html {
           [AGENTS.returnsTo, hostsOf(d.before.redirectHosts), hostsOf(d.now.redirectHosts)],
         ].filter(([, before, now]) => before !== now)
       : [];
+  const earlier = (effect: "allow" | "deny", lead: string, hint: string): Html | string => {
+    const cells = d.earlierGrants.filter((g) => g.effect === effect);
+    return cells.length === 0 ? "" : html`<p>${lead}</p><ul class="stack">${cells.map((g) => html`<li>${cellText(d, g)}</li>`)}</ul><p class="muted">${hint}</p>`;
+  };
   const changed =
     d.before && d.now
       ? html`<section class="block" id="changed"><h2>${AGENTS.changedH}</h2><table class="data"><caption class="visually-hidden">${AGENTS.changedH}</caption><thead><tr><th scope="col"></th><th scope="col">${AGENTS.before}</th><th scope="col">${AGENTS.now}</th></tr></thead><tbody>${changedRows.map(
           ([what, before, now]) => html`<tr><th scope="row" class="rowhead" data-label="">${what}</th><td data-label="${AGENTS.before}">${before}</td><td data-label="${AGENTS.now}">${now}</td></tr>`,
-        )}</tbody></table><p>${AGENTS.becauseReset}</p>${
-          d.earlierGrants.length > 0 ? html`<p>${AGENTS.earlierAccess}</p><ul class="stack">${d.earlierGrants.map((g) => html`<li>${cellText(d, g)}</li>`)}</ul><p class="muted">${AGENTS.giveBackHint}</p>` : ""
-        }</section>`
+        )}</tbody></table><p>${AGENTS.becauseReset}</p>${earlier("allow", AGENTS.earlierAccess, AGENTS.giveBackHint)}${earlier("deny", AGENTS.earlierDenied, AGENTS.denyBackHint)}</section>`
       : "";
   // The status sentence is read once, in the Identity row; this section keeps the buttons, and for a blocked agent the note on what unblocking does.
   const status = a.status === "blocked" ? html`<p class="muted">${d.returnsTo === "new" ? AGENTS.blockedNewNote : AGENTS.blockedNarrow(n)}</p>` : "";

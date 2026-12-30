@@ -632,6 +632,9 @@ export const AGENTS = {
   becauseReset: "Because of this, it was set back to New and its access was removed.",
   earlierAccess: "Access it had before (not given back):",
   giveBackHint: "You can give these back one by one when you approve it again, if you still trust this agent.",
+  /** A reset removes the denies too, so they are listed on their own, never as access the agent had (#165). */
+  earlierDenied: "Denied to it before (no longer in force):",
+  denyBackHint: "You can deny these again when you approve it.",
   statusH: "Status",
   statusNew: "New. It can use only each person's private notes.",
   statusApproved: "Approved.",

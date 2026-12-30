@@ -145,7 +145,7 @@ describe("one agent (wireframe 13)", () => {
   });
 
   it("a reset entry shows the Before and Now table with hosts as text, the earlier access as words, and approve and block", async () => {
-    const earlier = [{ selector: salesRow.selector, action: "read", effect: "allow" }, { selector: salesRow.selector, action: "propose", effect: "allow" }] as AgentDetail["earlierGrants"];
+    const earlier = [{ selector: salesRow.selector, action: "read", effect: "allow" }, { selector: salesRow.selector, action: "propose", effect: "allow" }, { selector: { kind: "private" }, action: "write_private", effect: "deny" }] as AgentDetail["earlierGrants"];
     const a = await one(detail(agent("TW", { displayName: "Team Writer", reset: true }), { method: "none", before: { method: "private_key_jwt", redirectHosts: ["writer.example.com"] }, now: { method: "none", redirectHosts: ["writer.example.com:8443"] }, earlierGrants: earlier }));
     const r = await a.get("/admin/agents/TW", "admin");
     const t = textOf(r.body);
@@ -157,8 +157,9 @@ describe("one agent (wireframe 13)", () => {
     // Each value names its column where the rows are cards, at phone width (#149).
     expect(r.body).toContain('<tr><th scope="row" class="rowhead" data-label="">Sign-in method</th><td data-label="Before">Proves its identity with a key</td><td data-label="Now">Public app, no secret</td></tr>');
     expect(t).toContain("Because of this, it was set back to New and its access was removed.");
-    expect(t).toContain("Read in Sales");
-    expect(t).toContain("Propose for sharing in Sales");
+    // A denied right is never listed as access it had; the denies are named on their own (#165).
+    expect(t).toContain("Access it had before (not given back): Read in Sales Propose for sharing in Sales You can give these back one by one");
+    expect(t).toContain("Denied to it before (no longer in force): Write personal notes in Each person's private notes You can deny these again when you approve it.");
     expect(t).toContain("New. It can use only each person's private notes.");
     expect(r.body).toContain("/approve");
     expect(r.body).toContain("/block");
