@@ -149,11 +149,10 @@ const OWNER_SQL = {
 
 /**
  * `cap`: this reservation reached the cap, so a wrong password must run the disable transaction (`passwordFailed`). `setupFailures`: the count of failed
- * setup attempts after this one was counted (REQ-PRIN-029 item 4.3); it moves only for a setup attempt. `before`: for a setup attempt, the setup counter
- * as this reservation found it, so that `setupGiveBack` can give it back.
+ * setup attempts after this one was counted (REQ-PRIN-029 item 4.3); it moves only for a setup attempt.
  */
 export type Reservation =
-  | { ok: true; id: string; subject: Subject; source: string; cap: boolean; setupFailures: number; before?: { failures: number; waitUntil: Date | null } }
+  | { ok: true; id: string; subject: Subject; source: string; cap: boolean; setupFailures: number }
   | { ok: false };
 
 /** An options request's passkey sign-in owner with its new live challenge, or a refusal with a wait (slice 2d). */
@@ -253,6 +252,17 @@ export class Guard {
     }
   }
 
+  /** A transaction of the guard whose failure is logged by class and never changes the caller's answer. Returns whether it committed. */
+  private async quietly(what: string, fn: (c: PoolClient) => Promise<void>): Promise<boolean> {
+    try {
+      await this.tx(fn);
+      return true;
+    } catch (e) {
+      this.d.log?.(`${what}: ${failureClass(e)}`);
+      return false;
+    }
+  }
+
   /**
    * Slice 2d: the passkey sign-in owner of an options request (REQ-SEC-074 item 2). A live owner behind the cookie is reused first, its row locked before
    * any source row, the order the verify takes them in (`LOCK_ORDER`; Kai I2, Remy I-R1): reuse changes no count, so it needs no source lock. Only a new
@@ -344,7 +354,6 @@ export class Guard {
       let failures = setup ? acc.su_failures : acc.pw_failures;
       let waitUntil = setup ? acc.su_wait_until : acc.pw_wait_until;
       let capReservation = setup ? null : acc.pw_cap_reservation;
-      const before = { failures, waitUntil };
       if (subject.kind === "unknown" && windowEnd(acc.window_started) <= now.getTime()) {
         failures = 0;
         waitUntil = null;
@@ -374,7 +383,7 @@ export class Guard {
           [key, n, new Date(now.getTime() + waitAfter(n, this.d.throttle.waitsSeconds, false) * 1000), id, now, restart],
         );
         await c.query("update source_guard set failures = $2, window_started = case when $3 then $4 else window_started end where source = $1", [source, srcFailures + 1, srcExpired, now]);
-        return { ok: true, id, subject: { kind: subject.kind, key }, source, cap: false, setupFailures: counted.rows[0]?.setup_failures ?? 0, before } as const;
+        return { ok: true, id, subject: { kind: subject.kind, key }, source, cap: false, setupFailures: counted.rows[0]?.setup_failures ?? 0 } as const;
       }
       const wait = waitAfter(n, this.d.throttle.waitsSeconds, acc.pw_longest_wait);
       // At the cap the count stays at L minus 1 and the cap reservation is set instead of the disable: the disable and its record commit together
@@ -403,7 +412,7 @@ export class Guard {
     const key = this.subjectFor(name, null, { setup }).key;
     const now = this.d.clock.now();
     let fresh = false;
-    await this.tx(async (c) => {
+    const counted = await this.quietly("name failure not counted", async (c) => {
       fresh = (await c.query("insert into account_guard (subject, kind, window_started) values ($1, 'unknown', $2) on conflict do nothing", [key, now])).rowCount === 1;
       const row = (
         await c.query<{ pw_failures: number; su_failures: number; window_started: Date; pw_longest_wait: boolean }>(
@@ -422,7 +431,7 @@ export class Guard {
         [key, n, wait, now, expired],
       );
     });
-    if (fresh) this.admittedOne();
+    if (counted && fresh) this.admittedOne();
   }
 
   /**
@@ -441,21 +450,21 @@ export class Guard {
   }
 
   /**
-   * Gives back a password reservation on an account whose password was never checked against it (REQ-CRYPT-111 item 3, #108), for the reasons of
-   * `setupGiveBack`: the lookup entry led to a record of another name, or the key service stopped before the record could be read. One failure less, also
-   * when a later attempt has counted since; the wait and the cap reservation go only where they are still this reservation's own (a reservation is made only
-   * when no wait is in force, so there is no earlier wait to put back). At the cap the count was not raised, and without its cap reservation the disable
-   * never runs. A disable that has committed stays. The source keeps its count.
+   * Gives back a password reservation whose password was never checked (REQ-CRYPT-111 item 3, #108), for the reasons of `setupGiveBack`: the lookup entry led
+   * to a record of another name, or the key service stopped before the record could be read. An outage gives back a known and an unknown name alike, so what
+   * follows tells them apart no more than before (REQ-SEC-062 item 5). One failure less, also when a later attempt has counted since; the wait and the cap
+   * reservation go only where they are still this reservation's own (a reservation is made only when no wait is in force, so there is no earlier wait to
+   * put back). At the cap the count was not raised, and without its cap reservation the disable never runs. The source keeps its count. Never throws, so a
+   * lost database changes no answer: a failure is logged and the count stays.
    */
   async passwordGiveBack(r: Extract<Reservation, { ok: true }>): Promise<void> {
-    if (r.subject.kind !== "person") return;
-    await this.tx(async (c) => {
+    await this.quietly("password reservation not given back", async (c) => {
       await c.query(
         `update account_guard set pw_failures = greatest(pw_failures - $3, 0),
                 pw_wait_until = case when pw_reservation = $2 then null else pw_wait_until end,
                 pw_cap_at = case when pw_cap_reservation = $2 then null else pw_cap_at end,
                 pw_cap_reservation = case when pw_cap_reservation = $2 then null else pw_cap_reservation end, updated_at = $4
-          where subject = $1 and not pw_disabled`,
+          where subject = $1`,
         [r.subject.key, r.id, r.cap ? 0 : 1, this.d.clock.now()],
       );
     });
@@ -478,20 +487,20 @@ export class Guard {
   }
 
   /**
-   * Gives back a setup reservation on an account whose code was never checked against it: the setup counter and its wait as the reservation found them, and
-   * its count toward voiding one lower, only while no later attempt has counted on it. The wait is checked before the record is opened (REQ-CRYPT-111
-   * item 5), so the account has counted before the setup page knows whether the record can be read or holds the typed name. Used when (1) the lookup entry
-   * led to a record of another name (items 2 and 3): the name leads to no account, so a stale entry never makes that account wait nor voids its code
-   * (Rex round 2), and the caller counts the failure on the typed name (`countNameFailure` with `setup`); and (2) the record could not be read because
-   * the key service stopped serving: an outage is not a failed attempt. The source keeps its count, as at sign-in.
+   * Gives back a setup reservation whose code was never checked: its count on the setup counter and toward voiding, also when a later attempt has counted
+   * since, and the wait where it is still this reservation's own. The wait is checked before the record is opened (REQ-CRYPT-111 item 5), so the account has
+   * counted before the setup page knows whether the record can be read or holds the typed name. Used when (1) the lookup entry led to a record of another
+   * name (items 2 and 3): the name leads to no account, so a stale entry never makes that account wait nor voids its code (Rex round 2), and the caller
+   * counts the failure on the typed name (`countNameFailure` with `setup`); and (2) the record could not be read because the key service stopped serving:
+   * an outage is not a failed attempt, for a known and an unknown name alike. The source keeps its count, as at sign-in. Never throws, as `passwordGiveBack`.
    */
   async setupGiveBack(r: Extract<Reservation, { ok: true }>): Promise<void> {
-    if (r.subject.kind !== "person" || !r.before) return;
-    await this.tx(async (c) => {
+    await this.quietly("setup reservation not given back", async (c) => {
       await c.query(
-        `update account_guard set su_failures = $3, su_wait_until = $4, su_reservation = null, setup_failures = greatest(setup_failures - 1, 0), updated_at = $5
-          where subject = $1 and su_reservation = $2`,
-        [r.subject.key, r.id, r.before?.failures ?? 0, r.before?.waitUntil ?? null, this.d.clock.now()],
+        `update account_guard set su_failures = greatest(su_failures - 1, 0), setup_failures = greatest(setup_failures - 1, 0),
+                su_wait_until = case when su_reservation = $2 then null else su_wait_until end, updated_at = $3
+          where subject = $1`,
+        [r.subject.key, r.id, this.d.clock.now()],
       );
     });
   }

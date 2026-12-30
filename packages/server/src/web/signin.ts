@@ -321,10 +321,14 @@ export function registerSignin(app: FastifyInstance, deps: SigninDeps): void {
         // reads and the same hash on a dummy.
         verified = directory.verifyAccount ? await directory.verifyAccount(account?.handle ?? null, username, password) : { kind: "wrong" };
         // An entry that leads to a record of another name is an attempt on a name that leads to no account (REQ-CRYPT-111 item 3, #108): the account it
-        // points at gets its count back and the typed name takes the failure. An outage is no failed attempt, and no record showed whose name it was.
+        // points at gets its count back and the typed name takes the failure. An outage is no failed attempt on any name.
         const mismatch = verified.kind === "wrong" && verified.mismatch === true;
         if (mismatch || verified.kind === "unavailable") await throttle.guard.passwordGiveBack(reservation);
-        if (mismatch) await throttle.guard.countNameFailure(username);
+        if (mismatch) {
+          await throttle.guard.countNameFailure(username);
+          // Never `passwordFailed`: should the give-back not have been written, this attempt must not disable that account's password at the cap.
+          return failed();
+        }
       } finally {
         slot();
       }

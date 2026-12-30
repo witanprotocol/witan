@@ -136,6 +136,44 @@ describe("sign-in by lookup entry and sealed record", () => {
     }
   });
 
+  it("a give-back that cannot be written never changes the answer, and never disables the pointed-at account (REQ-SEC-062 item 5, #108)", async () => {
+    const { victimName, victim, typedName } = await luredTo();
+    /** The guard's connections fail from now on, as they do when the item store is gone. */
+    const lose = (): unknown => vi.spyOn(w.k.db.app, "connect").mockImplementation((() => Promise.reject(new Error("lost"))) as never);
+    try {
+      // An outage between the reservation and the record: a known and an unknown name get the one page of the sign-in.
+      const pages: string[] = [];
+      for (const [i, name] of [victimName, uniq("nobody")].entries()) {
+        const outage = async () => (lose(), { kind: "unavailable" as const });
+        vi.spyOn(w.store, "openRecord").mockImplementation(outage);
+        vi.spyOn(w.store, "equalWork").mockImplementation(async () => (await outage()).kind);
+        const res = await w.browser(`10.3.2.${i + 1}`).signin(name, PASSWORD);
+        vi.restoreAllMocks();
+        expect(res.statusCode).toBe(503);
+        pages.push(shape(res));
+      }
+      expect(pages[0]).toContain("Sign-in is unavailable");
+      expect(pages[1]).toBe(pages[0]);
+
+      // A mismatch at the pointed-at account's cap whose give-back and count both fail: the answer of a wrong password, and no disable by this attempt.
+      await w.boot({ throttle: { ...NO_WAIT, maxFailures: 2 } });
+      vi.spyOn(w.store, "reportNameMismatch").mockImplementation(async () => void lose());
+      const wrong = await w.browser("10.3.2.3").signin(typedName, PASSWORD);
+      vi.restoreAllMocks();
+      expect(shape(wrong)).toBe(shape(await w.browser("10.3.2.4").signin(uniq("nobody"), PASSWORD)));
+      expect((await w.guardRow(victim))?.["pw_disabled"]).toBe(false);
+      // With only the give-back lost, the typed name still takes its failure.
+      const other = await luredTo();
+      vi.spyOn(w.store, "reportNameMismatch").mockImplementation(async () => void vi.spyOn(w.k.db.app, "connect").mockImplementationOnce((() => Promise.reject(new Error("lost"))) as never));
+      expect((await w.browser("10.3.2.5").signin(other.typedName, PASSWORD)).statusCode).toBe(401);
+      vi.restoreAllMocks();
+      expect(Number((await guardFor(other.typedName))?.["pw_failures"])).toBe(1);
+    } finally {
+      vi.restoreAllMocks();
+      await w.boot({ throttle: NO_WAIT });
+    }
+  });
+
   it("the unknown-name counter holds the guard MAC and never the entry value, also after the name is created (TC-CRYPT-034 c)", async () => {
     const name = uniq("quinn");
     expect((await w.browser("10.4.0.1").signin(name, PASSWORD)).statusCode).toBe(401);
