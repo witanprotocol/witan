@@ -92,7 +92,7 @@ export function authItemCases(w: World): void {
         expect((await getItem(w, "alice", "claude", w.id("F1"))).isError, "control: a fresh sign-in works").toBe(false);
       });
     });
-    notBuilt("REQ-TOOL-001", "five of the eleven tools (brain_withdraw, brain_list_pending, brain_approve, brain_supersede, brain_delete) are not built");
+    notBuilt("REQ-TOOL-001", "four of the eleven tools (brain_list_pending, brain_approve, brain_supersede, brain_delete) are not built");
     notBuilt("REQ-TOOL-014", "rate limiting is not built; the throttling ticket in BP-16 follow-ups builds it");
 
     it("TC-AUTH-013 new agents get the default grants only", async () => {
