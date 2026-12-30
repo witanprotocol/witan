@@ -2,7 +2,7 @@
 // Copyright 2026 The Witan Authors
 // The agents section (plan Task 11; REQ-PRIN-011 to 013, 022, REQ-AUTHZ-044, REQ-ADM-040 to 043; TC-AUTH-054 (a) to (i7), TC-AUTH-013, 015, 016, 032, PI-4).
 import { randomUUID } from "node:crypto";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { AccountServiceDeps } from "../../src/admin/accounts.js";
 import { agentDetail, approveAgent, blockAgent, giveAgentGrantAgain, listAgents, saveAgentGrants, unblockAgent } from "../../src/admin/agents.js";
 import type { AdminActor, AgentDetail, AgentRef, FormToken, GrantCell } from "../../src/admin/api.js";
@@ -433,7 +433,7 @@ describe("the agents section", () => {
     expect(await statusOf(c)).toBe("new");
   });
 
-  it("the approval form is bound to the scopes it showed: a cell on a scope made since is stale, before the step-up and before a refusal of the option, and a cell on a scope it showed is stored", async () => {
+  it("the approval form is bound to the scopes it showed: a cell on a scope made since is stale, before the step-up and before a refusal of the option, an unknown option is refused before the step-up (#123), and a cell on a scope it showed is stored", async () => {
     const s = await seen();
     const token = await form(s.ref, "agent.approve");
     const made = await createScope(d, a, await issueForm(pool(), a.pageSessionId, "scope.create", NEW_SCOPE_REF, {}), { name: uniq("Scope"), group: { newName: uniq("Group") } });
@@ -468,6 +468,19 @@ describe("the agents section", () => {
     expect(await approveAgent(d, a, loopForms[1] as FormToken, loop.ref, { access: null, cells: [], giveAgain: [] })).toEqual({ kind: "refused", reason: "unknown_option" });
     expect(await statusOf(loop.c)).toBe("new");
     expect(await grants(loop.c)).toEqual([]);
+    // #123: a session that is not fresh gets the refusal of an unknown option too, never a step-up that keeps the cells without the option; stale still comes first.
+    const keep = vi.spyOn(drafts, "keep");
+    const odd = await seen();
+    const oddToken = await form(odd.ref, "agent.approve", slow);
+    const posted = { access: null, cells: [...view, allow("org", "read")], giveAgain: [] };
+    expect(await approveAgent({ ...d, drafts }, slow, oddToken, odd.ref, { ...posted, cells: [...view, { ...cell, action: "approve" as never }] })).toMatchObject({ kind: "stale", why: "changed" });
+    expect(await approveAgent({ ...d, drafts }, slow, oddToken, odd.ref, { ...posted, giveAgain: [allow("org", "read")] })).toMatchObject({ kind: "stale", why: "changed" });
+    expect(await approveAgent({ ...d, drafts }, slow, oddToken, odd.ref, posted)).toEqual({ kind: "refused", reason: "unknown_option" });
+    await redeem({ ...odd.c, redirectUris: [`https://${hostOf(odd.c)}:8090/cb`] });
+    expect(await approveAgent({ ...d, drafts }, slow, oddToken, odd.ref, posted)).toMatchObject({ kind: "stale", why: "changed" });
+    expect(keep).not.toHaveBeenCalled();
+    expect(await statusOf(odd.c)).toBe("new");
+    expect(await grants(odd.c)).toEqual([]);
     // The form served after the scope exists shows it, and takes a cell on it.
     expect(await approveAgent(d, a, await form(s.ref, "agent.approve"), s.ref, { access: "choose", cells: [cell], giveAgain: [] })).toEqual({ kind: "done", line: "agent_approved" });
     expect(await grants(s.c)).toEqual([`scope:read:allow`]);

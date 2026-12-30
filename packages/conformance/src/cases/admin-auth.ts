@@ -1279,6 +1279,13 @@ export function adminAuthCases(w: World): void {
       expect(out.says(/way of setting access is not offered/i), "(3) and the page says it is not offered").toBe(true);
       expect(await statusOf("newbie"), "(3) newbie stays new").toBe("new");
       expect(await agentRecords(m), "(3) export holds no agent.status or agent.grant record").toEqual([]);
+      // The same outside the window, with a changed cell: refused before any step-up, so no kept input has lost the option.
+      const slow = await S.notFresh("dave");
+      const late = await approveOneByOne(slow, await entryOf(slow, "newbie"), { "org.read": "allow" }, { access: "everything" });
+      expect(late.status, "(3) not fresh: refused with 409, not sent to step up").toBe(409);
+      expect(late.says(/way of setting access is not offered/i), "(3) not fresh: the page says the option is not offered").toBe(true);
+      expect(await statusOf("newbie"), "(3) not fresh: newbie stays new").toBe("new");
+      expect(await agentRecords(m), "(3) not fresh: export holds no agent.status or agent.grant record").toEqual([]);
     }, 1_800_000);
 
     it("TC-AUTH-054 (i9e) after a refusal the form shows the chosen values and the option, and the starting values elsewhere", async () => {
