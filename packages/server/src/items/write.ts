@@ -11,6 +11,7 @@ import type { KeyService } from "../crypto/key-service.js";
 import { ID_PREFIXES, mintId } from "../ids.js";
 import type { KeyringStore } from "../keyring/store.js";
 import { recordRequirements, requirementScopes } from "./declass.js";
+import { insertListedScopes, listedScopesForWrite } from "./listed.js";
 import { snapshotForWrite } from "./provenance.js";
 import { record, recordedScope } from "./read-log.js";
 import type { Embedder } from "../search/embedder.js";
@@ -110,6 +111,7 @@ export async function writeVersion<R>(ctx: RequestCtx, deps: WriteDeps, input: W
       privateScopeId: ctx.privateScopeId,
       declared: refs.map((r) => ({ versionId: r.id, recordedScopeId: recordedScope(r, ctx.person) })),
     });
+    const listed = await listedScopesForWrite(ctx.client, { person: ctx.person, privateScopeId: ctx.privateScopeId, snapshot });
     const agent = await agentSnapshot(ctx.client, ctx.agent);
     if (!agent) throw new Error("agent entry missing");
 
@@ -151,12 +153,13 @@ export async function writeVersion<R>(ctx: RequestCtx, deps: WriteDeps, input: W
     await index(ctx.client, versionId, text, vector);
     await insertCitations(ctx.client, versionId, itemCites);
     await insertSourceRows(ctx.client, versionId, snapshot);
+    await insertListedScopes(ctx.client, versionId, listed);
     await insertEvents(ctx.client, versionId, status === "pending" ? ["write", "propose"] : ["write"], ctx.person, createdAt);
     if (input.targetScopeId !== undefined) {
       // The declassification requirement of the proposal, from the snapshot just stored and the removed-source walk (REQ-WRT-037), in the same transaction.
       // Serialised with the reject of a source (migration 0056, final review S5): see `brain_propose`.
       await ctx.client.query("select witan_lock_proposal_sources($1)", [versionId]);
-      const scopes = await requirementScopes(ctx.client, { rows: snapshot, targetScopeId: input.targetScopeId, ownPrivateScopeId: ctx.privateScopeId });
+      const scopes = await requirementScopes(ctx.client, { rows: snapshot, listed, targetScopeId: input.targetScopeId, ownPrivateScopeId: ctx.privateScopeId });
       await insertProposal(ctx.client, versionId, ctx.person, input.targetScopeId, createdAt);
       await recordRequirements(ctx.client, versionId, scopes, createdAt);
     }

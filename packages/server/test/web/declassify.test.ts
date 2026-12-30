@@ -506,6 +506,36 @@ describe("the declassification page", () => {
       expect((await dave.req("GET", "/approvals")).body).toContain("Carol note");
     });
 
+    it("a request for titles alone: the page says so, shows no source and keeps no title; who opens it sees no more in it than a title of that scope (REQ-SEC-070 item 5, 084 item 6; TC-LEAK-093)", async () => {
+      const f = await published(fin(), "Finance source");
+      await pool().query("insert into readlog.entries (person_handle, version_id, recorded_scope_id, kind) values ($1, $2, $3, 'listed')", [a.e.w.alice, f, fin()]);
+      const z = (await remember(a.e.w.alice, "Alice note", org())).id;
+      expect(await waitsFor(z)).toEqual([fin()]);
+      const text = (await open(carol, z, fin())).replace(/<[^>]+>/g, "");
+      expect(text).toContain("alice saw titles of notes in Finance, or of their own notes that draw on Finance, before they wrote this note. Which titles is not kept.");
+      for (const absent of ["Finance source", "Sources recorded in", "written with content from", "None are shown"]) expect(text).not.toContain(absent);
+      expect(await entries(a.e.w.carol)).toEqual([`${z} ${org()} request`, `${z} ${fin()} listed`].sort());
+      expect(await waitsFor((await remember(a.e.w.carol, "For all", org())).id)).toEqual([fin()]);
+    });
+
+    it("a steward who is not a member of every listed scope is offered no proposal that draws on a request; one who is reads the fuller sentence (REQ-SEC-037, 084 item 6)", async () => {
+      const f = await published(fin(), "Finance source");
+      const p = await published(people(), "People source");
+      await read(a.e.w.alice, f);
+      const z = (await remember(a.e.w.alice, "Alice note", org())).id;
+      await member(a.e.w.carol, "G-hr");
+      await pool().query("insert into readlog.entries (person_handle, version_id, recorded_scope_id, kind) values ($1, $2, $3, 'listed')", [a.e.w.carol, p, people()]);
+      await open(carol, z, fin());
+      const y = (await remember(a.e.w.carol, "Carol note", org())).id;
+      expect(await waitsFor(y)).toEqual([fin(), people()].sort());
+      await reject(carol, z, fin());
+      await propose(a.e.w.carol, y, org());
+      const hana = await a.browserFor(a.hana);
+      expect((await page(hana, y, people())).statusCode).toBe(404);
+      await member(a.hana, "G-fin");
+      expect((await open(hana, y, people())).replace(/<[^>]+>/g, "")).toContain("carol saw titles of notes in People, or of their own notes that draw on People, or was shown a request of someone else whose text may carry them, before they wrote this note.");
+    });
+
     it("a steward outside the target scope: her later note still waits for the target scope of the proposal (TC-LEAK-102)", async () => {
       const f = await published(fin(), "Finance source");
       await read(a.e.w.alice, f);

@@ -15,8 +15,9 @@ import type { KeyringStore, ReadAuditKeyRecord } from "../keyring/store.js";
 
 /** What the answer shows of a decrypted version: its content (or an extract), its title only, or nothing. */
 export type Shown = "content" | "title" | "none";
-/** The versions an answer carries, and how much of them; `null` for an answer that carries nothing of any version. */
-export type ShownVersions = { ids: readonly string[]; as: Exclude<Shown, "none"> } | null;
+type ShownGroup = { ids: readonly string[]; as: Exclude<Shown, "none"> };
+/** The versions an answer carries, and how much of them; `null` for an answer that carries nothing of any version. A version of two groups counts in the first. */
+export type ShownVersions = ShownGroup | readonly ShownGroup[] | null;
 
 export interface ReadRecord {
   person: string;
@@ -54,10 +55,11 @@ export class ReadAudit {
   async write(shown: ShownVersions): Promise<void> {
     if (this.#written) return;
     this.#written = true;
-    const ids = new Set(shown?.ids ?? []);
-    for (const id of ids) if (!this.#versions.has(id)) throw new Error("an answer shows a version the request did not open");
+    const as = new Map<string, Shown>();
+    for (const g of [shown ?? []].flat() as ShownGroup[]) for (const id of g.ids) if (!as.has(id)) as.set(id, g.as);
+    for (const id of as.keys()) if (!this.#versions.has(id)) throw new Error("an answer shows a version the request did not open");
     if (this.#versions.size === 0) return;
-    await this.#sink.write({ ...this.#who, versions: [...this.#versions].map((id) => ({ id, shown: shown !== null && ids.has(id) ? shown.as : "none" })) });
+    await this.#sink.write({ ...this.#who, versions: [...this.#versions].map((id) => ({ id, shown: as.get(id) ?? "none" })) });
   }
 }
 

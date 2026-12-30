@@ -12,6 +12,7 @@ import { raiseAlert } from "../alerts/raise.js";
 import { getOrgId } from "../directory/org.js";
 import { stewardScopesOf } from "../directory/stewards.js";
 import { removedAmong, removedSourceWalk, storedSnapshot } from "../items/declass.js";
+import { storedListedScopes } from "../items/listed.js";
 import { ReadAudit, type ShownVersions } from "../items/read-audit.js";
 import { record, recordedScope, type ReadEntry } from "../items/read-log.js";
 import type { PersonHandle } from "../directory/types.js";
@@ -201,13 +202,18 @@ async function notReady(c: PageCtx, proposals: readonly VersionRef[]): Promise<V
 
 /**
  * Every version of a proposal's effective source set and every version the removed-source walk reaches from it (REQ-SEC-050, 059), each under the scope the
- * proposal's snapshot recorded; none recorded with a private scope. A proposal that waits for a declassification has sources: none at all is a failure, and
- * the page is not sent. It runs before the commit, while the page's connection can still read the proposal.
+ * proposal's snapshot recorded; none recorded with a private scope. For each listed scope of the proposal, the proposal itself as `listed` under that scope
+ * (REQ-SEC-070 item 5). A proposal that waits for a declassification has a source or a listed scope: neither is a failure, and the page is not sent. It runs
+ * before the commit, while the page's connection can still read the proposal.
  */
 async function requestSources(c: PageCtx, versionId: string): Promise<ReadEntry[]> {
   const rows = await storedSnapshot(c.client, versionId);
-  if (rows.length === 0) throw new Error("a proposal with an open declassification has no recorded source");
+  const listed = await storedListedScopes(c.client, versionId);
+  if (rows.length === 0 && listed.length === 0) throw new Error("a proposal with an open declassification has no recorded source");
   const reached = removedSourceWalk(rows, await removedAmong(c.client, rows.map((r) => r.versionId)));
   const scopes = await c.scopeInfo([...new Set(reached.map((r) => r.recordedScopeId))]);
-  return reached.filter((r) => scopes.get(r.recordedScopeId)?.kind !== "private").map((r) => ({ ...r, kind: "request" }));
+  return [
+    ...reached.filter((r) => scopes.get(r.recordedScopeId)?.kind !== "private").map((r): ReadEntry => ({ ...r, kind: "request" })),
+    ...listed.map((s): ReadEntry => ({ versionId, recordedScopeId: s, kind: "listed" })),
+  ];
 }

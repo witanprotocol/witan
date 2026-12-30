@@ -176,6 +176,12 @@ describe("the read audit", () => {
       expect(() => late.decrypted("v2")).toThrow();
       await late.write({ ids: ["v1"], as: "content" });
       expect(seen).toHaveLength(1);
+      // A page that shows one version in full and others by title alone (REQ-BRAIN-013).
+      const mixed = make();
+      for (const v of ["v1", "v2", "v3"]) mixed.decrypted(v);
+      await mixed.write([{ ids: ["v1"], as: "content" }, { ids: ["v2", "v1"], as: "title" }]);
+      expect(seen[1]?.versions).toEqual([{ id: "v1", shown: "content" }, { id: "v2", shown: "title" }, { id: "v3", shown: "none" }]);
+      await expect(make().write([{ ids: [], as: "content" }, { ids: ["v9"], as: "title" }])).rejects.toThrow();
       await expect(make().write({ ids: ["v9"], as: "content" })).rejects.toThrow();
     });
   });
