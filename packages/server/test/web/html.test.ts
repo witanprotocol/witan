@@ -111,11 +111,17 @@ describe("marker note", () => {
 });
 
 describe("externalLink", () => {
+  const OWN = new URL("https://brain.example");
   it("links https and http with rel and the shown address", () => {
-    const a = externalLink("https://example.com/a?b=1").value;
+    const a = externalLink("https://example.com/a?b=1", OWN).value;
     expect(a).toBe(`<a href="https://example.com/a?b=1" rel="noopener noreferrer">https://example.com/a?b=1</a>`);
-    expect(externalLink("http://example.com").value).toContain('href="http://example.com/"');
-    expect(externalLink("http://example.com").value).toContain('rel="noopener noreferrer"');
+    expect(externalLink("http://example.com", OWN).value).toContain('href="http://example.com/"');
+    expect(externalLink("http://example.com", OWN).value).toContain('rel="noopener noreferrer"');
+  });
+
+  it("shows an address on this server as text, and says so", () => {
+    for (const uri of ["https://brain.example/brain/mine", "http://brain.example/", "https://BRAIN.example:443/x"]) expect(externalLink(uri, OWN).value, uri).toBe(`<span class="muted">${uri}</span> (an address on this server)`);
+    expect(externalLink("https://brain.example:8443/", OWN).value).toContain("<a href=");
   });
 
   it("shows every other scheme and every malformed value as text only", () => {
@@ -138,7 +144,7 @@ describe("externalLink", () => {
       "[x](javascript:alert(1))",
       "",
     ]) {
-      const out = externalLink(bad).value;
+      const out = externalLink(bad, OWN).value;
       expect(out, JSON.stringify(bad)).not.toContain("<a ");
       expect(out, JSON.stringify(bad)).not.toContain("href");
       expect(out, JSON.stringify(bad)).not.toContain("<script");
@@ -146,7 +152,7 @@ describe("externalLink", () => {
   });
 
   it("marks invisible code points in the shown address, and the href is the percent-encoded parsed address", () => {
-    const out = externalLink("https://example.com/\u202e").value;
+    const out = externalLink("https://example.com/\u202e", OWN).value;
     expect(out).toContain(M(0x202e));
     expect(out).toContain('href="https://example.com/%E2%80%AE"');
     expect(out).not.toContain("\u202e");

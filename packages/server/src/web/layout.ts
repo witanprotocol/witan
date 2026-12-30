@@ -137,6 +137,10 @@ export const notAFormPage = (reply: FastifyReply): FastifyReply =>
 export const notFoundPage = (reply: FastifyReply): FastifyReply =>
   sendHtml(reply, 404, page("Not found", html`<h1>Not found</h1><p>There is nothing at this address, or you may not see it.</p>${WAY_BACK}`));
 
+/** A page that a browser asked for on its own, or that something other than a page load asked for: refused with nothing in it (REQ-BRAIN-009). */
+export const notOpenedPage = (reply: FastifyReply): FastifyReply =>
+  sendHtml(reply, 403, page("Not opened", html`<h1>Not opened</h1><p>Your browser asked for this page before you did. Open it yourself to see it.</p>`));
+
 /** The sign-out form of a signed-in page (it needs the anti-CSRF token of the page). */
 export const signOutForm = (csrf: string, cls = "secondary"): Html => html`<form method="post" action="/signout"><input type="hidden" name="csrf" value="${csrf}"><button type="submit" class="${cls}">Sign out</button></form>`;
 

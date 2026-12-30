@@ -220,7 +220,7 @@ export function buildApp(deps: AppDeps): FastifyInstance {
       registerAdmin(scope, { cfg, sessions, clock, services: adminServices, ...(setup ? { setup } : {}), ...(throttle ? { isTrusted: throttle.isTrusted } : {}) });
       const attempts = new SigninAttempts(pool, clock);
       if (throttle && deps.accounts && deps.tools && deps.audit) registerApprovals(scope, { cfg, sessions, accounts: deps.accounts, guard: throttle.guard, clock, tools: deps.tools, audit: deps.audit, ...(deps.log ? { log: deps.log } : {}) });
-      if (throttle && deps.accounts && deps.tools && deps.audit) registerBrain(scope, { sessions, accounts: deps.accounts, clock, tools: deps.tools, ...(deps.log ? { log: deps.log } : {}) });
+      if (throttle && deps.accounts && deps.tools && deps.audit) registerBrain(scope, { sessions, accounts: deps.accounts, clock, tools: deps.tools, publicBaseUrl: cfg.publicBaseUrl, ...(deps.log ? { log: deps.log } : {}) });
       if (throttle && deps.accounts && deps.tools && deps.audit) registerDeclassifications(scope, { cfg, sessions, accounts: deps.accounts, guard: throttle.guard, clock, tools: deps.tools, audit: deps.audit, ...(deps.log ? { log: deps.log } : {}) });
       if (throttle && deps.accounts) registerStepup(scope, { cfg, sessions, guard: throttle.guard, accounts: deps.accounts, clock });
       const enrol = deps.accounts && deps.audit ? { store: deps.accounts, sessions, audit: deps.audit, clock, ...(deps.firstBindingHoldMs !== undefined ? { firstBindingHoldMs: deps.firstBindingHoldMs } : {}), ...(deps.keys ? { orgName: () => readOrgName(deps.keys as KeyService, pool) } : {}) } : undefined;

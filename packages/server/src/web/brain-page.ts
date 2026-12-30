@@ -12,9 +12,10 @@ import { makeIntegrityReporter } from "../items/integrity.js";
 import { openScopeNames } from "../items/sealing.js";
 import type { ToolDeps } from "../tools/shared.js";
 import { html, showText, type Html } from "./html.js";
-import { forbiddenPage, notFoundPage, page, sendHtml } from "./layout.js";
+import { forbiddenPage, notFoundPage, notOpenedPage, page, sendHtml } from "./layout.js";
 import { pageOpener, type PageOpener } from "./page-open.js";
 import { humanRoute } from "./pages.js";
+import { HOME, isBackground, isOwnNavigation, isPreload } from "./opened-by.js";
 import { PersonRate } from "./person-rate.js";
 import { shellFor } from "./shell.js";
 import { csrfOk, issueCsrf } from "./signin.js";
@@ -24,6 +25,8 @@ export interface BrainDeps {
   accounts: Pick<AccountRecordStore, "openRecord">;
   clock: Clock;
   tools: ToolDeps;
+  /** The address of this server, so a link a writer gave cannot pass for one that leads outside. */
+  publicBaseUrl: URL;
   log?: (m: string) => void;
 }
 
@@ -44,22 +47,18 @@ export interface BrainRequest {
   laters: Array<() => Promise<void>>;
 }
 
-/** A page the browser asked for on its own (`Sec-Purpose`, and `Purpose` of older browsers): nobody meant to read it (REQ-BRAIN-009 item 1). */
-const isPreload = (req: FastifyRequest): boolean =>
-  [req.headers["sec-purpose"], req.headers["purpose"]].flat().some((v) => v !== undefined && /(?:^|[\s,;])prefetch(?:$|[\s,;])/i.test(v));
-
-/** Whether the person opened this address from a page of this server or from the browser itself (REQ-BRAIN-009 item 2). */
-const isOwnNavigation = (req: FastifyRequest): boolean => req.headers["sec-fetch-site"] === "same-origin" || req.headers["sec-fetch-site"] === "none";
-
 export class BrainPages {
   readonly open: PageOpener;
   readonly report: ReturnType<typeof makeIntegrityReporter>;
   readonly #rate: PersonRate;
+  /** Home records nothing and is the way back from everything, so it has an allowance of its own, twice as large. */
+  readonly #homeRate: PersonRate;
 
   constructor(readonly deps: BrainDeps) {
     this.report = makeIntegrityReporter({ pool: deps.tools.context.pool, ring: deps.tools.ring, clock: deps.clock });
     this.open = pageOpener(deps.tools, this.report);
     this.#rate = new PersonRate(deps.clock);
+    this.#homeRate = new PersonRate(deps.clock, 2);
   }
 
   /**
@@ -75,12 +74,15 @@ export class BrainPages {
    * may not see, whatever the reason: one answer, the same as for a random ID (REQ-BRAIN-010). Any failure is the one "unavailable" page.
    */
   async #serve(req: FastifyRequest, reply: FastifyReply, kind: BrainKind, view: (r: BrainRequest) => Promise<BrainView | null>, prepare?: (req: FastifyRequest) => Promise<void>): Promise<FastifyReply> {
-    if (kind !== "home" && isPreload(req)) return sendHtml(reply, 403, page("Not opened", html`<h1>Not opened</h1><p>Your browser asked for this page before you did. Open it yourself to see it.</p>`));
-    if (kind === "list" && req.method === "GET" && !isOwnNavigation(req)) return reply.code(303).header("location", "/brain").send();
-    const session = await this.deps.sessions.getPageSession(req.cookies[SESSION_COOKIE] ?? "");
-    if (!session) return reply.code(303).header("location", `/signin?return_to=${encodeURIComponent(req.method === "GET" ? req.url : "/brain")}`).send();
+    if (kind !== "home" && isPreload(req)) return notOpenedPage(reply);
+    if (kind === "list" && req.method === "GET" && !isOwnNavigation(req)) return reply.code(303).header("location", HOME).send();
+    if (kind !== "home" && isBackground(req)) return notOpenedPage(reply);
+    const signedIn = (): Promise<PageSession | null> => this.deps.sessions.getPageSession(req.cookies[SESSION_COOKIE] ?? "");
+    const toSignin = (): FastifyReply => reply.code(303).header("location", `/signin?return_to=${encodeURIComponent(req.method === "GET" ? req.url : HOME)}`).send();
+    const session = await signedIn();
+    if (!session) return toSignin();
     if (req.method === "POST" && !csrfOk(req)) return forbiddenPage(reply);
-    if (kind !== "home" && !this.#rate.take(session.handle)) {
+    if (!(kind === "home" ? this.#homeRate : this.#rate).take(session.handle)) {
       reply.header("retry-after", "10");
       return this.#send(reply, session, {
         title: "Too many pages",
@@ -91,7 +93,11 @@ export class BrainPages {
     const laters: Array<() => Promise<void>> = [];
     let ctx: PageCtx | undefined;
     try {
-      await prepare?.(req);
+      if (prepare) {
+        await prepare(req);
+        // That took time: a session that ended meanwhile gets no page.
+        if (!(await signedIn())) return toSignin();
+      }
       ctx = await establishPageContext(this.deps.tools.context, session.handle, session.id, { brain: kind === "home" ? "home" : "notes" });
       const shown = await view({ ctx, session, laters });
       // The band takes connections of its own: the page's connection goes back to the pool first.

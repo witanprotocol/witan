@@ -134,13 +134,18 @@ export const nameBlock = (shown: Html): Html => html`<dl class="agent-name"><dt>
 /**
  * A link whose address an agent or a client supplied. Only `https:` and `http:` become a link, with `rel="noopener noreferrer"` and the exact address
  * shown as text beside it; anything else (`javascript:`, `data:`, `vbscript:`, a relative address, an address with a control or space character)
- * is shown as text only. The href is the parsed, normalised address, never the original string.
+ * is shown as text only, and so is an address on this server (`own`), with words that say so. The href is the parsed, normalised address, never the original string.
  */
-export function externalLink(uri: string): Html {
+export function externalLink(uri: string, own: URL): Html {
   const href = externalHref(uri);
   const shown = text(uri);
+  if (href !== null && isOwnAddress(href, own)) return html`<span class="muted">${shown}</span> (${OWN_ADDRESS})`;
   return href !== null ? html`<a href="${href}" rel="noopener noreferrer">${shown}</a>` : html`<span class="muted">${shown}</span>`;
 }
+
+/** Whether a parsed address leads to this server. A link to it would be followed as one of the server's own (REQ-BRAIN-009 item 2), whatever the page says of it. */
+export const isOwnAddress = (href: string, own: URL): boolean => new URL(href).host === own.host;
+export const OWN_ADDRESS = "an address on this server";
 
 /** The parsed, normalised address when it may be a link by the rule of `externalLink`, else null. */
 export function externalHref(uri: string): string | null {

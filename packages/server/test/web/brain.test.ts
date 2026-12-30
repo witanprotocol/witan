@@ -178,8 +178,28 @@ describe("the Brain pages", () => {
           expect([res.statusCode, res.body.includes("Org one")], `${url} ${JSON.stringify(h)}`).toEqual([403, false]);
         }
       }
+      // The address of a note stays usable from another site, but only for a page the person sees; and no page answers a HEAD, which the checks above never met.
+      const background = { "sec-fetch-site": "same-site", "sec-fetch-dest": "empty" };
+      expect((await get(alice, `/brain/notes/${id}`, background)).statusCode).toBe(403);
+      for (const url of ["/", "/brain", "/approvals", ...lists, `/brain/notes/${id}`]) {
+        expect((await a.app.inject({ method: "HEAD", url, headers: { cookie: alice.cookieHeader(), ...background } })).statusCode, url).toBe(404);
+      }
       expect(await logged()).toEqual([]);
-      expect((await get(alice, place(w().scopes.org), { "sec-fetch-site": "none" })).body).toContain("Org one");
+      // What is refused takes nothing of the person's allowance.
+      for (let i = 0; i < 70; i++) await get(alice, "/brain/notes/x", background);
+      expect((await get(alice, place(w().scopes.org), { "sec-fetch-site": "none", "sec-fetch-dest": "document" })).body).toContain("Org one");
+    });
+
+    it("another site's link to sign-in does not lead to a list afterwards (REQ-BRAIN-009)", async () => {
+      const back = async (to: string, headers: Record<string, string>, path = "/signin") =>
+        /name="return_to" value="([^"]*)"/.exec((await a.app.inject({ url: `${path}?return_to=${encodeURIComponent(to)}`, headers })).body)?.[1];
+      const lists = ["/brain/mine", "/%62rain/mine", place("x"), "/brain/notes/x/used?cursor=y", "/brain/search?s=x", "/approvals", "/approvals?order=newest"];
+      for (const to of lists) {
+        for (const path of ["/signin", "/signin/refused"]) expect(await back(to, { "sec-fetch-site": "cross-site" }, path), to).toBe("/brain");
+        expect(await back(to, {}), to).toBe("/brain");
+        for (const site of ["same-origin", "none"]) expect(await back(to, { "sec-fetch-site": site }), to).toBe(to);
+      }
+      for (const to of ["/", "/brain", "/brain/notes/x", "/approvals/x", "/admin"]) expect(await back(to, { "sec-fetch-site": "cross-site" }), to).toBe(to);
     });
 
     it("a page that cannot record what it shows says unavailable and shows no title (TC-LEAK-095)", async () => {
@@ -206,6 +226,9 @@ describe("the Brain pages", () => {
       expect(text(there.body)).toBe(text(not.body));
       expect((await get(alice, "/brain")).statusCode).toBe(200);
       expect((await get(await a.browserFor(w().carol), place(w().scopes.fin))).statusCode).toBe(200);
+      // Home has an allowance of its own, twice as large.
+      for (let i = 0; i < 119; i++) await get(alice, "/brain");
+      expect((await get(alice, "/brain")).statusCode).toBe(429);
       await later(2);
       expect((await get(alice, place(w().scopes.fin))).statusCode).toBe(200);
     });
@@ -445,12 +468,14 @@ describe("the Brain pages", () => {
           { position: 0, uri: "https://evil.example/a", title: "bank.example <b>" },
           { position: 1, uri: "javascript:alert(1)", title: "Click" },
           { position: 2, uri: "https://docs.example/b" },
+          { position: 3, uri: `${new URL(a.e.k.db.cfg.publicBaseUrl).origin}/brain/mine`, title: "Price list" },
         ],
       });
       const res = await get(alice, note(id));
-      expect(side(res.body, "based")).toEqual(["bank.example &#60;b&#62; evil.example, outside Witan, not checked", "Click javascript:alert(1), outside Witan, not checked", "https://docs.example/b docs.example, outside Witan, not checked"]);
+      expect(side(res.body, "based")).toEqual(["bank.example &#60;b&#62; evil.example, outside Witan, not checked", "Click javascript:alert(1), outside Witan, not checked", "https://docs.example/b docs.example, outside Witan, not checked", "Price list http://localhost:3000/brain/mine, an address on this server"]);
       expect(res.body).toContain('href="https://evil.example/a" rel="noopener noreferrer"');
       expect(res.body).not.toContain('href="javascript');
+      expect(res.body).not.toContain('href="http://localhost');
       // The further page shows a part of the note: it is a read of it.
       await pool().query("delete from readlog.entries");
       expect((await get(alice, `${note(id)}/based`)).body).toContain("docs.example");

@@ -12,22 +12,23 @@ export class PersonRate {
   readonly #left = new Map<string, { n: number; at: number }>();
   constructor(
     private readonly clock: Pick<Clock, "now">,
-    private readonly burst = BURST,
+    /** How many times the usual allowance a person has. */
+    private readonly times = 1,
   ) {}
 
   /** Takes one from the person's allowance; `false` when none is left. */
   take(person: string): boolean {
     const now = this.clock.now().getTime();
     // Whoever has the full allowance again needs no entry, so the map holds only the people of the last minute.
-    for (const [p, b] of this.#left) if (this.#refilled(b, now) >= this.burst) this.#left.delete(p);
+    for (const [p, b] of this.#left) if (this.#refilled(b, now) >= BURST * this.times) this.#left.delete(p);
     const b = this.#left.get(person);
-    const n = b === undefined ? this.burst : this.#refilled(b, now);
+    const n = b === undefined ? BURST * this.times : this.#refilled(b, now);
     if (n < 1) return false;
     this.#left.set(person, { n: n - 1, at: now });
     return true;
   }
 
   #refilled(b: { n: number; at: number }, now: number): number {
-    return Math.min(this.burst, b.n + (Math.max(0, now - b.at) / 1000) * PER_SECOND);
+    return Math.min(BURST * this.times, b.n + (Math.max(0, now - b.at) / 1000) * PER_SECOND * this.times);
   }
 }

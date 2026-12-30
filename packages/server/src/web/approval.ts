@@ -449,7 +449,7 @@ ${requests.map((r) => html`<li><a href="${declassPath(r.id)}">Content of <bdi>${
         : html`<dt>Agent level when it wrote this</dt><dd class="level-row${meta.agentLevel === "A3" || meta.agentLevel === "A4" ? " warn" : ""}">${levelText(meta.agentLevel)}</dd>
 <dt>Agent status now</dt><dd>${show(AGENT_STATUS[agent ?? ""] ?? agent ?? "unknown")}</dd>
 `;
-    const external = body.external.map((c) => html`<li>${written(externalLink(c.uri))}${c.title ? html` <span class="muted">${written(show(c.title))}</span>` : ""}</li>`);
+    const external = body.external.map((c) => html`<li>${written(externalLink(c.uri, deps.cfg.publicBaseUrl))}${c.title ? html` <span class="muted">${written(show(c.title))}</span>` : ""}</li>`);
     const note = markerNote(markers);
     const blocked = agent === "blocked";
     // A confirm the writer check would refuse is not offered. The sentence names no cause: the spec does not say a steward may learn it (#168).

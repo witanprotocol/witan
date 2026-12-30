@@ -11,7 +11,7 @@ import { openScopeNames, type IntegrityReason, type ItemBody } from "../items/se
 import { authentic } from "../tools/shared.js";
 import { bindingOf, cursorOf, openTitles, PAGE, pager, staleView } from "./brain-lists.js";
 import { backTo, ICONS, nameOf, notePath, type BrainPages, type BrainRequest } from "./brain-page.js";
-import { externalHref, html, showText, written, type Html } from "./html.js";
+import { externalHref, html, isOwnAddress, OWN_ADDRESS, showText, written, type Html } from "./html.js";
 import { fillPage, sealPageCursor, type PageCursor } from "./page-cursor.js";
 import { isVersionId } from "./refs.js";
 
@@ -117,7 +117,7 @@ export async function loadLinks(b: BrainPages, r: BrainRequest, shown: VersionRe
 // --- Markup -----------------------------------------------------------------------------------------------------------------------------------
 
 /** The rows of the sides of one page. Links that would read the same get a number, counted over what this page shows and nothing else. */
-function rowsOf(sides: readonly Links[]): Html[][] {
+function rowsOf(b: BrainPages, sides: readonly Links[]): Html[][] {
   const names = new Map(sides.flatMap((s) => [...s.places]));
   const place = (scopeId: string): Html => nameOf(names.get(scopeId) ?? "a place");
   const keyOf = (l: Link): string | null => (l.ref === null || l.title !== null ? null : l.ref.status === "published" ? l.ref.scopeId : "own");
@@ -132,6 +132,7 @@ function rowsOf(sides: readonly Links[]): Html[][] {
         const href = externalHref(l.external.uri);
         const host = href === null ? null : new URL(href).host;
         const what = written(showText(l.external.title ?? l.external.uri).html);
+        if (href !== null && isOwnAddress(href, b.deps.publicBaseUrl)) return item(null, what, html`${l.external.title !== undefined ? html`${showText(l.external.uri).html}, ` : ""}${OWN_ADDRESS}`, ICONS.external);
         return item(href, what, html`${host === null ? html`${l.external.title !== undefined ? html`${showText(l.external.uri).html}, ` : ""}outside` : html`${showText(host).html}, outside`} Witan, not checked`, ICONS.external, true);
       }
       const ref = l.ref as VersionRef;
@@ -160,7 +161,7 @@ function lines(side: LinkSide, n: number): Html {
 export function linksHtml(b: BrainPages, r: BrainRequest, noteId: string, sides: readonly Links[]): Html {
   const shown = sides.filter((s) => s.links.length > 0);
   if (shown.length === 0) return html``;
-  const rows = rowsOf(shown);
+  const rows = rowsOf(b, shown);
   const sideHtml = (s: Links, i: number): Html => {
     const all = rows[i] as Html[];
     const more = s.later && s.last ? html`<p class="rest"><a href="${linksPath(noteId, s.side)}?cursor=${sealPageCursor(b.deps.tools.keys, b.deps.clock, bindingOf(r, { list: s.side, note: noteId }), { dir: "after", pos: s.last })}">Show more<span class="visually-hidden"> links under ${HEADING[s.side]}</span></a></p>` : "";
@@ -199,7 +200,7 @@ export function registerLinks(app: FastifyInstance, b: BrainPages): void {
       const found = await loadLinks(b, r, ref, side, body, from);
       // A cited address is a part of the note itself: a page that shows one is a read of the note (REQ-BRAIN-012).
       await commitBrainReads(ctx, { content: hasExternal(found) ? [ref] : [], titles: titlesOf([found]) });
-      const [rows] = rowsOf([found]);
+      const [rows] = rowsOf(b, [found]);
       return {
         title: "Links of a note",
         body: () => html`${backTo(notePath(id), "the note")}
