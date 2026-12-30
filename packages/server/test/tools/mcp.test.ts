@@ -128,6 +128,20 @@ describe("the MCP surface (REQ-TOOL-001 to 005, 013; REQ-EXT-002, 003)", () => {
     expect((await strict.rpc("tools/call", { name: "brain_get", arguments: {} }, "not-a-token")).status).toBe(401);
   });
 
+  it("a request holds at most ten messages of any kind, and a refused one counts on no limit", async () => {
+    const strict = await e.http({ callsPerMinute: 10, callsPerDay: 100, writesPerMinute: 1, writesPerDay: 100, rejectsPerHour: 1 });
+    const headers = { authorization: `Bearer ${strict.bearer(e.w.alice)}`, "content-type": "application/json", accept: "application/json, text/event-stream" };
+    const send = (n: number, method: string, params: object) =>
+      strict.app.inject({ method: "POST", url: "/mcp", headers, payload: JSON.stringify(Array.from({ length: n }, (_, id) => ({ jsonrpc: "2.0", id, method, params }))) });
+    for (const [method, params] of [["tools/list", {}], ["tools/call", { name: "brain_list_scopes", arguments: {} }]] as const) {
+      const r = await send(11, method, params);
+      expect(r.statusCode).toBe(400);
+      expect(r.json()).toEqual({ jsonrpc: "2.0", error: { code: -32600, message: "Invalid Request: at most 10 messages in one request" }, id: null });
+      expect((await send(10, method, params)).statusCode).toBe(200);
+    }
+    expect((await send(1, "tools/call", { name: "brain_list_scopes", arguments: {} })).statusCode).toBe(429);
+  });
+
   it("an unknown tool is the SDK's own protocol error, not a tool result", async () => {
     const r = await h.rpc("tools/call", { name: "brain_delete", arguments: {} }, h.bearer(e.w.alice));
     expect(JSON.stringify(r.json())).toMatch(/error/);
