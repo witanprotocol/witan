@@ -26,6 +26,7 @@ import { rejectVersion } from "../items/reject.js";
 import { offeredTo } from "../items/declass.js";
 import { makeIntegrityReporter } from "../items/integrity.js";
 import { openScopeNames, type ItemBody } from "../items/sealing.js";
+import { hasVisibleChar } from "../items/title.js";
 import { loadVersionMeta, type VersionMeta } from "../items/store.js";
 import type { ToolDeps } from "../tools/shared.js";
 import { externalLink, html, markerNote, nameBlock, showText, written, type Html } from "./html.js";
@@ -143,6 +144,12 @@ function agentOption(clientId: string, name: string | null, redirectHosts: reado
   const { known, chosen } = agentParts(clientId, name, redirectHosts, warningFor(level));
   return chosen === null ? known : `${known}, calls itself "${chosen}"`;
 }
+
+/** A version's title as its link and heading. One stored with nothing to see (before REQ-ITEM-044) gets the server's words first; its markers stay (REQ-SEC-078). */
+const titleHtml = (show: (s: string) => Html, title: string): Html => {
+  const shown = written(show(title));
+  return hasVisibleChar(title) ? shown : html`<span class="muted">No visible title</span> ${shown}`;
+};
 
 const unavailablePage = (reply: FastifyReply): FastifyReply => sendHtml(reply, 503, page("Unavailable", html`<h1>Unavailable</h1><p>Try again in a few minutes.</p>`));
 const noLongerPage = (reply: FastifyReply): FastifyReply =>
@@ -319,7 +326,7 @@ export function registerApprovals(app: FastifyInstance, deps: ApprovalDeps): voi
           parts === null
             ? ""
             : html`<div class="item-agent"><p class="agent-line">${level !== null ? html`${levelChip(show, level)} ` : ""}through ${show(parts.known)}</p>${parts.chosen === null ? "" : nameBlock(show(parts.chosen))}</div>`;
-        return html`<li class="item${warning === null ? "" : " warn"}">${warning ?? ""}<div class="item-main"><h3>${key === null ? "" : html`<span class="visually-hidden">Warning, ${key}: </span>`}<a href="${versionPath(r.id)}">${written(show(body.title))}</a></h3><p class="item-meta">For <strong><bdi>${show(names.get(r.target_scope_id) ?? "a scope")}</bdi></strong>. Proposed ${dayText(r.created_at)} by <bdi>${show(writers.get(r.writer_handle) ?? "unknown")}</bdi>.</p>${r.writer_handle === session.handle ? html`<p class="self"><strong>${SELF_TEXT}</strong></p>` : ""}</div>${agent}</li>`;
+        return html`<li class="item${warning === null ? "" : " warn"}">${warning ?? ""}<div class="item-main"><h3>${key === null ? "" : html`<span class="visually-hidden">Warning, ${key}: </span>`}<a href="${versionPath(r.id)}">${titleHtml(show, body.title)}</a></h3><p class="item-meta">For <strong><bdi>${show(names.get(r.target_scope_id) ?? "a scope")}</bdi></strong>. Proposed ${dayText(r.created_at)} by <bdi>${show(writers.get(r.writer_handle) ?? "unknown")}</bdi>.</p>${r.writer_handle === session.handle ? html`<p class="self"><strong>${SELF_TEXT}</strong></p>` : ""}</div>${agent}</li>`;
       });
       const option = (value: string, label: Html | string, current: string | null) => html`<option value="${value}"${value === (current ?? "") ? html` selected` : ""}>${label}</option>`;
       const filterForm = html`<form method="get" action="/approvals" class="filters">
@@ -425,7 +432,7 @@ ${requests.map((r) => html`<li><a href="${declassPath(r.id)}">Content of <bdi>${
       markers += r.markers;
       return r.html;
     };
-    const title = written(show(body.title));
+    const title = titleHtml(show, body.title);
     const content = written(show(body.content), "pre");
     const label = body.label !== null ? written(show(body.label)) : null;
     const target = html`<bdi>${show(names.get(meta.targetScopeId ?? "") ?? "a scope")}</bdi>`;

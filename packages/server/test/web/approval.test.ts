@@ -352,6 +352,15 @@ describe("the approval page", () => {
       expect(res.body.indexOf("holds 2 invisible characters")).toBeLessThan(res.body.indexOf("<h1"));
     });
 
+    it("a stored title with no visible character still has a link in the queue and a heading, and keeps its markers (REQ-ITEM-044)", async () => {
+      for (const [title, rest] of [["   ", "   "], ["\u200B", '<span class="marker">[U+200B]</span>']] as const) {
+        const id = await a.proposal({ title });
+        const shown = `<span class="muted">No visible title</span> <span class="written">${rest}</span>`;
+        expect((await carol.req("GET", "/approvals")).body).toContain(`<a href="/approvals/${id}">${shown}</a>`);
+        expect((await carol.req("GET", `/approvals/${id}`)).body).toContain(`<h1 class="title">${shown}</h1>`);
+      }
+    });
+
     it("a blocked agent: the page says so and offers no confirm; a reset agent warns and still offers confirm (#172)", async () => {
       const id = await a.proposal({ agent: "ag-all" });
       await pool().query("update agents set status = 'blocked', return_status = 'new' where client_id = 'ag-all'");

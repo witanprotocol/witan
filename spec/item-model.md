@@ -100,6 +100,8 @@ Stored org and group scope names are confidential (REQ-AUTHZ-035) and sealed at 
 
 **REQ-ITEM-043.** The server MUST set `trust_level` to `unreviewed` when it creates a version and to `reviewed` when a steward confirms it (T3). A version in a group or org scope is always `reviewed`; a version in a private scope is always `unreviewed`. The schema enforces both.
 
+**REQ-ITEM-044.** A `title` MUST have at least one visible character: a code point that has neither of the Unicode properties `White_Space` and `Default_Ignorable_Code_Point`, is not of general category `Cc` or `Cs`, and is not a `Noncharacter_Code_Point`. The server MUST reject any other title with `invalid_input`. The schema does not express this rule. A user interface served by the brain MUST still give a version stored with such a title a visible link and heading, and MUST NOT remove the markers of REQ-SEC-078 item 4 in doing so.
+
 ## Example
 
 A published item in a group scope, as returned to a member of that scope (`schemas/examples/item.example.json`):
@@ -156,7 +158,7 @@ A published item in a group scope, as returned to a member of that scope (`schem
 
 ## Error cases
 
-The item model itself has no operations. Errors raised when tools create or read items are in `spec/tools.md`: `invalid_input` for content, title or label violations (`REQ-ITEM-031`, `REQ-ITEM-041`), `not_found` for any id that is not visible.
+The item model itself has no operations. Errors raised when tools create or read items are in `spec/tools.md`: `invalid_input` for content, title or label violations (`REQ-ITEM-031`, `REQ-ITEM-041`, `REQ-ITEM-044`), `not_found` for any id that is not visible.
 
 ## Security considerations
 

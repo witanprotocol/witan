@@ -3,6 +3,7 @@
 // The one way a human page is built (REQ-SEC-078). A tagged template that escapes every interpolation unless it is already `Html`, so a value an agent,
 // a client or a user supplied cannot become markup by an author's mistake. `raw()` is the only way to mark a string as markup; a test lists the files
 // that may call it. Nothing here renders Markdown: content is shown as preformatted text.
+import { INVISIBLE } from "../items/title.js";
 
 export class Html {
   constructor(readonly value: string) {}
@@ -54,7 +55,6 @@ export function moduleSvg(modules: readonly (readonly boolean[])[], label: strin
 
 // --- Visible markers for invisible code points (REQ-SEC-078 item 4) -------------------------------------------------------------------------------
 
-const INVISIBLE = /[\p{Default_Ignorable_Code_Point}\p{Cc}\p{Cs}\p{Noncharacter_Code_Point}]/u;
 const ALLOWED_CONTROLS = new Set([0x09, 0x0a, 0x0d]);
 /** U+200C, U+200D, U+FE0E and U+FE0F may stay unmarked where item 4 allows it. */
 const EXEMPTABLE = new Set([0x200c, 0x200d, 0xfe0e, 0xfe0f]);
