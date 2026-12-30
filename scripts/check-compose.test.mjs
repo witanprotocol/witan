@@ -44,12 +44,6 @@ test("the image takes its PostgreSQL tools from the same pgvector release and ma
   assert.deepEqual([...new Set([...dockerfile.matchAll(/postgresql(?:\/|-client-)(\d+)/g)].map((m) => m[1]))], [major]);
 });
 
-test("backups go to a folder outside the database volume that git ignores", () => {
-  const witan = compose.split(/\n {2}witan:\n/)[1].split(/\n {2}\w+:\n/)[0];
-  assert.match(witan, /^\s+- \$\{WITAN_BACKUPS_DIR:-\.\/backups\}:\/backups$/m);
-  assert.match(readFileSync(fileURLToPath(new URL("../.gitignore", import.meta.url)), "utf8"), /^deploy\/compose\/backups\/$/m);
-});
-
 test("the app service has a health check on /healthz, so `up --wait` means ready (fix round 3, item 6)", () => {
   const witan = compose.split(/\n {2}witan:\n/)[1].split(/\n {2}\w+:\n/)[0];
   assert.match(witan, /^\s+healthcheck:$/m);
@@ -67,6 +61,25 @@ test("every `up` in the persistence script waits for healthy services before set
 });
 
 const service = (name) => compose.split(new RegExp(`\\n {2}${name}:\\n`))[1].split(/\n {2}[\w-]+:\n/)[0];
+
+test("only the backup service reaches the backup folder: it is outside the database volume, ignored by git, and not started by `up`", () => {
+  const backup = service("backup");
+  assert.match(backup, /^\s+- \$\{WITAN_BACKUPS_DIR:-\.\/backups\}:\/backups$/m);
+  assert.match(backup, /^\s+- \$\{WITAN_SECRETS_DIR:-\.\/secrets\}:\/run\/secrets:ro$/m);
+  assert.match(backup, /^\s+profiles: \["backup"\]$/m);
+  assert.doesNotMatch(backup, /^\s+(ports|depends_on):$/m, "no port, and it runs with everything else down");
+  assert.match(backup, /^\s+image: \$\{COMPOSE_PROJECT_NAME\}-witan$/m, "the image Compose builds for the witan service, so both are the same release");
+  assert.doesNotMatch(service("witan"), /^\s+image:/m);
+  for (const name of ["db", "kek-init", "witan"]) assert.doesNotMatch(service(name), /\/backups|WITAN_BACKUP_RECIPIENT/, name);
+  assert.match(readFileSync(fileURLToPath(new URL("../.gitignore", import.meta.url)), "utf8"), /^deploy\/compose\/backups\/$/m);
+});
+
+test("a check script that ends with `down -v` takes its project name from nowhere else", () => {
+  for (const f of ["persistence", "keys", "backup"]) {
+    const script = readFileSync(fileURLToPath(new URL(`check-compose-${f}.sh`, import.meta.url)), "utf8");
+    assert.match(script, /^export COMPOSE_PROJECT_NAME="witan-[a-z]+-check"$/m, f);
+  }
+});
 
 test("kek-init is a one-shot with the narrowest rights that can create the file (ruling #133)", () => {
   const init = service("kek-init");

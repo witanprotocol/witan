@@ -11,12 +11,12 @@
 set -euo pipefail
 cd "$(dirname "$0")/../deploy/compose"
 
-export COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME:-witan-keys-check}"
+# Never a name from the environment: the operator docs have people export COMPOSE_PROJECT_NAME, and this script ends with `down -v`.
+export COMPOSE_PROJECT_NAME="witan-keys-check"
 export WITAN_PORT="${CHECK_PORT:-3103}"
 export WITAN_PUBLIC_BASE_URL="http://localhost:${WITAN_PORT}"
 WITAN_SECRETS_DIR="$(mktemp -d)"
 export WITAN_SECRETS_DIR
-export WITAN_BACKUPS_DIR="$WITAN_SECRETS_DIR/backups"
 KEY="$WITAN_SECRETS_DIR/witan-kek"
 DC="docker compose"
 
