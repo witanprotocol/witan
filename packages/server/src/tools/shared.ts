@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
-// What the three tools share: their dependencies, the request context step (REQ-TOOL-009, 013), and the rendering of permitted, opened versions as
+// What the tools share: their dependencies, the request context step (REQ-TOOL-009, 013), and the rendering of permitted, opened versions as
 // wire items. Rendering is where REQ-RET-007 happens: every version a result links to is checked by the enforcement point in one pass, and a link
 // to a version the caller may not see is dropped without a trace.
 import type { Pool } from "pg";
 import { establishContext, ContextRejected, failureClass, type ContextDeps, type Needs, type RequestCtx } from "../authz/context.js";
 import { checkVersions } from "../authz/pep.js";
+import type { Audit } from "../audit/index.js";
 import type { Clock } from "../clock.js";
 import type { Config } from "../config.js";
 import type { TransitionDeps } from "../items/transition.js";
@@ -29,8 +30,12 @@ export interface ToolDeps {
   labels: Config["labels"];
   /** An enforcement-point deny on a version the search had already filtered in: an invariant violation, raised for the operator (never to the caller). */
   alarm: (a: SearchAlarm) => void;
-  /** The transition pool and bounds, for the tools that change a version's state (`brain_propose`; approve and reject later). Absent: those answer `unavailable`. */
+  /** The transition pool and bounds, for the tools that change a version's state (`brain_propose`, `brain_withdraw`, `brain_reject`). Absent: those answer `unavailable`. */
   transition?: Pick<TransitionDeps, "pool" | "bounds" | "step" | "monotonicMs" | "report">;
+  /** The audit append path, for the tools whose action can leave a record (`brain_withdraw`, `brain_reject`). Absent: those answer `unavailable`. */
+  audit?: Pick<Audit, "beginFloor" | "assertAppendable" | "append" | "afterCommit" | "newActionId">;
+  /** Called by a read between the rows of its versions and their wraps. Only the test entry passes one (TC-CRYPT-032 (g)). */
+  readStep?: () => Promise<void>;
   /**
    * The pool of the change check (`unchangedOf`): its own small pool, so a request that holds a connection of the main pool never waits for a second one
    * of it to ask whether its row moved (Cass R3-1). Absent: the main pool is used (tests that build no pool of their own).
@@ -50,6 +55,13 @@ export interface ToolDeps {
 export const reporterOf = (d: ToolDeps, ctx: Pick<RequestCtx, "afterRelease">) => {
   const write = makeIntegrityReporter({ pool: d.context.pool, ring: d.ring, clock: d.clock });
   return async (reason: IntegrityReason, keyId: string): Promise<void> => ctx.afterRelease(async () => write(reason, keyId));
+};
+
+/** The sealed rows a read opens, as this request's snapshot has them. */
+export const rowsOf = (d: ToolDeps, ctx: Pick<RequestCtx, "client">) => async (ids: readonly string[]): Promise<SealedRow[]> => {
+  const rows = await loadSealedRows(ctx.client, ids);
+  await d.readStep?.();
+  return rows;
 };
 
 /**

@@ -28,7 +28,7 @@ describe("the approval page", () => {
     await pool().query("delete from proposals");
     await pool().query("update read_log_state set resume_at = null");
     await pool().query("update users set status = 'active' where person_id in (select id from persons where person_handle = any ($1))", [[a.e.w.alice, a.e.w.carol]]);
-    await pool().query("update agents set status = 'approved' where client_id = 'ag-all'");
+    await pool().query("update agents set status = 'approved', return_status = null where client_id = 'ag-all'");
     await pool().query("insert into group_members (group_id, person_id) select g.id, p.id from groups g, persons p where g.id = md5('G-fin')::uuid and p.person_handle = any ($1) on conflict do nothing", [[a.e.w.alice, a.e.w.carol]]);
     await pool().query("insert into scope_stewards (scope_id, person_id) select $1, id from persons where person_handle = $2 on conflict do nothing", [a.e.w.scopes.fin, a.e.w.carol]);
     carol = await a.browserFor(a.e.w.carol);
@@ -352,16 +352,47 @@ describe("the approval page", () => {
       expect(res.body.indexOf("holds 2 invisible characters")).toBeLessThan(res.body.indexOf("<h1"));
     });
 
+    it("a stored title with no visible character still has a link in the queue and a heading, and keeps its markers (REQ-ITEM-044)", async () => {
+      for (const [title, rest] of [["   ", "   "], ["\u200B", '<span class="marker">[U+200B]</span>']] as const) {
+        const id = await a.proposal({ title });
+        const shown = `<span class="muted">No visible title</span> <span class="written">${rest}</span>`;
+        expect((await carol.req("GET", "/approvals")).body).toContain(`<a href="/approvals/${id}">${shown}</a>`);
+        expect((await carol.req("GET", `/approvals/${id}`)).body).toContain(`<h1 class="title">${shown}</h1>`);
+      }
+    });
+
     it("a blocked agent: the page says so and offers no confirm; a reset agent warns and still offers confirm (#172)", async () => {
       const id = await a.proposal({ agent: "ag-all" });
       await pool().query("update agents set status = 'blocked', return_status = 'new' where client_id = 'ag-all'");
       let res = await carol.req("GET", `/approvals/${id}`);
       expect(res.body).toContain("blocked");
       expect(res.body).not.toContain(`/approvals/${id}/confirm`);
+      // After "confirm it is you" the line names no button the page does not show (#169).
+      res = await carol.req("GET", `/approvals/${id}?stepped=1`);
+      expect(res.body).toContain("You confirmed it is you. Now choose Reject.");
       await pool().query("update agents set status = 'new', return_status = null where client_id = 'ag-all'");
       res = await carol.req("GET", `/approvals/${id}`);
       expect(res.body).toContain(`/approvals/${id}/confirm`);
       expect(res.body).toMatch(/not been approved/);
+      res = await carol.req("GET", `/approvals/${id}?stepped=1`);
+      expect(res.body).toContain("You confirmed it is you. Now choose Confirm and publish, or Reject.");
+    });
+
+    it("a writer who fails the writer check of REQ-SEC-030: no confirm, a sentence that names no cause, and reject stays (#168)", async () => {
+      const writer = "(select id from persons where person_handle = $1)";
+      const damages = [`update users set status = 'disabled' where person_id = ${writer}`, `delete from group_members where person_id = ${writer}`];
+      for (const [i, damage] of damages.entries()) {
+        const id = await a.proposal({ agent: "ag-all" });
+        await pool().query(damage, [a.e.w.alice]);
+        // With the agent blocked too, the page promises nothing for after an unblock.
+        if (i === 1) await pool().query("update agents set status = 'blocked', return_status = 'approved' where client_id = 'ag-all'");
+        const res = await carol.req("GET", `/approvals/${id}?stepped=1`);
+        expect(res.body, damage).not.toContain(`/approvals/${id}/confirm`);
+        expect(res.body, damage).toContain(`/approvals/${id}/reject`);
+        expect(res.body, damage).toContain("This note cannot be confirmed as things stand. You can reject it, which returns it to its writer.");
+        expect(res.body, damage).not.toContain("once the agent is unblocked");
+        expect(res.body, damage).toContain("You confirmed it is you. Now choose Reject.");
+      }
     });
 
     it("a read log fault gives no title or content, on the version page and on the queue (Kai PI12)", async () => {

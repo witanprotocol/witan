@@ -103,6 +103,42 @@ export function cellText(d: AgentDetail, c: GrantCell): string {
 export function accessSummary(d: AgentDetail): string[] {
   const allowed = d.grants.filter((g) => g.effect === "allow").map((g) => cellText(d, g));
   const denied = d.grants.filter((g) => g.effect === "deny").map((g) => cellText(d, g));
-  if (allowed.length === 0 && denied.length === 0) return [AGENTS.accessNone];
+  // With no grant, only a `new` agent has its private notes: an approved one has exactly what is stored (REQ-AUTHZ-044 item 2).
+  const approved = d.agent.status === "approved" || d.returnsTo === "approved";
+  if (allowed.length === 0 && denied.length === 0) return [approved ? AGENTS.accessNothing : AGENTS.accessNone];
   return [...(allowed.length > 0 ? [`${AGENTS.accessAllowed}: ${allowed.join("; ")}.`] : []), ...(denied.length > 0 ? [`${AGENTS.accessDenied}: ${denied.join("; ")}.`] : [])];
+}
+
+/** Whether a grant's selector matches a cell's, as the decision point matches them: `groups` is every group scope, never the organisation or private notes. */
+const covers = (g: GrantSelector, s: GrantSelector): boolean => sameSelector(g, s) || (g.kind === "groups" && s.kind === "scope");
+
+/**
+ * What the earlier denies of the same action did to an earlier allow (REQ-AUTHZ-016): one on the same or a wider place overrode it, so the agent did not have
+ * it; one on a narrower place limited it. Undefined for an allow no deny touched, and for a deny. The reset summary and the approval form both use it (#165).
+ */
+export function deniedPart(cell: GrantCell, earlier: readonly GrantCell[]): "overridden" | "limited" | undefined {
+  if (cell.effect === "deny") return undefined;
+  const denies = earlier.filter((g) => g.effect === "deny" && g.action === cell.action);
+  if (denies.some((g) => covers(g.selector, cell.selector))) return "overridden";
+  return denies.some((g) => covers(cell.selector, g.selector)) ? "limited" : undefined;
+}
+
+/**
+ * What an approved agent can do with its stored grants, as the decision point reads them (a matching deny wins). A shared scope is the organisation or a group
+ * scope that exists now. `delete` alone uses nothing: no delete tool is built. Shared notes are in use only when one can be read. `supersede` opens no proposal
+ * yet: when `brain_supersede` is built, `read` and `supersede` on a scope will propose without `propose`, and `propose` here must count it.
+ */
+export function reachOf(d: AgentDetail): { propose: boolean; write: boolean; read: boolean; shared: boolean } {
+  const open = (s: GrantSelector, action: GrantAction): boolean => {
+    const about = d.grants.filter((g) => g.action === action && covers(g.selector, s));
+    return about.some((g) => g.effect === "allow") && !about.some((g) => g.effect === "deny");
+  };
+  // The scopes themselves: the `groups` row is no scope, so a grant on it opens nothing while there is none.
+  const shared = d.selectors.map((x) => x.selector).filter((s) => s.kind === "org" || s.kind === "scope");
+  return {
+    propose: shared.some((s) => open(s, "propose")),
+    write: open({ kind: "private" }, "write_private"),
+    read: open({ kind: "private" }, "read"),
+    shared: shared.some((s) => open(s, "read")),
+  };
 }

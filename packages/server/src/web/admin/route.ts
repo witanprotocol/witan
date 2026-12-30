@@ -72,6 +72,8 @@ export interface PageOptions {
   status?: number;
   /** A line before the page (a form line, never a result). */
   line?: FormLine | undefined;
+  /** More about the result, after the done line; shown only with one. */
+  doneNote?: Html | undefined;
   /** A page script of the assets folder. */
   script?: string;
   /** The page shows something once: the mark is not a link. */
@@ -205,9 +207,9 @@ function makeCtx(req: FastifyRequest, reply: FastifyReply, deps: AdminDeps, acto
   const query = (req.query ?? {}) as Record<string, unknown>;
   const csrf = issueCsrf(reply);
 
-  const doneLine = (): Html => {
+  const doneLine = (note: Html | undefined): Html => {
     const k = query["done"];
-    return typeof k === "string" && (DONE_KEYS as readonly string[]).includes(k) ? html`<p class="success" role="status">${DONE[k as DoneKey]}</p>\n` : html``;
+    return typeof k === "string" && (DONE_KEYS as readonly string[]).includes(k) ? html`<p class="success" role="status">${DONE[k as DoneKey]}${note ? html` ${note}` : ""}</p>\n` : html``;
   };
   const formLine = (key: FormLine | undefined): Html =>
     key ? html`<p class="${key === "stepped" ? "success" : "notice"}" role="status">${FORM_LINE[key]}</p>\n` : html``;
@@ -237,7 +239,7 @@ function makeCtx(req: FastifyRequest, reply: FastifyReply, deps: AdminDeps, acto
         signedInAs: shell.name,
         csrf,
         path,
-        lines: html`${doneLine()}${formLine(o.line)}`,
+        lines: html`${doneLine(o.doneNote)}${formLine(o.line)}`,
         ...(o.line === "stepped" ? { focusH1: true } : {}),
       });
       return sendHtml(reply, o.status ?? 200, body, { adminHeaders: true });

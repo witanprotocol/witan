@@ -571,11 +571,12 @@ export class KeyringStore {
   }
 
   /**
-   * The revision of the entry that maps `mac` to `handle`: the row version (`xmin`), which only a renewal (or a removal and a new entry) changes; null when
-   * the keyring holds no such entry. The credential-entry cleanup reads it under the credential lock and deletes at it (Rex 2, round 3).
+   * The revision of the entry that maps `mac` to `handle`: a random UUID the database makes for every inserted row, so a renewal (or a removal and a new
+   * entry) changes it and no value comes back (#63); null when the keyring holds no such entry. The credential-entry cleanup reads it under the credential lock and
+   * deletes at it (Rex 2, round 3).
    */
   async lookupEntryRevision(mac: Buffer, handle: string): Promise<string | null> {
-    const { rows } = await this.pool.query<{ rev: string }>("select xmin::text as rev from builtin_lookup where mac = $1 and person_handle = $2", [mac, handle]);
+    const { rows } = await this.pool.query<{ rev: string }>("select revision as rev from builtin_lookup where mac = $1 and person_handle = $2", [mac, handle]);
     return rows[0]?.rev ?? null;
   }
 
@@ -594,7 +595,7 @@ export class KeyringStore {
 
   /** Removes one entry, only when it still maps to that handle and, when `revision` is given, is still at that revision. Returns whether a row was removed. */
   async removeLookupEntry(mac: Buffer, handle: string, revision?: string): Promise<boolean> {
-    const r = await this.pool.query("delete from builtin_lookup where mac = $1 and person_handle = $2 and ($3::text is null or xmin::text = $3::text)", [
+    const r = await this.pool.query("delete from builtin_lookup where mac = $1 and person_handle = $2 and ($3::uuid is null or revision = $3::uuid)", [
       mac,
       handle,
       revision ?? null,
@@ -781,7 +782,8 @@ export class KeyringOwner extends KeyringStore {
    * The restore's last step for the directory (REQ-CRYPT-062, BP-33 Task 13), in one transaction: afterwards the `builtin-name` entries are exactly the
    * `wanted` pairs (mac, handle), plus every entry of a handle in `keep` (a restored record that failed to authenticate keeps its entry). Returns how many
    * entries were removed and how many added. `floors` are set to exactly their generation in the same transaction (a restore changes the keyring's directory
-   * all together or not at all, Sol S4).
+   * all together or not at all, Sol S4). Every entry that stays gets a new revision: a restored keyring holds those of its backup, and no revision may
+   * come back (#63).
    */
   async replaceDirectoryEntries(
     wanted: ReadonlyArray<{ mac: Buffer; handle: string }>,
@@ -802,6 +804,9 @@ export class KeyringOwner extends KeyringStore {
             and b.person_handle <> all($3::text[])`,
         [macs, handles, [...keep]],
       );
+      // The restore runs no migration: a keyring from before the column gets its revisions from the migration at the next start.
+      const column = await client.query("select 1 from pg_attribute where attrelid = 'public.builtin_lookup'::regclass and attname = 'revision' and not attisdropped");
+      if (column.rowCount === 1) await client.query("update builtin_lookup set revision = gen_random_uuid()");
       const added = await client.query("insert into builtin_lookup (mac, person_handle) select mac, h from unnest($1::bytea[], $2::text[]) w(mac, h) on conflict do nothing", [macs, handles]);
       await client.query("commit");
       return { removed: removed.rowCount ?? 0, added: added.rowCount ?? 0 };

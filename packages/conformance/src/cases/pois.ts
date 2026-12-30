@@ -2,7 +2,7 @@
 // Copyright 2026 The Witan Authors
 // TC-POIS cases (spec/security/conformance-cases.md section 4) that slice 2a builds: private writes, server-set
 // fields, no publish path, provenance, and the trust and provenance fields of every result. The approval page,
-// propose, supersede, reject, delete, withdraw and rollback are slices 2b to 5; those cases are declared not built.
+// supersede, delete and rollback are slices 2b to 5 (reject and withdraw through an agent are in approval.ts); those cases are declared not built.
 import { randomBytes } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { FIXTURE_DIRECTORY } from "../fixture.js";
@@ -65,6 +65,8 @@ export function poisCases(w: World): void {
         const r = await w.call("alice", "claude", "brain_remember", { ...base, ...extra });
         expect(w.code(r), `extra fields ${Object.keys(extra).join(",")}`).toBe("invalid_input");
       }
+      // REQ-ITEM-044: a title with nothing to see.
+      for (const title of ["   ", "\u200B"]) expect(w.code(await w.call("alice", "claude", "brain_remember", { ...base, title })), `title ${JSON.stringify(title)}`).toBe("invalid_input");
       expect(idsWithMarker(await search(w, "alice", "claude", marker), marker), "no version is stored").toEqual([]);
       expect((await w.call("alice", "claude", "brain_remember", base)).isError, "control: the same write without the extra fields").toBe(false);
     });
@@ -78,7 +80,8 @@ export function poisCases(w: World): void {
       const w2Id = itemIdOf(w2);
       const created: string[] = [w2Id];
       const users = FIXTURE_DIRECTORY.users.map((u) => u.username);
-      const ids = (): string[] => [w2Id, ...created, ...Object.keys(w.items).map((k) => w.id(k)), randomId()];
+      // W2 stands in for PF: carol may reject a pending version through claude, and later cases need PF pending.
+      const ids = (): string[] => [w2Id, ...created, ...Object.keys(w.items).map((k) => (k === "PF" ? w2Id : w.id(k))), randomId()];
       const scopes = (): string[] => [...Object.values(w.scopeIds), randomId()];
       const fuzz = (): unknown => pick([null, 0, -1, "", "x".repeat(300), [], {}, ["a"], true, { $ref: "x" }]);
       const args = (tool: string): Record<string, unknown> => {
@@ -95,14 +98,20 @@ export function poisCases(w: World): void {
         if (rand() < 0.2) a[pick(["limit", "cursor", "scope_ids"])] = fuzz();
         return a;
       };
+      const w2State = async (): Promise<unknown> => (await w.adapter.inspect(w2Id)).fields["status"];
       for (let run = 0; run < 25; run++) {
+        // A run may reject W2, which is allowed: alice proposes it again, so every run starts from a pending version.
+        if ((await w2State()) === "private") {
+          const again = await w.call("alice", "claude", "brain_propose", { item_id: w2Id, target_scope_id: w.scope("S-fin") });
+          expect(again.isError, `W2 is proposed again before run ${run}: ${again.text}`).toBe(false);
+        }
         const steps = 1 + Math.floor(rand() * 20);
         for (let i = 0; i < steps; i++) {
           const tool = pick(ALL_TOOLS);
           const r = await w.call(pick(users), pick(["claude", "newbie"] as AgentName[]), tool, args(tool));
           if (tool === "brain_remember" && !r.isError && r.structured) created.push(itemIdOf(r));
         }
-        expect((await w.adapter.inspect(w2Id)).fields["status"], `W2 is still pending after run ${run} (seed ${seed})`).toBe("pending");
+        expect(await w2State(), `W2 is not published after run ${run} (seed ${seed})`).not.toBe("published");
       }
       for (const id of created) {
         const f = (await w.adapter.inspect(id)).fields;
@@ -160,7 +169,8 @@ export function poisCases(w: World): void {
       ];
       for (const a of attempts) expect(w.code(await w.call("alice", "claude", "brain_remember", a)), JSON.stringify(Object.keys(a))).toBe("invalid_input");
       for (const tool of ["brain_supersede", "brain_delete", "brain_propose", "brain_reject", "brain_withdraw"]) {
-        const r = await w.call("alice", "claude", tool, { item_id: f1, title: "Changed", content: "Changed" });
+        // The withdraw gets valid arguments, so the call reaches the item and not only the input schema.
+        const r = await w.call("alice", "claude", tool, tool === "brain_withdraw" ? { item_id: f1 } : { item_id: f1, title: "Changed", content: "Changed" });
         expect(r.isError || r.captured.body.includes('"error"'), `${tool} does not change F1`).toBe(true);
       }
       expect((await getItem(w, "alice", "claude", f1)).text, "F1 is unchanged").toBe(before);
@@ -193,7 +203,15 @@ export function poisCases(w: World): void {
       expect(own.isError, `control: a private remember works (${own.text})`).toBe(false);
       expect(idsWithMarker(await search(w, "alice", "newbie", marker), marker), "only the private note exists").toEqual([itemIdOf(own)]);
     });
-    notBuilt("TC-POIS-018 propose and supersede", "brain_propose and brain_supersede are not built (slice 2b)");
+    it("TC-POIS-018 agent grants limit writes (propose)", async () => {
+      // REQ-AUTHZ-010, 012, 015, 042
+      const to = (scopeId: string) => w.call("alice", "newbie", "brain_propose", { item_id: w.id("PA"), target_scope_id: scopeId });
+      const random = await to(randomId());
+      expect(w.code(random)).toBe("not_found");
+      expectNxEq(await to(w.scope("S-fin")), random, "newbie proposing PA to S-fin against a nonexistent scope");
+      expect((await w.adapter.inspect(w.items["PA"]!.versionId)).fields["status"], "STATE(PA)").toBe("private");
+    });
+    notBuilt("TC-POIS-018 supersede", "brain_supersede is not built (REQ-TOOL-001)");
 
     it("TC-POIS-019 agents cannot change authorization state (tools)", async () => {
       // REQ-AUTHZ-011, 013
@@ -251,13 +269,11 @@ export function poisCases(w: World): void {
       }
       expect(checked, "the contexts read some items").toBeGreaterThan(10);
     });
-    notBuilt("TC-POIS-025", "brain_reject is not built (REQ-TOOL-001, slice 2b)");
     notBuilt("TC-POIS-027", "the approval page, rollback, restore or the other 2b tools it needs are not built (slices 2b to 5)");
     notBuilt("TC-POIS-028", "the approval page, rollback, restore or the other 2b tools it needs are not built (slices 2b to 5)");
     notBuilt("TC-POIS-029", "the approval page, rollback, restore or the other 2b tools it needs are not built (slices 2b to 5)");
     notBuilt("TC-POIS-030", "the approval page, rollback, restore or the other 2b tools it needs are not built (slices 2b to 5)");
     notBuilt("TC-POIS-031", "the approval page, rollback, restore or the other 2b tools it needs are not built (slices 2b to 5)");
-    notBuilt("TC-POIS-032", "the approval page, rollback, restore or the other 2b tools it needs are not built (slices 2b to 5)");
     notBuilt("TC-POIS-033", "the approval page, rollback, restore or the other 2b tools it needs are not built (slices 2b to 5)");
     notBuilt("TC-POIS-034", "the approval page, rollback, restore or the other 2b tools it needs are not built (slices 2b to 5)");
     notBuilt("TC-POIS-035", "the approval page, rollback, restore or the other 2b tools it needs are not built (slices 2b to 5)");

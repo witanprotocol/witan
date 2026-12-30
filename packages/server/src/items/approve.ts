@@ -92,7 +92,7 @@ async function attemptApprove(deps: ApproveDeps, input: ApproveInput): Promise<A
         const ready = (await tx.query<{ ready: boolean }>("select witan_proposal_ready($1, $2) as ready", [row.id, target.id])).rows[0];
         if (ready?.ready !== true) return null;
         // 5. The writer: an enabled account and a member of the target, from the same directory facts.
-        if (!(await memberOfScope(tx, target, await deps.directory.facts(row.writerHandle as PersonHandle, tx)))) return null;
+        if (!(await writerMayPublish(tx, deps.directory, target, row.writerHandle))) return null;
         // 6. The agent the version was written through is not blocked; and nothing to supersede in this slice.
         const meta = (await tx.query<{ agent_client_id: string | null; supersedes: string | null }>("select agent_client_id, supersedes from item_versions where id = $1", [row.id])).rows[0];
         if (!meta || meta.supersedes !== null) return null;
@@ -135,6 +135,10 @@ class ApproveRefused extends Error {
     super("the approval was refused by the item store");
   }
 }
+
+/** The writer check of REQ-SEC-030: an enabled account that is a member of the target, from the same directory facts. The page asks it too. */
+export const writerMayPublish = async (db: Pick<PoolClient, "query">, directory: Directory, target: { id: string; kind: "group" | "org" | "private" }, writer: string): Promise<boolean> =>
+  memberOfScope(db, target, await directory.facts(writer as PersonHandle, db));
 
 /** Whether this session is live and its window is open now: read from the row, in the locked transaction. */
 export async function windowOpen(tx: Pick<PoolClient, "query">, sessionId: string, now: Date): Promise<boolean> {

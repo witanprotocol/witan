@@ -10,7 +10,7 @@ import { grantId, isDefaultCell, sameSelector, startBasis, startingEffect } from
 import { ACCESS_OPTIONS, GRANT_ACTIONS, type AccessOption, type AgentDetail, type AgentRef, type AgentSummary, type FormToken, type GrantCell } from "../../admin/api.js";
 import { html, nameBlock, text, type Html } from "../html.js";
 import { forbiddenPage, notFoundPage } from "../layout.js";
-import { accessSummary, cellName, cellText, giveAgainField, matrixTable, parseCells, rowKey, type CellNote } from "./access-matrix.js";
+import { accessSummary, cellName, cellText, deniedPart, giveAgainField, matrixTable, parseCells, reachOf, rowKey, type CellNote } from "./access-matrix.js";
 import { actions, cancelLink, choice, confirmBody, factsList, focusBox, hidden, postForm } from "./components.js";
 import { AGENTS, REFUSAL, STALE, WARNING } from "./copy.js";
 import type { AdminDeps } from "./index.js";
@@ -81,7 +81,7 @@ function levelWarning(a: AgentSummary): Html {
   if (r === undefined) return html``;
   const returns = a.redirectHosts.join(", ");
   const text =
-    r === "loopback_only" ? AGENTS.reason.loopback_only(returns) : r === "redirect_other_origin" ? AGENTS.reason.redirect_other_origin(returns, a.clientHost) : r === "loopback_and_other" ? AGENTS.reason.loopback_and_other : AGENTS.reason.dynamic_registration;
+    r === "loopback_only" ? AGENTS.reason.loopback_only(returns) : r === "redirect_other_origin" ? (a.registration === "cimd" ? AGENTS.reason.redirect_other_origin(returns, a.clientHost) : AGENTS.reason.redirect_other_registered(returns)) : r === "loopback_and_other" ? AGENTS.reason.loopback_and_other : AGENTS.reason.dynamic_registration;
   return html`<div class="warning"><strong>${AGENTS.warningLead}</strong> ${text}</div>`;
 }
 
@@ -127,11 +127,24 @@ function detailBody(ctx: AdminCtx, d: AgentDetail, extra: PageExtra): Html {
     // The status is a fact the server knows, so it comes before the name the agent chose (REQ-PRIN-013 item 4 (a), decision #350); the Status section below keeps the buttons.
     [AGENTS.statusH, statusLine(a)],
   ])}${levelWarning(a)}${chosenBlock(a)}</section>`;
+  // Only what differs is listed, and each value names its column: below 40rem a row is a card with no head (#149).
+  const changedRows =
+    d.before && d.now
+      ? [
+          [AGENTS.signInMethod, methodOf(d.before.method), methodOf(d.now.method)],
+          [AGENTS.returnsTo, hostsOf(d.before.redirectHosts), hostsOf(d.now.redirectHosts)],
+        ].filter(([, before, now]) => before !== now)
+      : [];
+  const earlier = (cells: readonly GrantCell[], lead: string, hint?: string): Html | string =>
+    cells.length === 0 ? "" : html`<p>${lead}</p><ul class="stack">${cells.map((g) => html`<li>${cellText(d, g)}${deniedPart(g, d.earlierGrants) === "limited" ? ` ${AGENTS.limitedMark}` : ""}</li>`)}</ul>${hint === undefined ? "" : html`<p class="muted">${hint}</p>`}`;
+  // A right a deny took away is never listed as access the agent had, and allows given back without the denies can reach further than before (#165).
+  const allows = d.earlierGrants.filter((g) => g.effect === "allow");
+  const denies = d.earlierGrants.filter((g) => g.effect === "deny");
   const changed =
     d.before && d.now
-      ? html`<section class="block" id="changed"><h2>${AGENTS.changedH}</h2><table class="data"><caption class="visually-hidden">${AGENTS.changedH}</caption><thead><tr><th scope="col"></th><th scope="col">${AGENTS.before}</th><th scope="col">${AGENTS.now}</th></tr></thead><tbody><tr><th scope="row">${AGENTS.signInMethod}</th><td>${methodOf(d.before.method)}</td><td>${methodOf(d.now.method)}</td></tr><tr><th scope="row">${AGENTS.returnsTo}</th><td>${hostsOf(d.before.redirectHosts)}</td><td>${hostsOf(d.now.redirectHosts)}</td></tr></tbody></table><p>${AGENTS.becauseReset}</p>${
-          d.earlierGrants.length > 0 ? html`<p>${AGENTS.earlierAccess}</p><ul class="stack">${d.earlierGrants.map((g) => html`<li>${cellText(d, g)}</li>`)}</ul><p class="muted">${AGENTS.giveBackHint}</p>` : ""
-        }</section>`
+      ? html`<section class="block" id="changed"><h2>${AGENTS.changedH}</h2><table class="data"><caption class="visually-hidden">${AGENTS.changedH}</caption><thead><tr><th scope="col"></th><th scope="col">${AGENTS.before}</th><th scope="col">${AGENTS.now}</th></tr></thead><tbody>${changedRows.map(
+          ([what, before, now]) => html`<tr><th scope="row" class="rowhead" data-label="">${what}</th><td data-label="${AGENTS.before}">${before}</td><td data-label="${AGENTS.now}">${now}</td></tr>`,
+        )}</tbody></table><p>${AGENTS.becauseReset}</p>${earlier(allows.filter((g) => deniedPart(g, denies) !== "overridden"), AGENTS.earlierAccess, AGENTS.giveBackHint)}${earlier(allows.filter((g) => deniedPart(g, denies) === "overridden"), AGENTS.earlierOverridden)}${earlier(denies, AGENTS.earlierDenied, AGENTS.denyBackHint)}${allows.length > 0 && denies.length > 0 ? html`<p class="muted">${AGENTS.withoutDenies}</p>` : ""}</section>`
       : "";
   // The status sentence is read once, in the Identity row; this section keeps the buttons, and for a blocked agent the note on what unblocking does.
   const status = a.status === "blocked" ? html`<p class="muted">${d.returnsTo === "new" ? AGENTS.blockedNewNote : AGENTS.blockedNarrow(n)}</p>` : "";
@@ -149,11 +162,21 @@ function detailBody(ctx: AdminCtx, d: AgentDetail, extra: PageExtra): Html {
   }</section>`;
 }
 
+/** The done lines of an approval and of a save of access. */
+const ACCESS_DONE: readonly unknown[] = ["agent_approved", "access_saved", "access_unchanged"];
+
+/** After an approval or a save, what an approved agent can now do, with the way to change it when something keeps it from proposing (#153). */
+function reachNote(ctx: AdminCtx, d: AgentDetail): Html | undefined {
+  if (d.agent.status !== "approved" || !ACCESS_DONE.includes(ctx.query["done"])) return undefined;
+  const reach = reachOf(d);
+  return html`${AGENTS.reach(reach)}${reach.propose && reach.write && reach.read ? "" : html` <a href="${P.agent(d.agent.ref, "/access")}">${AGENTS.reachChange}</a>`}`;
+}
+
 async function detailPage(ctx: AdminCtx, d: AgentDetail, extra: PageExtra = {}) {
   // No agent form keeps a draft: a draft key here is only ever another form's, so it shows as expired.
   const drafted: Drafted = extra.line === undefined && ctx.form === null ? await ctx.draft({ kind: d.agent.status === "blocked" ? "agent.unblock" : "agent.block", objectRef: d.agent.ref }) : NONE;
   const line = extra.line ?? drafted.line;
-  return ctx.page({ h1: agentHeading(d.agent), section: SECTION, line, ...(extra.status ? { status: extra.status } : {}), body: detailBody(ctx, d, extra) });
+  return ctx.page({ h1: agentHeading(d.agent), section: SECTION, line, doneNote: reachNote(ctx, d), ...(extra.status ? { status: extra.status } : {}), body: detailBody(ctx, d, extra) });
 }
 
 // ---- Approve and change access ---------------------------------------------------------------------------------------------------------------------
@@ -227,7 +250,12 @@ async function accessPage(ctx: AdminCtx, d: AgentDetail, mode: Mode, extra: Page
           // Not offered at A3 or A4: natively disabled, so it cannot be picked with the arrow keys (Uma U-5).
           unavailable: !d.presetAllowed,
         })}${choice({ id: "access-choose", type: "radio", name: "access", value: "choose", label: AGENTS.modeChoose, help: AGENTS.modeChooseHelp, checked: modeNow === "choose" })}</fieldset>${
-          d.earlierGrants.length > 0 ? html`<fieldset><legend>${AGENTS.earlierH}</legend>${d.earlierGrants.map((g, i) => choice({ id: `ga-${i}`, type: "checkbox", name: giveAgainField(g), value: "1", label: AGENTS.giveAgain(g.effect, cellText(d, g)), checked: gaPosted.has(giveAgainField(g).slice("ga__".length)) }))}</fieldset>` : ""
+          d.earlierGrants.length > 0 ? html`<fieldset><legend>${AGENTS.earlierH}</legend>${
+            d.earlierGrants.some((g) => g.effect === "allow") && d.earlierGrants.some((g) => g.effect === "deny") ? html`<p class="muted">${AGENTS.withoutDenies}</p>` : ""
+          }${d.earlierGrants.map((g, i) => {
+            const part = deniedPart(g, d.earlierGrants);
+            return choice({ id: `ga-${i}`, type: "checkbox", name: giveAgainField(g), value: "1", label: AGENTS.giveAgain(g.effect, cellText(d, g)), ...(part ? { help: AGENTS.deniedPartHelp[part] } : {}), checked: gaPosted.has(giveAgainField(g).slice("ga__".length)) });
+          })}</fieldset>` : ""
         }${
           // Between the choice of option and the table, so it is read under every option; a cell denied before is named in the table's words, with what the
           // options offered do to it, and its control points at the note (REQ-ADM-042, Uma U-1).

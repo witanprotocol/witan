@@ -293,7 +293,7 @@ export const ACCOUNTS = {
   searchLabel: "Search by name",
   searchButton: "Search",
   findLabel: "Reference from a notice",
-  findHelp: "Paste the whole reference from an emailed notice. Spaces and capital letters do not matter.",
+  findHelp: "Paste the whole reference from a notice. Spaces and capital letters do not matter.",
   findButton: "Find account",
   findNone: "No account has this reference. Check that you copied the whole reference from the notice.",
   captionList: "Accounts, administrators first",
@@ -369,6 +369,9 @@ export const ACCOUNTS = {
   groupChoice: (name: string, ref: string, n: number): string => `${name} (ref ${ref}, ${n} ${n === 1 ? "person" : "people"})`,
   startsAsMember: "Every new account starts as a member. After the person has set up the account, you can make them an administrator or a steward.",
   createButton: "Create account",
+  /** Shown where the public address is a loopback one, before a code is handed out (#155). */
+  localOnly: (origin: string): string =>
+    `${origin} works only on this computer, so a colleague cannot reach it. Before you invite colleagues, give Witan a web address: see "Opening it to the network" in docs/operators.md.`,
   // Setup code page
   codeH1: (name: string): string => `Setup code for ${name}`,
   newCodeH1: (name: string): string => `New setup code for ${name}`,
@@ -575,8 +578,9 @@ const MODE_CHOOSE = "Choose scopes and actions";
 const LOOPBACK_TAIL = "Any other program on that computer could claim to be it.";
 const OTHER_ORIGIN_TAIL = "Witan cannot tell whether that address belongs to the same app.";
 const LOOPBACK_AND_OTHER = "this agent returns both to the person's own computer and to a website. Any other program on that computer could claim to be it, and Witan cannot tie it to one website.";
+const REGISTERED_TAIL = "Witan cannot tell which app answers at that address.";
 const DYNAMIC_REGISTRATION = "this agent registered itself with Witan. Nobody has checked its name or website.";
-export const AGENT_WARNING_TEXTS = { A3: [LOOPBACK_TAIL], A4: [OTHER_ORIGIN_TAIL, LOOPBACK_AND_OTHER, DYNAMIC_REGISTRATION] } as const;
+export const AGENT_WARNING_TEXTS = { A3: [LOOPBACK_TAIL], A4: [OTHER_ORIGIN_TAIL, REGISTERED_TAIL, LOOPBACK_AND_OTHER, DYNAMIC_REGISTRATION] } as const;
 
 export const AGENTS = {
   h1: "Agents",
@@ -599,6 +603,8 @@ export const AGENTS = {
   warningLead: "Warning:",
   reason: {
     loopback_only: (hosts: string): string => `this agent returns only to the person's own computer (${hosts}). ${LOOPBACK_TAIL}`,
+    /** A pre-registered client published no description, and its client ID is no site (#150). */
+    redirect_other_registered: (returns: string): string => `this agent sends people back to ${returns} and does not prove its identity with a key. ${REGISTERED_TAIL}`,
     redirect_other_origin: (returns: string, site: string): string => `this agent sends people back to ${returns}, which is not where it published its description (${site}). ${OTHER_ORIGIN_TAIL}`,
     loopback_and_other: LOOPBACK_AND_OTHER,
     dynamic_registration: DYNAMIC_REGISTRATION,
@@ -630,6 +636,15 @@ export const AGENTS = {
   becauseReset: "Because of this, it was set back to New and its access was removed.",
   earlierAccess: "Access it had before (not given back):",
   giveBackHint: "You can give these back one by one when you approve it again, if you still trust this agent.",
+  /** A reset removes the denies too, so they are listed on their own, never as access the agent had (#165). */
+  earlierDenied: "Denied to it before (no longer in force):",
+  denyBackHint: "You can deny these again when you approve it.",
+  earlierOverridden: "Allowed before, but a Deny overrode it, so it did not have it:",
+  /** After an allow that a deny on a narrower place limited, in the list of access it had. */
+  limitedMark: "(limited by a Deny, so it did not have all of it)",
+  /** Beside an "Allow again" box on the approval form, for an allow that an earlier deny overrode or limited. */
+  deniedPartHelp: { overridden: "Overridden by a Deny, so it did not have it.", limited: "Limited by a Deny, so it did not have all of it." } as const,
+  withoutDenies: "Giving access back without its denies can give more than it had before.",
   statusH: "Status",
   statusNew: "New. It can use only each person's private notes.",
   statusApproved: "Approved.",
@@ -638,8 +653,21 @@ export const AGENTS = {
   blockedNarrow: (name: string): string => `While ${name} is blocked you can only remove access or add a Deny. Unblock it to give it more.`,
   accessH: "Access",
   accessNone: "Can use only each person's private notes.",
+  accessNothing: "It has no access to any notes.",
   accessAllowed: "Allowed",
   accessDenied: "Denied",
+  // After an approval or a save, on the result line (#153). No scope is named and no tool answer changes. Proposing also needs writing private notes, and
+  // proposing a saved note needs reading them (REQ-AUTHZ-042).
+  reach: (r: { propose: boolean; write: boolean; read: boolean; shared: boolean }): string => {
+    if (r.propose && r.write) {
+      return r.read
+        ? "It can propose to a shared scope when the person belongs to it."
+        : "It can propose a new note to a shared scope as it writes it, when the person belongs to it. It cannot propose a saved note, because it cannot read private notes.";
+    }
+    const uses = r.shared ? "" : r.read || r.write ? "It can use private notes only. " : "It cannot use any notes. ";
+    return `${uses}It cannot propose to any shared scope yet${r.propose ? ", because it may not write personal notes" : ""}.`;
+  },
+  reachChange: "Change its access",
   // Matrix
   actions: { read: "Read", write_private: "Write personal notes", propose: "Propose for sharing", supersede: "Propose corrections", reject: "Reject proposals", delete: "Delete" } as const,
   actionShort: { read: "Read", write_private: "Write", propose: "Propose", supersede: "Correct", reject: "Reject", delete: "Delete" } as const,

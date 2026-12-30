@@ -123,9 +123,12 @@ function parseEmbedder(env: NodeJS.ProcessEnv): Config["embedder"] {
  */
 const COMPOSE_DEFAULTS = { POSTGRES_PASSWORD: "witan-local-dev", WITAN_APP_DB_PASSWORD: "witan-app-local-dev", WITAN_INDEXER_DB_PASSWORD: "witan-indexer-local-dev" } as const;
 
+/** A host name of this computer only: what a browser elsewhere reads as its own machine. */
+export const isLoopbackHostname = (host: string): boolean => host === "localhost" || host === "[::1]" || /^127(\.\d{1,3}){3}$/.test(host);
+
 function refuseComposeDefaults(publicBaseUrl: URL, v: { DATABASE_URL: string; WITAN_KEYRING_DATABASE_URL: string; WITAN_APP_DB_PASSWORD: string | undefined; WITAN_INDEXER_DB_PASSWORD: string | undefined }): void {
   const host = publicBaseUrl.hostname;
-  if (host === "localhost" || host === "[::1]" || /^127(\.\d{1,3}){3}$/.test(host)) return;
+  if (isLoopbackHostname(host)) return;
   const passwordOf = (url: string): string | undefined => {
     try {
       return decodeURIComponent(new URL(url).password);
