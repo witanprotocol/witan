@@ -111,6 +111,7 @@ describe("overview", () => {
     const { body, text } = await overview({ entries: [] });
     expect(body).toContain('id="why-changes"');
     expect(text).toContain("Why can I not make changes sometimes?");
+    expect(text).toContain("For 24 hours after a recovery or a reset, a new second factor cannot make those changes, so that a stolen recovery code cannot be used at once.");
     expect(text).toContain("so that a stolen session cannot lock the other administrators out.");
   });
 

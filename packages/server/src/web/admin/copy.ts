@@ -280,7 +280,7 @@ export const OVERVIEW = {
     agents: ["Approve the AI apps people use", "/admin/agents"],
   } as const,
   whyTitle: "Why can I not make changes sometimes?",
-  why: "Most changes need you to confirm it is you within the last 10 minutes. After a recovery or a reset, a new second factor waits 24 hours before it can make those changes, so that a stolen recovery code cannot be used at once. Blocking agents, removing access, and signing out or turning off people who are not administrators always work, so you can stop a problem straight away. Actions against another administrator always need you to confirm it is you, so that a stolen session cannot lock the other administrators out.",
+  why: "Most changes need you to confirm it is you within the last 10 minutes. For 24 hours after a recovery or a reset, a new second factor cannot make those changes, so that a stolen recovery code cannot be used at once. Blocking agents, removing access, and signing out or turning off people who are not administrators always work, so you can stop a problem straight away. Actions against another administrator always need you to confirm it is you, so that a stolen session cannot lock the other administrators out.",
 } as const;
 
 // ---- Accounts (Task 16; Uma F1 to F6, I5, I8, I9, N1, N2) ------------------------------------------------------------------------------------------
@@ -405,9 +405,9 @@ export const ACCOUNTS = {
   resetNext: "What happens next:",
   resetNextSignedOut: (name: string): string => `${name} is signed out everywhere, on every device and in every AI app.`,
   resetNextNotice: (name: string): string => `${name} and every administrator get a notice.`,
-  resetNextPrivileged: (name: string): string => `If the password of ${name} is shorter than 15 characters, ${name} must add a new second factor at the next sign-in before doing anything else. Otherwise ${name} is asked to add one at every sign-in, but can skip it. Until one is added, anyone who knows the password can sign in as ${name}, connect an AI app and read what ${name} can read.`,
+  resetNextPrivileged: (name: string): string => `If the password of ${name} is shorter than 15 characters, ${name} must add a new second factor at the next sign-in before doing anything else. Otherwise ${name} is asked to add one at every sign-in, but can skip it. In that case the password alone opens the account until one is added: anyone who knows it can read what ${name} can read, and connect an AI app.`,
   resetNextMember: (name: string): string => `If the password of ${name} is shorter than 15 characters, ${name} must add a new second factor at the next sign-in. Otherwise ${name} signs in with the password alone until a second factor is added.`,
-  resetHold: "Until 24 hours after this reset, a new second factor cannot approve or make most admin changes. One that is added later can do so at once. Another steward or administrator can approve in the meantime.",
+  resetHold: "For 24 hours from this reset, a new second factor cannot approve or make most admin changes. After that it can, even if it was only just added. Another steward or administrator can approve in the meantime.",
   resetTaken: (name: string): string => `If someone else may know the password, turn off the account first. Reset the second factors, and turn the account back on only when ${name} is ready to sign in and add a second factor straight away. After adding it, ${name} should sign out once: that ends every other session.`,
   resetTick: (name: string): string => `I have checked with ${name}, in person or by phone, that they asked for this.`,
   resetButton: "Reset second factors",
@@ -424,7 +424,7 @@ export const ACCOUNTS = {
   notMember: "Not a member",
   orgSteward: "All administrators are stewards of the organisation scope.",
   stewardInactive2: (name: string, scope: string): string => `Inactive: ${name} is no longer a member of ${scope}. Untick to remove the role.`,
-  noFactorHelper: (name: string): string => `${name} has no second factor. They can sign in as an administrator, but cannot make most changes until they add one. They will be asked at every sign-in.`,
+  noFactorHelper: (name: string): string => `${name} has no second factor. Until they add one, they cannot make most changes as an administrator. They are asked to add one at every sign-in.`,
   saveRoles: "Save roles",
   // Setup page
   setupH1: "Set up your account",
@@ -796,7 +796,7 @@ export const NOTICE_ADMIN: Record<string, (name: string | null) => string> = {
 
 /** What an administrator does about it, for the kinds where there is something to do (wireframe 16). */
 export const NOTICE_ADVICE: Record<string, string> = {
-  recovery_used: "If the person did not expect this, reset the second factors of the account.",
+  recovery_used: "If the person did not expect this, someone else may know the password. Turn the account off first, then reset its second factors.",
   factor_disabled: "Someone may know the password.",
 };
 

@@ -96,7 +96,7 @@ const SPECS: ConfirmSpec[] = [
     slug: "reset",
     kind: "account.reset",
     h1: ACCOUNTS.resetH1,
-    body: (n, d) => [ACCOUNTS.resetBody(n), resetNext(n, d), ACCOUNTS.resetHold, ACCOUNTS.resetTaken(n)],
+    body: (n, d) => [ACCOUNTS.resetBody(n), ACCOUNTS.resetTaken(n), resetNext(n, d), ACCOUNTS.resetHold],
     button: ACCOUNTS.resetButton,
     danger: true,
     cancel: ACCOUNTS.resetCancel,
