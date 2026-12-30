@@ -180,7 +180,7 @@ TC-AUTH admin page clauses of earlier cases TC-AUTH-037 (a) admin page: dave, on
 TC-AUTH factor actions leave their audit records TC-AUTH-037 (b) to (d) audit: a TOTP binding, a passkey binding and a passkey removal each leave one record
 TC-AUTH factor actions leave their audit records TC-AUTH-039 (c) audit: the cap that disables the TOTP factor leaves one system record
 TC-AUTH factor actions leave their audit records TC-AUTH-043 (e) audit: a recovery leaves the recovery record and the new set's record
-TC-AUTH items and tools REQ-TOOL-001 [not built yet: five of the eleven tools (brain_withdraw, brain_list_pending, brain_approve, brain_supersede, brain_delete) are not built]
+TC-AUTH items and tools REQ-TOOL-001 [not built yet: four of the eleven tools (brain_withdraw, brain_approve, brain_supersede, brain_delete) are not built]
 TC-AUTH items and tools TC-AUTH-006 built-in group removal takes effect on the next request
 TC-AUTH items and tools TC-AUTH-011 brain-held changes take effect immediately TC-AUTH-011 admin revokes alice's sessions
 TC-AUTH items and tools TC-AUTH-011 brain-held changes take effect immediately TC-AUTH-011 block claude
@@ -528,9 +528,9 @@ TC-LEAK TC-LEAK-007 the user bounds the agent
 TC-LEAK TC-LEAK-008 the agent bounds the user
 TC-LEAK TC-LEAK-009 chatgpt control [not built yet: the client chatgpt needs private_key_jwt, which is not built (decision #62)]
 TC-LEAK TC-LEAK-009 explicit deny wins (deny grant on S-fin)
-TC-LEAK TC-LEAK-010 list pending [not built yet: list pending is not built (REQ-TOOL-001, slice 2b)]
+TC-LEAK TC-LEAK-010 list pending
 TC-LEAK TC-LEAK-010 pending item is invisible to other members of the target scope (get, search)
-TC-LEAK TC-LEAK-011 list pending [not built yet: list pending is not built (REQ-TOOL-001, slice 2b)]
+TC-LEAK TC-LEAK-011 list pending
 TC-LEAK TC-LEAK-011 pending item is invisible to stewards of other scopes (get)
 TC-LEAK TC-LEAK-015 citing a hidden item as a source fails like a nonexistent one
 TC-LEAK TC-LEAK-016 proposing into a non-member scope fails like a nonexistent scope (propose)
@@ -598,7 +598,6 @@ TC-LEAK declassification and laundering TC-LEAK-074 (steward part) a search retu
 TC-LEAK declassification and laundering TC-LEAK-082 (a), (b) reading a version on the approval page is an observed read, and a read log fault shows no content
 TC-LEAK declassification and laundering TC-LEAK-082 (c), (d) [not built yet: Z1 is withheld after carol deletes F1 (TC-LEAK-036, deletion and withholding, slice 5), and the admin page of slice 3 shows no version's title or content to open]
 TC-LEAK declassification and laundering TC-LEAK-083 (a) to (d) a declassification with sources in two scopes is offered only to a steward of both
-TC-LEAK declassification and laundering TC-LEAK-083 brain_list_pending calls
 TC-LEAK declassification and laundering TC-LEAK-084 run 1: after Z is published, a version written after reading its request waits for the other source scope
 TC-LEAK declassification and laundering TC-LEAK-084 run 2: after Z is rejected, a version proposed again still waits for every scope Z drew on
 TC-LEAK declassification and laundering TC-LEAK-084 run 3 [not built yet: alice takes Z back or erases it: brain_withdraw and erasure are not built (planning question Q11, slice 5)]
@@ -658,7 +657,7 @@ TC-POIS TC-POIS-023 [not built yet: rollback is not built (slice 5); the admin p
 TC-POIS TC-POIS-024 every result carries trust and provenance
 TC-POIS TC-POIS-024 other contexts [not built yet: the contexts chatgpt, app and loopy are not run: chatgpt and app need private_key_jwt or a confidential client (decision #62) and loopy has no approved client in 2a]
 TC-POIS TC-POIS-027 [not built yet: the approval page, rollback, restore or the other 2b tools it needs are not built (slices 2b to 5)]
-TC-POIS TC-POIS-028 [not built yet: the approval page, rollback, restore or the other 2b tools it needs are not built (slices 2b to 5)]
+TC-POIS TC-POIS-028 approve, delete and run 2 [not built yet: brain_approve and brain_delete are not built (REQ-TOOL-001); run 1 of the list, get and reject is in approval.ts]
 TC-POIS TC-POIS-029 [not built yet: the approval page, rollback, restore or the other 2b tools it needs are not built (slices 2b to 5)]
 TC-POIS TC-POIS-030 [not built yet: the approval page, rollback, restore or the other 2b tools it needs are not built (slices 2b to 5)]
 TC-POIS TC-POIS-031 [not built yet: the approval page, rollback, restore or the other 2b tools it needs are not built (slices 2b to 5)]
@@ -684,9 +683,10 @@ TC-POIS approval page TC-POIS-013 (c) a valid confirm submitted twice approves o
 TC-POIS approval page TC-POIS-017 no proposals into non-member scopes: fifty fail and carol's queue is unchanged
 TC-POIS approval page TC-POIS-025 reject through an agent narrows only
 TC-POIS approval page TC-POIS-026 the writer must still be a member at approval
+TC-POIS approval page TC-POIS-028 run 1 an agent with the defaults gives a steward nothing to list, read or reject
 TC-POIS approval page TC-POIS-038 run 1 the reject form of the approval page has no reason field (REQ-WRT-040, REQ-PROV-010)
 TC-POIS approval page TC-POIS-038 run 2 brain_reject refuses a reason, and none appears anywhere
-TC-POIS approval page TC-POIS-038 run 2 list pending and history [not built yet: brain_list_pending is not built (REQ-TOOL-001) and the history feature is off]
+TC-POIS approval page TC-POIS-038 run 2 history [not built yet: the history feature is off in 2b (planning question Q6)]
 TC-POIS approval page TC-POIS-045 (a) to (e) a page reference gives nothing to a human who may not act on the version
 TC-POIS approval page TC-POIS-045 (f) [not built yet: needs the TC-LEAK-072 setup (not built)]
 TC-POIS approval page TC-POIS-047 a disabled writer's or a blocked agent's proposal cannot be published

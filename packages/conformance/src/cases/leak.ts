@@ -22,6 +22,22 @@ export const idsWithMarker = (r: ToolResult, marker: string): string[] =>
   ((r.structured as { results?: { id: string }[] } | undefined)?.results ?? []).filter((x) => JSON.stringify(x).includes(marker)).map((x) => x.id);
 export const itemIdOf = (r: ToolResult): string => (r.structured as { item: { id: string } }).item.id;
 
+/** The IDs `brain_list_pending` gives, over all its pages, with the bodies of the answers. */
+export async function pendingList(w: World, user: string, agent: AgentName = "claude", args: Record<string, unknown> = {}): Promise<{ ids: string[]; bodies: string[] }> {
+  const ids: string[] = [];
+  const bodies: string[] = [];
+  for (let cursor: string | undefined, more = true; more; more = cursor !== undefined) {
+    const r = await w.call(user, agent, "brain_list_pending", { limit: 50, ...args, ...(cursor !== undefined ? { cursor } : {}) });
+    expect(r.isError, r.text).toBe(false);
+    const page = (r.structured as { items: { item: { id: string } }[] }).items.map((i) => i.item.id);
+    expectCounts(r, page.length, `COUNT(${user}) of the pending list`);
+    ids.push(...page);
+    bodies.push(r.text);
+    cursor = nextCursor(r);
+  }
+  return { ids, bodies };
+}
+
 /** COUNT(context): a `total` or count the result carries equals what the fixture makes readable (no cursor: the result length). */
 export function expectCounts(r: ToolResult, visible: number, label: string): void {
   const s = r.structured as Record<string, unknown> | undefined;
@@ -204,14 +220,31 @@ export function leakCases(w: World): void {
       expectNoCanary([s.text], ["PF"], [w.id("PF")]);
       expect(resultIds(await search(w, "hana", "claude", canaryBody("F1"))), "control: hana finds F1").toContain(w.id("F1"));
     });
-    notBuilt("TC-LEAK-010 list pending", "list pending is not built (REQ-TOOL-001, slice 2b)");
+    it("TC-LEAK-010 list pending", async () => {
+      // REQ-AUTHZ-002, 031; REQ-WRT-004; REQ-TOOL-501
+      const hana = await pendingList(w, "hana");
+      expect(hana.ids).not.toContain(w.id("PF"));
+      expectNoCanary(hana.bodies, ["PF"], [w.id("PF")]);
+      const inFin = await w.call("hana", "claude", "brain_list_pending", { scope_id: w.scope("S-fin") });
+      expect(inFin.structured, "S-fin has nothing pending for its reader").toEqual({ items: [] });
+      expectNxEq(inFin, await w.call("hana", "claude", "brain_list_pending", { scope_id: randomId() }), "and answers like an unknown scope");
+      expect((await pendingList(w, "alice")).ids, "control: alice's list has her PF").toContain(w.id("PF"));
+    });
 
     it("TC-LEAK-011 pending item is invisible to stewards of other scopes (get)", async () => {
       // REQ-AUTHZ-002, 031
       expectNxEq(await getItem(w, "frank", "claude", w.id("PF")), await getItem(w, "frank", "claude", randomId()), "NX-EQ(PF) for frank");
       expect(resultIds(await search(w, "frank", "claude", canaryBody("SA1"))), "control: frank finds SA1").toContain(w.id("SA1"));
     });
-    notBuilt("TC-LEAK-011 list pending", "list pending is not built (REQ-TOOL-001, slice 2b)");
+    it("TC-LEAK-011 list pending", async () => {
+      // REQ-AUTHZ-002, 031; REQ-TOOL-501
+      const frank = await pendingList(w, "frank");
+      expect(frank.ids).not.toContain(w.id("PF"));
+      expectNoCanary(frank.bodies, ["PF"], [w.id("PF")]);
+      const inFin = await w.call("frank", "claude", "brain_list_pending", { relation: "steward", scope_id: w.scope("S-fin") });
+      expect(inFin.structured, "count 0 in S-fin").toEqual({ items: [] });
+      expectNxEq(inFin, await w.call("frank", "claude", "brain_list_pending", { relation: "steward", scope_id: randomId() }), "a scope frank cannot see answers like an unknown one");
+    });
 
 
     it("TC-LEAK-015 citing a hidden item as a source fails like a nonexistent one", async () => {

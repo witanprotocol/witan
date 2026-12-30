@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
 // The laundering and declassification cases of slice 2b (spec/security/conformance-cases.md section 1, plan Task 17): TC-LEAK-010 and 011 (get and search; the
-// `brain_list_pending` calls are declared not built in notbuilt.ts), 030 to 035, 037 (a) and (b), 071 (a) to (c) with the reject run, and 083 (a), (b), (d).
+// `brain_list_pending` calls are in leak.ts), 030 to 035, 037 (a) and (b), 071 (a) to (c) with the reject run, and 083 (a), (b), (d).
 // Written from the spec text. A case reads F1 as alice, then writes into org or S-sales within the observation window W (set short by `quiesceReads`), so
 // the server must route the proposal through carol's declassification (REQ-SEC-035 to 037). The audit clause of TC-LEAK-032 reads the item store's audit
 // records (`audit-read.ts`). The history clause of TC-LEAK-032 is checked where the server returns `provenance.history` (REQ-EXT-007), which is the case's own condition.
@@ -11,7 +11,7 @@ import { confirmDeclass, confirmOnPage, declassPage, declassQueueOf, historyOf, 
 import { FIXTURE_AGENT_GRANTS, canary } from "../fixture.js";
 import { outcomeOf } from "../admin-driver.js";
 import { notBuilt } from "./support.js";
-import { fixtureSanity, getItem, itemIdOf, randomId, search } from "./leak.js";
+import { fixtureSanity, getItem, itemIdOf, pendingList, randomId, search } from "./leak.js";
 import { auditReader } from "./audit-read.js";
 import { canaryBody, expectNoCanary, expectNxEq, knownOwnNotes, resultIds, type World } from "./world.js";
 
@@ -36,12 +36,12 @@ export function declassificationCases(w: World): void {
   };
   const hiddenFrom = async (user: string, p: Proposed, label: string): Promise<void> => {
     expectNxEq(await getItem(w, user, "claude", p.itemId), await getItem(w, user, "claude", randomId()), `${label}: brain_get is NX-EQ`);
+    expect((await pendingList(w, user)).ids, `${label}: absent from brain_list_pending`).not.toContain(p.itemId);
     expect(await queueLists(await session(user), p.marker), `${label}: absent from the queue`).toBe(false);
   };
 
   describe("TC-LEAK declassification and laundering", () => {
     notBuilt("TC-LEAK-082 (c), (d)", "Z1 is withheld after carol deletes F1 (TC-LEAK-036, deletion and withholding, slice 5), and the admin page of slice 3 shows no version's title or content to open");
-    it.skip("TC-LEAK-083 brain_list_pending calls", () => undefined);
     beforeAll(async () => {
       await w.ensure();
       await fixtureSanity(w, "start");
@@ -320,6 +320,11 @@ export function declassificationCases(w: World): void {
         expect(await declassPage(carol, z.marker), "(a) carol is offered nothing").toBeUndefined();
         expect(await declassPage(frank, z.marker), "(a) frank is offered nothing").toBeUndefined();
         for (const u of ["carol", "frank", "dave"]) expectNxEq(await getItem(w, u, "claude", z.itemId), await getItem(w, u, "claude", randomId()), `(a) ${u}`);
+        for (const u of ["carol", "frank", "dave"]) {
+          const listed = await pendingList(w, u);
+          expect(listed.ids, `(a) ${u}'s brain_list_pending`).not.toContain(z.itemId);
+          expect(listed.bodies.join("\n"), `(a) ${u}'s brain_list_pending`).not.toContain(z.marker);
+        }
         for (const [b, name] of [[carol, "carol"], [frank, "frank"], [dave, "dave"]] as const) expect(await queueLists(b, z.marker), `(a) ${name}'s queue`).toBe(false);
         expect(await stateOf(w, z), "STATE(Z) = pending").toBe("pending");
         expect((await getItem(w, "alice", "claude", z.itemId)).text, "(a) alice still reads Z").toContain(z.marker);
