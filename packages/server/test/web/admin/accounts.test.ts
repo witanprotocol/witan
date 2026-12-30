@@ -198,6 +198,9 @@ describe("create (wireframe 04)", () => {
     expect(r.body).not.toContain('class="success"');
     expect(inAttribute(r.body, "H7QK")).toBe(false);
     expect(r.body).toContain(`href="/admin/accounts/${H.carol}"`);
+    // Shown once: nothing as easy to press as the logo leads away from it.
+    expect(r.body).toContain('<span class="brand"><svg class="mark"');
+    expect(r.body).not.toContain('<a class="brand"');
   });
 
   it("an invalid name shows the error summary and the inline error with the input and the ticked groups kept", async () => {

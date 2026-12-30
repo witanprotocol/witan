@@ -83,6 +83,12 @@ describe("admin shell", () => {
     expect(adminPage(base)).not.toContain('class="lines');
   });
 
+  it("shows the mark without a link on a page that shows something once", () => {
+    const out = adminPage({ ...base, showsOnce: true });
+    expect(out).toContain('<header class="top"><span class="brand"><svg class="mark"');
+    expect(out).not.toContain('<a class="brand"');
+  });
+
   it("loads nothing from another origin", () => {
     const out = adminPage(base);
     for (const m of out.matchAll(/(?:href|src|action)="([^"]*)"/g)) expect(m[1], m[0]).not.toMatch(/^(https?:)?\/\//);

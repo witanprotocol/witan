@@ -144,6 +144,11 @@ describe("human pages", () => {
     expect(pages.consent).toMatch(/<main>\s*<p class="brand"><svg class="mark"[^]*?<\/svg><span>Witan<\/span><\/p>/);
     expect(pages.consent).not.toMatch(/<a /);
 
+    // The mark leads on the sign-in panel; on hover it twinkles once, at once, and three times on the sign-in page itself.
+    const css = (await env.app.inject({ method: "GET", url: "/assets/witan.css" })).body;
+    expect(css).toContain(".panel .mark { width: 2.25rem; height: 2.25rem; }");
+    expect(css).toContain("a.brand:hover .mark .star { animation: twinkle .7s ease-in-out 1; }");
+    expect(css).toContain("body.signin .mark .star { animation: twinkle 1s ease-in-out .3s 3; }");
     const icon = await env.app.inject({ method: "GET", url: "/assets/icon.svg" });
     expect(icon.statusCode).toBe(200);
     expect(icon.headers["content-type"]).toBe("image/svg+xml; charset=utf-8");

@@ -89,6 +89,7 @@ const pageNumber = (q: unknown): number => {
 export function setupCodePage(ctx: AdminCtx, name: string, issued: SetupCodeIssued, again: boolean): Promise<FastifyReply> {
   const address = new URL("/setup-account", ctx.deps.cfg.publicBaseUrl).toString();
   return ctx.page({
+    showsOnce: true,
     h1: again ? ACCOUNTS.newCodeH1(name) : ACCOUNTS.codeH1(name),
     section: SECTION,
     narrow: true,

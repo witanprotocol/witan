@@ -10,8 +10,15 @@ const paths = (svg: string): string[] => [...svg.matchAll(/ d="([^"]+)"/g)].map(
 
 describe("the Witan mark", () => {
   it("is a decorative inline drawing that loads nothing and carries no style", () => {
-    expect(mark().value).toMatch(/^<svg class="mark" viewBox="0 0 40 40" aria-hidden="true" focusable="false">.*<\/svg>$/);
+    expect(mark().value).toMatch(/^<svg class="mark" viewBox="0 0 40 40" width="28" height="28" aria-hidden="true" focusable="false">.*<\/svg>$/);
     expect(mark().value).not.toMatch(/style=|<script|<image|href=|url\(/);
+  });
+
+  // A browser holds the style sheet for an hour: a new page with the old sheet must still show a small, correct mark.
+  it("has its own size and colours, without the style sheet", () => {
+    expect(mark().value).toMatch(/<path class="w" fill="none" stroke="currentColor" stroke-width="4.6" stroke-linejoin="round" stroke-linecap="round" d=/);
+    expect(mark().value.match(/<circle class="head" fill="currentColor" /g)).toHaveLength(2);
+    expect(mark().value).toMatch(/<path class="star" fill="#b7790a" d=/);
   });
 
   // The drawing has its home in site/: the page's mark and the tab icon cannot drift from it.

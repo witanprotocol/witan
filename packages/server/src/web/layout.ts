@@ -50,11 +50,14 @@ export interface ShellInfo {
   approvals?: number | undefined;
 }
 
-/** The green band: Witan, the places this person may go (with the current one marked), who is signed in, and Sign out. */
-export function topBand(s: ShellInfo): Html {
+/**
+ * The green band: Witan, the places this person may go (with the current one marked), who is signed in, and Sign out. With `brand: "plain"` the mark is not a
+ * link (a page that shows something once).
+ */
+export function topBand(s: ShellInfo, brand?: "plain"): Html {
   const place = (key: ShellPlace, href: string, label: string, count?: number): Html =>
     html`<li><a href="${href}"${s.current === key ? html` aria-current="page"` : ""}>${label}${count === undefined ? "" : html` <span class="count">${count}</span>`}</a></li>`;
-  return html`<header class="top">${HOME_LINK}
+  return html`<header class="top">${brand === "plain" ? html`<span class="brand">${LOCKUP}</span>` : HOME_LINK}
 <nav class="primary" aria-label="${BAND.navLabel}"><ul>${s.steward ? place("approvals", "/approvals", BAND.approvals, s.approvals) : ""}${s.admin ? place("admin", "/admin", BAND.administration) : ""}${place("account", "/account/factors", BAND.account)}</ul></nav>
 <div class="who"><span>${BAND.signedInAs} <bdi>${s.signedInAs}</bdi></span> ${signOutForm(s.csrf, "secondary quiet")}</div></header>`;
 }
@@ -62,8 +65,9 @@ export function topBand(s: ShellInfo): Html {
 /**
  * A page shell. The body must be built with `html` (REQ-SEC-078); the stylesheet is a self-hosted file, never an inline style. A signed-in page passes `shell`
  * and gets the skip link and the band; sign-in, refusal and error pages pass none and stay bare. The sign-in page (`signin`) is bare too: its form sits in a panel
- * (first in the source) beside the block that says what Witan is. A bare page shows the mark above its heading, as a link to the start; `brand: "plain"`
- * shows it without the link (the consent page offers no way out but its buttons), and `brand: "none"` leaves it to the body.
+ * (first in the source) beside the block that says what Witan is. A bare page shows the mark above its heading, as a link to the start, and so does
+ * the band. `brand: "plain"` shows it without the link: on the consent page, which offers no way out but its buttons, and on a page that shows something once
+ * (recovery codes, a setup key) or belongs to an unfinished step, where one press must not leave it. `brand: "none"` leaves the mark to the body.
  */
 export function page(
   title: string,
@@ -81,7 +85,7 @@ export function page(
 ${ICON_LINK}
 ${opts.passkeyScript ? PASSKEY_SCRIPT : ""}${opts.registerScript ? REGISTER_SCRIPT : ""}</head>
 <body${opts.shell ? html` class="app"` : opts.signin ? html` class="signin"` : ""}>${opts.before ?? ""}${opts.shell ? html`<a class="skip" href="#main">${BAND.skip}</a>
-${topBand(opts.shell)}
+${topBand(opts.shell, opts.brand === "plain" ? "plain" : undefined)}
 <main id="main" tabindex="-1">` : html`<main>\n`}
 ${opts.signin ? html`<div class="panel"><p class="brand" aria-hidden="true">${LOCKUP}</p>
 ${body}

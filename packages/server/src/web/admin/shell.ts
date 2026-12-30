@@ -26,6 +26,8 @@ export interface ShellOptions {
   lines?: Html;
   /** The page's opening takes focus on load (after a step-up, Uma 3.4): the lines when there are any, so the one that says the change was not saved yet is read first (Uma S5), else the heading. */
   focusH1?: boolean;
+  /** The page shows something once (a setup code): the mark is not a link. */
+  showsOnce?: boolean;
   /** A page script of the assets folder (the audit page loads `admin-heads.js`); no other admin page loads a script. */
   script?: string;
 }
@@ -79,7 +81,7 @@ ${o.script ? html`<script src="/assets/${o.script}" defer></script>
 ` : ""}</head>
 <body class="admin app">
 <a class="skip" href="#main">${BAND.skip}</a>
-${adminBanners(o.banners)}${topBand({ signedInAs: o.signedInAs, csrf: o.csrf, current: "admin", steward: true, admin: true })}
+${adminBanners(o.banners)}${topBand({ signedInAs: o.signedInAs, csrf: o.csrf, current: "admin", steward: true, admin: true }, o.showsOnce ? "plain" : undefined)}
 ${navSections(o.section)}
 ${changeStatus(o.status, o.path)}
 <main id="main" class="wide" tabindex="-1">${o.narrow ? html`<div class="narrow">` : ""}<h1 class="focus-target" tabindex="-1"${focus(!hasLines)}>${o.h1}</h1>

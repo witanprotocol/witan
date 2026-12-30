@@ -74,6 +74,8 @@ export interface PageOptions {
   line?: FormLine | undefined;
   /** A page script of the assets folder. */
   script?: string;
+  /** The page shows something once: the mark is not a link. */
+  showsOnce?: boolean;
 }
 
 export interface AdminCtx {
@@ -229,6 +231,7 @@ function makeCtx(req: FastifyRequest, reply: FastifyReply, deps: AdminDeps, acto
         body: o.body,
         ...(o.narrow ? { narrow: true } : {}),
         ...(o.script ? { script: o.script } : {}),
+        ...(o.showsOnce ? { showsOnce: true } : {}),
         banners,
         status: shell.status,
         signedInAs: shell.name,

@@ -148,9 +148,10 @@ function recoveredPage(reply: FastifyReply, out: Extract<RecoverOutcome, { kind:
       "Recovery",
       html`<h1>You are signed in to recover your account</h1>
 <p>Your recovery code is used up, and so is the rest of that set. Save this new set now. It is shown only once and each code works once.</p>
-<pre class="content">${out.codes.join("\n")}</pre>
+<pre class="codes">${out.codes.join("\n")}</pre>
 <p>This session lasts 10 minutes and reaches only the recovery page. Remove the factor you lost and add a new one.</p>
 <p><a href="/recover">Continue to recovery</a></p>`,
+      { brand: "plain" },
     ),
   );
 }
