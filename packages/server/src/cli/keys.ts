@@ -4,8 +4,10 @@
 // operator's signing key command. It runs on the host with the owner's database login and the key file, starts no network listener, and uses the same
 // service as the admin page: the audit record commits first, then the keyring change with its key log entry, then `action.failed` if that change fails.
 // The actor is `local_operator` and names no operating system user (REQ-SEC-067 item 1). A reason from the list is required and no free text is taken.
-// A running server picks the change up at its next re-read of the keys; every admin is told at their next sign-in.
+// A running server picks the change up at its next re-read of the keys, so the command waits for the signer's bound before it reports success (REQ-SEC-067
+// item 4); every admin is told at their next sign-in.
 import { pathToFileURL } from "node:url";
+import { setTimeout as sleep } from "node:timers/promises";
 import { SIGNING_KEY_REASONS, type SigningKeyReason } from "../admin/api.js";
 import { LocalOperatorUnavailable } from "../audit/actor.js";
 import { auditFirst, AuditUnavailable, localOperatorActor } from "../audit/index.js";
@@ -17,6 +19,7 @@ import { ownerAuditKeys, StartupRefusal, unlockKeys } from "../crypto/key-servic
 import { ownerUrls, refuseOrdinaryOwner } from "../db/owner-role.js";
 import { createPool } from "../db/pool.js";
 import { createKeyringOwner } from "../keyring/store.js";
+import { SIGNER_REVOCATION_BOUND_MS } from "../oauth/signer.js";
 import { prepareRevoke, prepareRotate, type KeyActor } from "../keys/signing-admin.js";
 import { exitAfterFlush } from "../util/exit.js";
 import { EXIT } from "./audit.js";
@@ -70,6 +73,10 @@ export interface KeysDeps {
 
 class Refused extends Error {}
 
+/** No server uses keys from a read older than the signer's bound, reachable or not; one second more for the clocks of two processes. */
+const IN_FORCE_AFTER_MS = SIGNER_REVOCATION_BOUND_MS + 1_000;
+const IN_FORCE_SECONDS = String(IN_FORCE_AFTER_MS / 1_000);
+
 /** Runs the command and returns the process exit status: 0 done, 1 refused or failed, 64 usage. */
 export async function runKeys(argv: readonly string[], deps: KeysDeps): Promise<number> {
   let cmd: KeysCommand;
@@ -103,19 +110,25 @@ export async function runKeys(argv: readonly string[], deps: KeysDeps): Promise<
     if (cmd.op === "rotate") {
       const p = await prepareRotate(d, actor, cmd.reason);
       await auditFirst({ pool, audit: opened.audit, entry: p.entry, change: p.change });
+      const inForce = sleep(IN_FORCE_AFTER_MS);
+      deps.out(`The new key is stored. Waiting ${IN_FORCE_SECONDS} seconds, until every running server uses it.`);
       await p.after().catch(() => undefined);
+      await inForce;
       deps.out("signing key rotated: a new current key signs from now on; the old one verifies for 20 more minutes and is then destroyed.");
     } else {
       const p = await prepareRevoke(d, actor, cmd.kid, cmd.reason);
       if (!p) throw new Refused("no signing key in the set has that key ID");
       await auditFirst({ pool, audit: opened.audit, entry: p.entry, change: p.change });
+      const inForce = sleep(IN_FORCE_AFTER_MS);
+      deps.out(`The key is revoked in the key store. Waiting ${IN_FORCE_SECONDS} seconds, until no running server can still use it.`);
       await p.after().catch(() => undefined);
+      await inForce;
       deps.out(`signing key ${cmd.kid} revoked as compromised and destroyed.`);
       if (p.wasCurrent) {
         deps.out("It was the current key: a new key signs from now on. The access tokens it signed stop working; agents get new ones on their own, and nobody has to sign in again.");
       }
     }
-    deps.out("A running server stops using the old key at its next re-read of the keys, within 10 seconds. Every admin is told at their next sign-in.");
+    deps.out("Every admin is told at their next sign-in.");
     // This build cannot rotate the org key: the residual is stated in docs/operators.md (Remy I2, Cass I5, Uma S10).
     if (cmd.reason === "key_exposed" || cmd.reason === "host_compromised") deps.out("The key may have been exposed. Check this host for signs of a break-in, and see docs/operators.md.");
     deps.out(NO_CHANNEL_WARNING);

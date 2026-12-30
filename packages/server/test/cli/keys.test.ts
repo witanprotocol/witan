@@ -71,6 +71,12 @@ describe("witan keys (built CLI)", () => {
       )
     ).rows[0];
 
+  /** A running server's signer on its default times: it re-reads the keys by itself, and nothing tells it about the command. */
+  const serving = () => createSigner({ keys: k.keys, ring: k.ring, clock: k.clock, log: () => undefined });
+  const signsWith = async (s: Awaited<ReturnType<typeof serving>>): Promise<string> =>
+    (JSON.parse(Buffer.from((await s.sign({}, {})).split(".")[0] as string, "base64url").toString("utf8")) as { kid: string }).kid;
+  const published = (s: Awaited<ReturnType<typeof serving>>) => s.publicJwks().map((j) => j.kid);
+
   it("parses strictly: a reason from the list is required, no free text, revoke needs one key ID", () => {
     expect(parseKeysArgs(["rotate", "--reason", "precaution"])).toEqual({ op: "rotate", reason: "precaution" });
     expect(parseKeysArgs(["revoke", "k1", "--reason", "key_exposed"])).toEqual({ op: "revoke", kid: "k1", reason: "key_exposed" });
@@ -99,12 +105,18 @@ describe("witan keys (built CLI)", () => {
 
   it("rotate: the local operator with no operating system user, the record and its key log entries under one action_id, every admin told", async () => {
     const old = await current();
+    const server = await serving();
     const r = await witan(["rotate", "--reason", "staff_change"]);
     expect(r.err).toBe("");
     expect(r.code).toBe(0);
     expect(r.out).toContain("signing key rotated");
     const now = await current();
     expect(now).not.toBe(old);
+    // REQ-SEC-067 item 4: when the command has reported success, the running server uses the new key. It says what it waited for first.
+    expect(await signsWith(server)).toBe(now);
+    expect(published(server)).toEqual(expect.arrayContaining([old, now]));
+    server.stop?.();
+    expect(r.out).toMatch(/The new key is stored\. Waiting 11 seconds, until every running server uses it\.\n[^]*signing key rotated/);
     expect((await keys()).find((x) => x.kid === old)?.state).toBe("retired");
     // The command writes as the keyring owner: the retired key still takes its time from the database clock, verifies for 20 minutes, then is
     // destroyed (REQ-SEC-065 item 2, REQ-CRYPT-123 item 2; Cass B1).
@@ -128,8 +140,17 @@ describe("witan keys (built CLI)", () => {
 
   it("revoke of the current key: destroyed at once, a new current key, and the advice to check the host for key_exposed", async () => {
     const victim = await current();
+    const server = await serving();
+    expect(server.verificationKey(victim)).toBeDefined();
     const r = await witan(["revoke", victim, "--reason", "key_exposed"]);
     expect(r.code).toBe(0);
+    // REQ-SEC-067 items 3 and 4: the running server neither verifies, publishes nor signs with the revoked key once the command has returned.
+    expect(server.verificationKey(victim)).toBeUndefined();
+    expect(published(server)).not.toContain(victim);
+    expect(await signsWith(server)).toBe(await current());
+    server.stop?.();
+    expect(r.out).toMatch(/The key is revoked in the key store\. Waiting 11 seconds, until no running server can still use it\.\n[^]*revoked as compromised and destroyed/);
+    expect(r.out).not.toContain("next re-read");
     // Agents get new tokens on their own; nobody signs in again (Remy R1-1, the page's copy of Quinn Q12).
     expect(r.out).toContain("It was the current key: a new key signs from now on. The access tokens it signed stop working; agents get new ones on their own, and nobody has to sign in again.");
     expect(r.out).not.toContain("signs in again");
