@@ -293,7 +293,7 @@ export const ACCOUNTS = {
   searchLabel: "Search by name",
   searchButton: "Search",
   findLabel: "Reference from a notice",
-  findHelp: "Paste the whole reference from an emailed notice. Spaces and capital letters do not matter.",
+  findHelp: "Paste the whole reference from a notice. Spaces and capital letters do not matter.",
   findButton: "Find account",
   findNone: "No account has this reference. Check that you copied the whole reference from the notice.",
   captionList: "Accounts, administrators first",

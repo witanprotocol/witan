@@ -87,7 +87,8 @@ describe("the list (wireframe 02)", () => {
     expect(r.body).toContain('action="/admin/accounts/search"');
     expect(r.body).toContain('action="/admin/accounts/find"');
     expect(hiddenOf(r.body, "/admin/accounts/search", "token")).toBeUndefined();
-    expect(r.body).toContain("Paste the whole reference from an emailed notice. Spaces and capital letters do not matter.");
+    expect(r.body).toContain("Paste the whole reference from a notice. Spaces and capital letters do not matter.");
+    expect(r.body).not.toMatch(/email/i); // Witan sends none (#169)
     expect(r.body).not.toMatch(/<form[^>]*method="get"/i);
   });
 
