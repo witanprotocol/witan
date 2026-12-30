@@ -73,7 +73,7 @@ main p.more > a:only-child { display: inline-flex; align-items: center; min-heig
 ul.notes { list-style: none; margin: 0; padding: 0; overflow: hidden; background: var(--surface); border: 1px solid var(--card-line); border-radius: var(--panel-r); box-shadow: var(--lift); }
 ul.notes li { position: relative; min-height: 2.75rem; margin: 0; padding: var(--s2) 2.5rem var(--s2) var(--s4); border-bottom: 1px solid var(--line); }
 ul.notes li:last-child { border-bottom: 0; }
-.brain ul.notes :is(h2, h3) { margin: 0; font-size: 1.125rem; line-height: 1.3; font-weight: 600; }
+:is(.brain, .results) ul.notes :is(h2, h3) { margin: 0; font-size: 1.125rem; line-height: 1.3; font-weight: 600; }
 ul.notes :is(h2, h3) a { padding: 0; color: var(--fg); text-decoration: none; }
 ul.notes :is(h2, h3) a::after { content: ""; position: absolute; inset: 0; }
 ul.notes :is(h2, h3) a:focus-visible { outline: 0; }

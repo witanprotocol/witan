@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { HUMAN_PAGES } from "../../src/web/pages.js";
 import { startApprovalEnv, type ApprovalEnv } from "../helpers/approval.js";
 import type { Browser } from "../helpers/factors.js";
@@ -240,6 +240,62 @@ describe("the Brain pages", () => {
       expect(fin).toContain("Alice in Finance");
       for (const hidden of ["Carol in", "in Acme"]) expect(fin).not.toContain(hidden);
       expect((await get(alice, `/brain/wrote/${w().scopes.other}`)).statusCode).toBe(404);
+    });
+  });
+
+  describe("search (REQ-BRAIN-007)", () => {
+    /** Sends the search form as Home shows it. */
+    const search = async (b: Browser, form: Record<string, string>) => {
+      const csrf = /name="csrf" value="([^"]+)"/.exec((await get(b, "/brain")).body)?.[1] ?? "";
+      return b.req("POST", "/brain/search", { csrf, ...form }, own);
+    };
+
+    it("finds what the person may read, by its words, and shows titles alone, no total, and nothing of what they may not read (TC-LEAK-091, 101)", async () => {
+      const fin = await shared(w().scopes.fin, "Price list", w().carol, "Discounts for zebra");
+      const own1 = await mine("Prices I keep");
+      await shared(w().scopes.other, "Zebra salaries");
+      await mine("Zebra of Bob", "bob");
+      await a.proposal({ title: "Zebra request", writer: w().bob });
+      await shared(w().scopes.org, "Holidays");
+      const res = await search(alice, { q: "zebra discounts" });
+      const t = text(res.body);
+      expect(res.headers["cache-control"]).toBe("private, no-store");
+      expect(t).toMatch(/Notes that match " zebra discounts " Price list Finance , by carol , \d+ December$/);
+      expect(/<title>([^<]*)/.exec(res.body)?.[1]).toBe("Search - Witan");
+      expect(await logged()).toEqual([`${fin} ${w().scopes.fin} listed`]);
+      expect(text((await search(alice, { q: "zzqq" })).body)).toContain('No note you can see matches " zzqq ". Try fewer words');
+      // One place, or Mine.
+      expect((await search(alice, { q: "zebra", scope: w().scopes.org })).body).not.toContain("Price list");
+      const inMine = (await search(alice, { q: "prices", scope: "mine" })).body;
+      expect(inMine).toContain(own1);
+      expect(inMine).not.toContain(fin);
+      for (const s of [w().scopes.other, w().scopes.priv.alice, "x"]) expect((await search(alice, { q: "zebra", scope: s })).statusCode).toBe(404);
+    });
+
+    it("takes the text from its own form alone, and puts it in no address and no log", async () => {
+      await shared(w().scopes.fin, "Price list", w().carol, "zebra");
+      const [typed, forged] = [await get(alice, "/brain/search?q=zebra"), await alice.req("POST", "/brain/search", { csrf: "x", q: "zebra" }, own)];
+      expect([typed.statusCode, typed.body.includes("zebra"), typed.body.includes("Price list"), forged.statusCode]).toEqual([200, false, false, 403]);
+      expect((await search(alice, { q: "  " })).statusCode).toBe(400);
+      expect((await search(alice, { q: "x".repeat(1001) })).statusCode).toBe(400);
+      expect(await logged()).toEqual([]);
+      const embed = vi.spyOn(a.e.embedder, "embed").mockRejectedValueOnce(new Error("zebra"));
+      const down = await search(alice, { q: "zebra" });
+      embed.mockRestore();
+      expect([down.statusCode, down.body.includes("zebra")]).toEqual([503, false]);
+      expect((down.body.match(/href="[^"]*"/g) ?? []).join()).not.toContain("zebra");
+    });
+
+    it("gives 25 at a time; the next page belongs to this text and this place (TC-LEAK-090)", async () => {
+      for (let i = 0; i < 27; i++) await shared(w().scopes.fin, `Zebra ${i}.`);
+      const first = await search(alice, { q: "zebra" });
+      expect(first.body.match(/<li><h2>/g)).toHaveLength(25);
+      const cursor = /name="cursor" value="([^"]+)"/.exec(first.body)?.[1] ?? "";
+      const second = await search(alice, { q: "zebra", cursor });
+      expect(second.body.match(/<li><h2>/g)).toHaveLength(2);
+      expect(second.body).not.toContain("Next page");
+      expect(new Set([first, second].flatMap((x) => x.body.match(/\/brain\/notes\/[^"]+/g) ?? [])).size).toBe(27);
+      for (const form of [{ q: "zebras", scope: "" }, { q: "zebra", scope: w().scopes.fin }]) expect(text((await search(alice, { cursor, ...form })).body)).toContain("This page of the list is out of date");
     });
   });
 });

@@ -2,13 +2,15 @@
 // Copyright 2026 The Witan Authors
 // The lists of the Brain pages (REQ-BRAIN-005 to 007): one place, Mine, the shared notes a person wrote in one place, and search. A list shows titles alone; every
 // title it opens is recorded as listed before the page is sent.
-import type { FastifyInstance } from "fastify";
+import type { FastifyInstance, FastifyRequest } from "fastify";
 import { checkVersionsForBrain, commitBrainReads, type PageCtx } from "../authz/page.js";
 import type { VersionRef } from "../authz/permit.js";
 import { openScopeNames, type ItemBody } from "../items/sealing.js";
-import { backTo, ICONS, nameOf, notePath, partRow, placePath, placesNav, placesOf, readersOf, wrotePath, type BrainPages, type BrainRequest, type BrainView, type Place } from "./brain-page.js";
+import { ranked } from "../search/query.js";
+import { backTo, ICONS, nameOf, notePath, partRow, placePath, placesNav, placesOf, readersOf, searchForm, wrotePath, type BrainPages, type BrainRequest, type BrainView, type Place } from "./brain-page.js";
 import { html, showText, written, type Html } from "./html.js";
 import { fillPage, InvalidCursor, openPageCursor, sealPageCursor, type PageBinding, type PageCursor } from "./page-cursor.js";
+import { oneValue } from "./refs.js";
 import { dateText } from "./time.js";
 
 /** The one line under every waiting note, whether or not it applies to it (REQ-BRAIN-030 item 7, decision #378). */
@@ -17,6 +19,8 @@ export const MAY_WAIT_LONGER =
 
 /** At most this many titles on one page (REQ-BRAIN-005). */
 export const PAGE = 25;
+/** The longest search text, as the tool takes it. */
+const MAX_QUERY = 1000;
 
 export type NoteRow = VersionRef & {
   /** What the row's date is: the approval of a shared note, the request of a waiting one, the return of one that came back, else the writing. */
@@ -228,4 +232,86 @@ ${found.pager}</div>
 </div>`,
     };
   });
+
+  // ---- Search ----------------------------------------------------------------------------------------------------------------------------------
+
+  /** What a search form asks for. The text stays in the body of the request and of the page (REQ-BRAIN-007). */
+  const asked = (body: unknown): { q: string; scope: string } => ({ q: (oneValue(body, "q") ?? "").trim(), scope: oneValue(body, "scope") ?? "" });
+  const vectors = new WeakMap<FastifyRequest, number[]>();
+
+  const searchPage = (places: readonly Place[], q: string, scope: string, csrf: string): Html => html`${backTo("/brain", "Brain")}
+<h1>Search</h1>
+${searchForm(csrf, { q, scope, places })}`;
+
+  // The address of the search page, for a reload or a bookmark: the empty form. It takes no text.
+  b.route(app, "GET", "/brain/search", "list", async (r) => {
+    const places = await placesOf(b, r.ctx);
+    return { title: "Search", body: (csrf) => searchPage(places, "", "", csrf) };
+  });
+
+  b.route(
+    app,
+    "POST",
+    "/brain/search",
+    "list",
+    async (r, req) => {
+      const { ctx } = r;
+      const { q, scope } = asked(req.body);
+      const places = await placesOf(b, ctx);
+      const look = (csrf: string): Html => searchPage(places, q, scope, csrf);
+      if (q === "" || q.length > MAX_QUERY) return { title: "Search", status: 400, body: (csrf) => html`${look(csrf)}<p class="error" role="alert">Type what you want to find, in at most ${MAX_QUERY} characters.</p>` };
+      if (scope !== "" && scope !== "mine" && !ctx.readScopes.includes(scope)) return null;
+      const binding = bindingOf(r, { list: "search", q, scope });
+      const from = cursorOf(b, binding, oneValue(req.body, "cursor"));
+      if (from === "stale") return staleView;
+      const [score, versionId] = from?.pos ?? [];
+      const vector = vectors.get(req);
+      const found = await ranked(
+        ctx.client,
+        { embedder: b.deps.tools.embedder, ...(b.deps.tools.rebuild ? { stale: b.deps.tools.rebuild } : {}) },
+        { org: ctx.org, person: ctx.person, shared: scope === "" ? ctx.readScopes : scope === "mine" ? [] : [scope], own: scope === "" || scope === "mine" ? ctx.privateScopeId : "" },
+        { query: q, limit: PAGE, after: score !== undefined && versionId !== undefined ? { score, versionId } : null, ...(vector ? { vector } : {}) },
+        true,
+      );
+      const ranks = found.slice(0, PAGE).map((x) => x.version_id);
+      const byId = new Map((await noteRows(ctx, "v.id = any ($1::text[])", [ranks], "after", null, PAGE)).map((x) => [x.id, x]));
+      const rows = ranks.flatMap((id) => byId.get(id) ?? []);
+      const bodies = await openTitles(b, r, rows);
+      const shown = rows.filter((x) => bodies.has(x.id));
+      await commitBrainReads(ctx, { titles: shown });
+      const last = found[PAGE - 1];
+      const next = found.length > PAGE && last ? sealPageCursor(b.deps.tools.keys, b.deps.clock, binding, { dir: "after", pos: [last.score, last.version_id] }) : null;
+      const writers = await b.peopleNames(shown.map((x) => x.writerHandle));
+      const placeNames = new Map(places.map((p) => [p.id, p.name]));
+      const facts = (x: NoteRow): Html => {
+        if (x.status === "pending") return html`<span class="tag waiting">${ICONS.waiting}Waiting</span> only you can see this, ${dateText(x.at, today())}`;
+        if (x.status === "private") return html`<span class="tag">${ICONS.only}Only you</span> ${dateText(x.at, today())}`;
+        return html`${nameOf(placeNames.get(x.scopeId) ?? "A place")}, ${by(x, ctx.person, writers)}, ${dateText(x.at, today())}`;
+      };
+      return {
+        title: "Search",
+        body: (csrf) => html`${look(csrf)}
+<div class="results">
+${
+  shown.length === 0
+    ? html`<p role="status">${from === null ? html`No note you can see matches "${nameOf(q)}".` : "There are no more notes."}</p>
+<p>Try fewer words, or other words for the same thing. If a colleague told you about a note, ask them where it is.</p>`
+    : html`<p role="status">Notes that match "${nameOf(q)}"</p>
+${list(shown.map((x) => row(x, bodies, "h2", facts(x))))}`
+}
+${
+  next === null
+    ? ""
+    : html`<form class="pager" action="/brain/search" method="post"><input type="hidden" name="csrf" value="${csrf}"><input type="hidden" name="q" value="${q}"><input type="hidden" name="scope" value="${scope}"><input type="hidden" name="cursor" value="${next}"><button type="submit" class="secondary">Next page</button></form>`
+}</div>`,
+      };
+    },
+    async (req) => {
+      const { q } = asked(req.body);
+      if (q === "" || q.length > MAX_QUERY) return;
+      const vector = (await b.deps.tools.embedder.embed([q]))[0];
+      if (!vector) throw new Error("the embedder returned no vector");
+      vectors.set(req, vector);
+    },
+  );
 }

@@ -62,16 +62,19 @@ export class BrainPages {
     this.#rate = new PersonRate(deps.clock);
   }
 
-  /** Registers one Brain page. Every one goes through `#serve`, and every answer says `private, no-store`. */
-  route(app: FastifyInstance, method: "GET" | "POST", path: string, kind: BrainKind, view: (r: BrainRequest, req: FastifyRequest) => Promise<BrainView | null>): void {
-    humanRoute(app, { method, path, session: "page", privateCache: true }, async (req, reply) => this.#serve(req, reply, kind, (r) => view(r, req)));
+  /**
+   * Registers one Brain page. Every one goes through `#serve`, and every answer says `private, no-store`. `prepare` does slow work before the page takes a
+   * database connection.
+   */
+  route(app: FastifyInstance, method: "GET" | "POST", path: string, kind: BrainKind, view: (r: BrainRequest, req: FastifyRequest) => Promise<BrainView | null>, prepare?: (req: FastifyRequest) => Promise<void>): void {
+    humanRoute(app, { method, path, session: "page", privateCache: true }, async (req, reply) => this.#serve(req, reply, kind, (r) => view(r, req), prepare));
   }
 
   /**
    * Answers one request: the checks that do not depend on what it names, then `view` with the person's own page request. `view` returns null for what the person
    * may not see, whatever the reason: one answer, the same as for a random ID (REQ-BRAIN-010). Any failure is the one "unavailable" page.
    */
-  async #serve(req: FastifyRequest, reply: FastifyReply, kind: BrainKind, view: (r: BrainRequest) => Promise<BrainView | null>): Promise<FastifyReply> {
+  async #serve(req: FastifyRequest, reply: FastifyReply, kind: BrainKind, view: (r: BrainRequest) => Promise<BrainView | null>, prepare?: (req: FastifyRequest) => Promise<void>): Promise<FastifyReply> {
     if (kind !== "home" && isPreload(req)) return sendHtml(reply, 403, page("Not opened", html`<h1>Not opened</h1><p>Your browser asked for this page before you did. Open it yourself to see it.</p>`));
     if (kind === "list" && req.method === "GET" && !isOwnNavigation(req)) return reply.code(303).header("location", "/brain").send();
     const session = await this.deps.sessions.getPageSession(req.cookies[SESSION_COOKIE] ?? "");
@@ -88,6 +91,7 @@ export class BrainPages {
     const laters: Array<() => Promise<void>> = [];
     let ctx: PageCtx | undefined;
     try {
+      await prepare?.(req);
       ctx = await establishPageContext(this.deps.tools.context, session.handle, session.id, { brain: kind === "home" ? "home" : "notes" });
       const shown = await view({ ctx, session, laters });
       // The band takes connections of its own: the page's connection goes back to the pool first.
