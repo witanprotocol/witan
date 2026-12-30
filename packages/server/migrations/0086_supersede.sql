@@ -64,6 +64,8 @@ create function witan_next_version(vid text, sid text) returns int language sql 
 $$;
 revoke all on function witan_next_version(text, text) from public;
 grant execute on function witan_next_version(text, text) to witan_app;
+-- "Which version replaced this one" is asked on every read.
+create index item_versions_supersedes on item_versions (supersedes) where supersedes is not null;
 create unique index item_versions_number on item_versions (item_id, scope_id, version_number) where version_number is not null;
 
 drop policy item_versions_app_approve on item_versions;
@@ -128,6 +130,7 @@ create policy item_versions_app_approve on item_versions for update to witan_app
     and witan_scope_of_org(scope_id, org_id)
   );
 drop index item_versions_number;
+drop index item_versions_supersedes;
 drop function witan_next_version(text, text);
 drop function witan_lock_predecessor(text);
 drop function witan_supersede_private(text, timestamptz, text);
