@@ -219,6 +219,7 @@ export function crypt2bCases(w: World): void {
       time: string;
       person: string;
       agent: string | null;
+      client_id?: string;
       session: string;
       versions: { id: string; shown: string }[];
       day: string;
@@ -266,7 +267,7 @@ export function crypt2bCases(w: World): void {
       const second = added.filter((l) => l.versions.some((v) => v.id === pf.versionId && v.shown === "content"));
       expect([first.length, second.length], "one record for each request").toEqual([1, 1]);
       const [get, view] = [first[0]!, second[0]!];
-      expect(get).toMatchObject({ person: carol, agent: w.client("claude").clientId, versions: [{ id: f1, shown: "content" }] });
+      expect(get).toMatchObject({ person: carol, agent: expect.stringMatching(/^ag_/), client_id: w.client("claude").clientId, versions: [{ id: f1, shown: "content" }] });
       expect(view).toMatchObject({ person: carol, agent: null, versions: [{ id: pf.versionId, shown: "content" }] });
       expect(added.filter((l) => l.versions.some((v) => v.id === pf.versionId && v.shown === "title")).every((l) => l.agent === null && l.session === view.session), "the queue showed titles, under the same page session").toBe(true);
       expect((await a.sql("item", `select count(*) from page_sessions where id::text = '${view.session}'`)).trim(), "the page session is named by its record ID").toBe("1");
@@ -286,7 +287,7 @@ export function crypt2bCases(w: World): void {
         expect(Object.keys(row).sort()).toEqual(["day", "key_id", "person_handle", "record_id", "sealed"]);
         expect(row["day"]).toMatch(/^\d{4}-\d\d-\d\d$/);
       }
-      expect(grep(Buffer.from(stored), [f1, pf.versionId, w.client("claude").clientId, get.session, view.session]), "no version ID, agent or session unencrypted").toEqual([]);
+      expect(grep(Buffer.from(stored), [f1, pf.versionId, w.client("claude").clientId, get.agent as string, get.session, view.session]), "no version ID, agent or session unencrypted").toEqual([]);
 
       // Without its own audit record the command writes nothing.
       const clear = await a.operatorFault("audit_append");
@@ -307,6 +308,9 @@ export function crypt2bCases(w: World): void {
         expect(r.lines.filter((l) => l.damaged).map((l) => l.record_id)).toEqual(expect.arrayContaining([get.record_id, view.record_id]));
         expect(r.lines.filter((l) => !l.damaged && l.person === bob && !known.has(l.record_id)), "no read of F1 or PF for bob").toEqual([]);
       }
+
+      // Each of the two runs told the admins, once, and named nothing.
+      expect((await a.sql("item", "select kind || ' ' || subject_type || ' ' || coalesce(subject, '-') || ' ' || coalesce(operator_ref, '-') || ' ' || sum(occurrences) from integrity_alerts where kind = 'read_audit' group by kind, subject_type, subject, operator_ref")).trim()).toBe("read_audit none - - 2");
 
       // Every write to the read audit fails: no title, no content, and the tool answers unavailable.
       const pageUrl = page!.url;
@@ -343,6 +347,10 @@ export function crypt2bCases(w: World): void {
         await a.resetTime();
         w.forget();
       }
+      // The jump destroyed the key of the present week too: the server made another, and what is read from here on opens.
+      expect((await getItem(w, "carol", "claude", w.id("F1"))).isError).toBe(false);
+      const after = await command();
+      expect([after.code, after.lines.length]).toEqual([0, 1]);
     });
 
     notBuilt("TC-CRYPT-023 (a) brain pages", "the Brain pages are not built; the run of (a) in which hana opens the scope list and a note page waits for them");

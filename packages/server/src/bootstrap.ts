@@ -30,7 +30,7 @@ import { guardedSweep, SWEEP_INTERVAL_MS } from "./items/wrap-sweep.js";
 
 /** How often a server still waiting for setup looks for the org key (final review Q1). */
 const PICKUP_INTERVAL_MS = 2000;
-import { createReadAuditSink, startReadAuditMaintenance } from "./items/read-audit.js";
+import { createReadAuditSink, PeriodKeyUnusable, startReadAuditMaintenance, type ServingReadAuditSink } from "./items/read-audit.js";
 import { readLogStartup, startReadLogMaintenance, writesPausedUntil, type PauseHooks } from "./items/read-log.js";
 import { createSigner, lazySigner, type Signer } from "./oauth/signer.js";
 import { BuiltinDirectory } from "./directory/builtin.js";
@@ -69,6 +69,7 @@ export interface Server {
   verifier: ScheduledVerifier;
   /** The actions that must be completed once begun (REQ-AUD-020 item 5): slice 5 registers its resumers here. */
   inProgress: InProgress;
+  readAudit: ServingReadAuditSink;
 }
 
 /**
@@ -249,6 +250,7 @@ export async function createServer(
   const transitionPool = createTransitionPool(runtime, { serverTimeout });
   // The change check of a read (REQ-CRYPT-032 item 3) has two connections of its own: a read never waits on the pool it already holds a connection of (Cass R3-1).
   const changePool = createPool(runtime, { max: 2, connectionTimeoutMs: 1000, statementTimeoutMs: 2000 });
+  const readAudit = createReadAuditSink({ pool, ring, keys, clock, onFailure: (e) => log(`read audit: a record could not be written: ${e instanceof PeriodKeyUnusable ? "period_key" : failureClass(e)}`) });
   const tools: ToolDeps = {
     changePool,
     transition: { pool: transitionPool, bounds: cfg.transition, report: makeIntegrityReporter({ pool, ring, clock }), ...(extra.transitionStep ? { step: extra.transitionStep } : {}) },
@@ -258,7 +260,7 @@ export async function createServer(
       directory: extra.wrapDirectory ? extra.wrapDirectory(directory) : directory,
       keys,
       clock,
-      readAudit: createReadAuditSink({ pool, ring, keys, clock, onFailure: (e) => log(`read audit: a record could not be written: ${failureClass(e)}`) }),
+      readAudit,
       health: extra.wrapHealth ? extra.wrapHealth(health) : health,
       ...(extra.wrapPdp ? { wrapPdp: extra.wrapPdp } : {}),
     },
@@ -368,5 +370,5 @@ export async function createServer(
     await transitionPool.end().catch(() => undefined);
     await changePool.end().catch(() => undefined);
   });
-  return { cfg, pool, transitionPool, app, sessions, keys, signer: lazy.signer, projection, embedder, audit, gate, verifier, inProgress };
+  return { cfg, pool, transitionPool, app, sessions, keys, signer: lazy.signer, projection, embedder, audit, gate, verifier, inProgress, readAudit };
 }
