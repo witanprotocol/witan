@@ -191,6 +191,30 @@ describe("one agent (wireframe 13)", () => {
     expect(b.body).toContain("/access");
   });
 
+  const priv = { selector: { kind: "private" }, action: "read", effect: "allow" };
+  const NO_SHARED = "It cannot propose to any shared scope yet.";
+  const PRIVATE_ONLY = `It can use private notes only. ${NO_SHARED}`;
+  const CAN = "It can propose to a shared scope when the person belongs to it.";
+  it.each([
+    ["agent_approved", "private notes only", [priv], PRIVATE_ONLY],
+    ["access_saved", "nothing at all", [], `It cannot use any notes. ${NO_SHARED}`],
+    ["access_unchanged", "reads a shared scope", [priv, { selector: salesRow.selector, action: "read", effect: "allow" }], NO_SHARED],
+    ["agent_approved", "proposes to every group scope", [priv, { selector: { kind: "groups" }, action: "propose", effect: "allow" }], CAN],
+    ["access_saved", "proposes to the organisation", [{ selector: { kind: "org" }, action: "propose", effect: "allow" }], CAN],
+    ["access_saved", "is denied the only scope it was allowed", [priv, { selector: salesRow.selector, action: "propose", effect: "allow" }, { selector: { kind: "groups" }, action: "propose", effect: "deny" }], PRIVATE_ONLY],
+  ])("after %s, the result line says what an agent that %s can do (#153)", async (line, _what, grants, says) => {
+    const a = await one(detail(agent("A1", { status: "approved" }), { grants: grants as AgentDetail["grants"], forms: { "agent.grants": tok("g") } }));
+    const r = await a.get(`/admin/agents/A1?done=${line}`, "admin");
+    const result = /<p class="success" role="status">(.*?)<\/p>/s.exec(r.body)?.[1] ?? "";
+    expect(textOf(result)).toContain(says);
+    // The way to change it, when no shared scope is open to a proposal.
+    expect(result.includes('<a href="/admin/agents/A1/access">Change its access</a>')).toBe(says !== CAN);
+    // Without a result there is no such sentence; an approved agent with no grant is not said to use private notes (REQ-AUTHZ-044 item 2).
+    const plain = textOf((await a.get("/admin/agents/A1", "admin")).body);
+    expect(plain).not.toContain(says);
+    if (grants.length === 0) expect(plain).toContain("It has no access to any notes.");
+  });
+
   it("changed while looking: the page with a focused box naming the agent", async () => {
     const a = await one(detail(notes, { forms: { "agent.approve": tok("ap") } }), { approve: vi.fn(async () => ({ kind: "stale", why: "changed" }) as AdminResult<never>) });
     const r = await a.post("/admin/agents/NOTESREF/approve", { token: "t", access: "personal" }, "admin");

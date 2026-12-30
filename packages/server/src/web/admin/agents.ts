@@ -10,7 +10,7 @@ import { grantId, isDefaultCell, sameSelector, startBasis, startingEffect } from
 import { ACCESS_OPTIONS, GRANT_ACTIONS, type AccessOption, type AgentDetail, type AgentRef, type AgentSummary, type FormToken, type GrantCell } from "../../admin/api.js";
 import { html, nameBlock, text, type Html } from "../html.js";
 import { forbiddenPage, notFoundPage } from "../layout.js";
-import { accessSummary, cellName, cellText, giveAgainField, matrixTable, parseCells, rowKey, type CellNote } from "./access-matrix.js";
+import { accessSummary, cellName, cellText, giveAgainField, matrixTable, parseCells, reachOf, rowKey, type CellNote } from "./access-matrix.js";
 import { actions, cancelLink, choice, confirmBody, factsList, focusBox, hidden, postForm } from "./components.js";
 import { AGENTS, REFUSAL, STALE, WARNING } from "./copy.js";
 import type { AdminDeps } from "./index.js";
@@ -161,11 +161,21 @@ function detailBody(ctx: AdminCtx, d: AgentDetail, extra: PageExtra): Html {
   }</section>`;
 }
 
+/** The done lines of an approval and of a save of access. */
+const ACCESS_DONE: readonly unknown[] = ["agent_approved", "access_saved", "access_unchanged"];
+
+/** After an approval or a save, what an approved agent can now do, with the way to change it when no shared scope is open to its proposals (#153). */
+function reachNote(ctx: AdminCtx, d: AgentDetail): Html | undefined {
+  if (d.agent.status !== "approved" || !ACCESS_DONE.includes(ctx.query["done"])) return undefined;
+  const reach = reachOf(d);
+  return html`${AGENTS.reach(reach)}${reach.propose ? "" : html` <a href="${P.agent(d.agent.ref, "/access")}">${AGENTS.reachChange}</a>`}`;
+}
+
 async function detailPage(ctx: AdminCtx, d: AgentDetail, extra: PageExtra = {}) {
   // No agent form keeps a draft: a draft key here is only ever another form's, so it shows as expired.
   const drafted: Drafted = extra.line === undefined && ctx.form === null ? await ctx.draft({ kind: d.agent.status === "blocked" ? "agent.unblock" : "agent.block", objectRef: d.agent.ref }) : NONE;
   const line = extra.line ?? drafted.line;
-  return ctx.page({ h1: agentHeading(d.agent), section: SECTION, line, ...(extra.status ? { status: extra.status } : {}), body: detailBody(ctx, d, extra) });
+  return ctx.page({ h1: agentHeading(d.agent), section: SECTION, line, doneNote: reachNote(ctx, d), ...(extra.status ? { status: extra.status } : {}), body: detailBody(ctx, d, extra) });
 }
 
 // ---- Approve and change access ---------------------------------------------------------------------------------------------------------------------

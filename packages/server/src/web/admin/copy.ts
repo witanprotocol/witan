@@ -643,8 +643,16 @@ export const AGENTS = {
   blockedNarrow: (name: string): string => `While ${name} is blocked you can only remove access or add a Deny. Unblock it to give it more.`,
   accessH: "Access",
   accessNone: "Can use only each person's private notes.",
+  accessNothing: "It has no access to any notes.",
   accessAllowed: "Allowed",
   accessDenied: "Denied",
+  // After an approval or a save, on the result line (#153). No scope is named and no tool answer changes.
+  reach: (r: { private: boolean; shared: boolean; propose: boolean }): string => {
+    if (r.propose) return "It can propose to a shared scope when the person belongs to it.";
+    const uses = r.shared ? "" : r.private ? "It can use private notes only. " : "It cannot use any notes. ";
+    return `${uses}It cannot propose to any shared scope yet.`;
+  },
+  reachChange: "Change its access",
   // Matrix
   actions: { read: "Read", write_private: "Write personal notes", propose: "Propose for sharing", supersede: "Propose corrections", reject: "Reject proposals", delete: "Delete" } as const,
   actionShort: { read: "Read", write_private: "Write", propose: "Propose", supersede: "Correct", reject: "Reject", delete: "Delete" } as const,

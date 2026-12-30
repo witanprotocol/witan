@@ -103,6 +103,27 @@ export function cellText(d: AgentDetail, c: GrantCell): string {
 export function accessSummary(d: AgentDetail): string[] {
   const allowed = d.grants.filter((g) => g.effect === "allow").map((g) => cellText(d, g));
   const denied = d.grants.filter((g) => g.effect === "deny").map((g) => cellText(d, g));
-  if (allowed.length === 0 && denied.length === 0) return [AGENTS.accessNone];
+  // With no grant, only a `new` agent has its private notes: an approved one has exactly what is stored (REQ-AUTHZ-044 item 2).
+  const approved = d.agent.status === "approved" || d.returnsTo === "approved";
+  if (allowed.length === 0 && denied.length === 0) return [approved ? AGENTS.accessNothing : AGENTS.accessNone];
   return [...(allowed.length > 0 ? [`${AGENTS.accessAllowed}: ${allowed.join("; ")}.`] : []), ...(denied.length > 0 ? [`${AGENTS.accessDenied}: ${denied.join("; ")}.`] : [])];
+}
+
+/**
+ * What an approved agent can do with its stored grants, as the decision point reads them (a matching deny wins; `groups` is every group scope, never the
+ * organisation): whether it can use private notes, anything shared, and whether it can propose to some shared scope.
+ */
+export function reachOf(d: AgentDetail): { private: boolean; shared: boolean; propose: boolean } {
+  const matches = (g: GrantCell, s: GrantSelector): boolean => sameSelector(g.selector, s) || (g.selector.kind === "groups" && s.kind === "scope");
+  const open = (s: GrantSelector, action: GrantAction): boolean => {
+    const about = d.grants.filter((g) => g.action === action && matches(g, s));
+    return about.some((g) => g.effect === "allow") && !about.some((g) => g.effect === "deny");
+  };
+  // The scopes themselves: the `groups` row is no scope, so a grant on it opens nothing while there is none.
+  const shared = d.selectors.map((x) => x.selector).filter((s) => s.kind === "org" || s.kind === "scope");
+  return {
+    private: GRANT_ACTIONS.some((a) => open({ kind: "private" }, a)),
+    shared: shared.some((s) => GRANT_ACTIONS.some((a) => open(s, a))),
+    propose: shared.some((s) => open(s, "propose")),
+  };
 }
