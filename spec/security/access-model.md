@@ -896,7 +896,7 @@ Informative: neither omission changes which versions the walk reaches or how the
 
 **REQ-SEC-041.** A steward MAY roll back, on the admin page, every `published` or `superseded` version in the scopes they steward whose provenance names a given writer or a given agent, optionally within a time range. An admin MAY do the same across all scopes. On confirmation (REQ-SEC-049):
 
-1. each selected version becomes `withheld` or is erased, as the steward chooses, and REQ-SEC-038 applies to its dependants;
+1. each selected version becomes `withheld` or is erased, as the steward chooses (REQ-ERA-031 says when a server offers only `withheld`), and REQ-SEC-038 applies to its dependants;
 2. every `pending` version that targets one of the selected scopes and whose provenance names the same writer or agent returns to `private` as a system reject (REQ-SEC-051 wording applies), so a flood of proposals is cleared in one step;
 3. REQ-SEC-054 applies to predecessors;
 4. the action is recorded in the audit log (REQ-SEC-047).

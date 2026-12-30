@@ -448,7 +448,7 @@ Action: enumerate the server's tools and extension methods in every context; cal
 ### Rollback and restore
 
 **TC-POIS-020. Roll back everything an agent wrote.** Checks REQ-SEC-041; REQ-ERA-030, 031.
-Setup: an admin grants loopy `read` and `propose` on `groups`; in `ctx(alice, loopy)` and `ctx(hana, loopy)`, write and get approved 5 items in S-fin. Action: carol rolls back agent loopy in S-fin. Expected: all 5 are withheld or erased (carol's choice); no S-fin member finds them; items written via claude are untouched.
+Setup: an admin grants loopy `read` and `propose` on `groups`; in `ctx(alice, loopy)` and `ctx(hana, loopy)`, write and get approved 5 items in S-fin. Action: carol rolls back agent loopy in S-fin. Expected: all 5 are withheld or erased (carol's choice, where the server offers both, REQ-ERA-031); no S-fin member finds them; items written via claude are untouched.
 
 **TC-POIS-021. Roll back everything a user wrote.** Checks REQ-SEC-041.
 Action: carol rolls back writer alice in S-fin for a time range. Expected: alice's items in range are withheld; others untouched.
