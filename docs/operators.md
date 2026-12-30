@@ -123,6 +123,71 @@ Recovery codes are shown once, when a holder binds the first second factor. Keep
 
 **Not built.** The page compares new account, group and scope names by their exact key form; the look-alike check of UTS #39 (a SHOULD) is planned for v0.1, so two names that only look alike are both accepted.
 
+## Backups
+
+`witan backup` is the backup of a Witan deployment. It writes two files, first the item store and then the keyring, and seals each one to a public key while it is being written, so nothing is on disk in the open. It leaves out the search index and the read log; the server makes both again. **A copy of the whole database volume is not a backup**: it holds the words of every live item and the read log in plain form, both stores in one file, and nothing deletes it in time. Such a copy has one use, as the way back during an upgrade (see "Upgrading from one alpha to the next"). The same goes for a snapshot of the disk or the virtual machine that holds the volume.
+
+**Three things you need to get a brain back, kept in three places:**
+
+| What | Where | Without it |
+|---|---|---|
+| The backup files | off this host | the data is lost |
+| The key file `witan-kek` | an offline copy, apart from the backup files | nobody can read the loaded data; the key file is **not** in the backup |
+| The private key of the backup | off this host, apart from the backup files | the backup files cannot be opened |
+
+### Setting it up
+
+1. On a machine that is not the server, make a key pair with [`age`](https://age-encryption.org) 1.3 or newer: `age-keygen -pq -o witan-backup.key`. The file is the private key; keep it off the server. The command prints the public key, which starts with `age1`.
+2. Put the public key in `deploy/compose/.env`: `WITAN_BACKUP_RECIPIENT=age1...` (one key). The command refuses to run without it, and refuses a private key.
+3. Make the folder for the files. It is `deploy/compose/backups`, or the folder `WITAN_BACKUPS_DIR` names, and must not be on the database volume. On Linux the user of the server (uid 1000) must be able to write in it: `mkdir -p deploy/compose/backups && sudo chown 1000:1000 deploy/compose/backups && sudo chmod 700 deploy/compose/backups`.
+4. Start the stack again with your compose files, so that the server container has the key and the folder, and make the first backup: `docker compose -f deploy/compose/compose.yaml exec -T witan witan backup`.
+5. Run it every day from the scheduler of the host. The server does not schedule it. A line for `cron`, with your own path and project name:
+
+   ```
+   15 3 * * * cd /srv/witan && COMPOSE_PROJECT_NAME=compose docker compose -f deploy/compose/compose.yaml exec -T witan witan backup
+   ```
+
+   If the runs are further apart than a day, say so: `witan backup --every-hours 168` for once a week.
+
+6. Copy the new files off the host after each run, and watch the exit status. Anything but 0 needs you: the message says what failed, and a failure is never silent, the first one included. The files get their final names only when both are whole; a failed run leaves none of its own behind.
+7. **Test it.** Load a backup on another machine with your offline copy of the key file, as below, and read a note. Do this once now and again after each upgrade. A backup that was never loaded is a hope.
+
+The server keeps running during a backup.
+
+### How long a keyring backup may live (REQ-CRYPT-061)
+
+Witan erases by destroying a key. A backup of the keyring still holds that key, so an erased item is really gone only when the last keyring backup from before the erasure is gone. `WITAN_ERASURE_BOUND_DAYS` sets the longest life of a keyring backup: 30 days by default, 90 at most; the admin page shows it. `witan backup` deletes a keyring file that is past the bound, or would pass it before the next run. It does so first, even when the backup then fails. It goes by the start time in the file name, not by the date of the file, so do not rename the files: it cannot judge a renamed one, says so, and exits with an error. A bound you raise later does not apply to files made earlier.
+
+- **If backups keep failing, the last keyring file is still deleted at its bound.** From then on a lost database cannot be recovered. This is why every failure needs attention at once.
+- **Copies you moved off the host are yours to destroy.** The command sees only its own folder, and prints the date by which every copy of the keyring file must be gone. Give the other place a rule that deletes `witan-keyring-*` in time.
+- **Anything else that holds the keyring counts as a keyring backup** under the same bound: a database replica that is no longer in use, a write-ahead log archive, a `pg_dump` of your own, a copy or snapshot of the volume.
+- The files `witan-items-*` hold no key. The command never deletes them; remove old ones when you like. Without a keyring file that is not older, they open nothing.
+
+Sealing to a public key hides what is in a file. **It does not prove who made it**: anyone who has the public key can make a file that opens. Protect the place where the files are kept, and load only files you know to be yours.
+
+### Loading a backup
+
+Use the release that made the backup. The database must be new and empty, and the server must not have been started on it: a server that starts on an empty volume makes a new key. Read "After a restore" below first; it names one thing to do before the old deployment goes.
+
+1. Check out the release, put `deploy/compose/.env` in place, and put the copy of the key file back as `deploy/compose/secrets/witan-kek`. On Linux: `sudo install -o 1000 -g 1000 -m 0400 <the copy> deploy/compose/secrets/witan-kek`.
+2. Put the two files of one run in the backup folder.
+3. Start **only the database**: `docker compose -f deploy/compose/compose.yaml up -d --wait db`.
+4. Load. The private key goes in on standard input and is not stored:
+
+   ```sh
+   docker compose -f deploy/compose/compose.yaml run --rm --no-deps -T witan witan load \
+     --items /backups/witan-items-<...>.age --keyring /backups/witan-keyring-<...>.age < witan-backup.key
+   ```
+
+   It reads both files to the end and checks them before it changes anything. It refuses a keyring backup that is older than the item store backup, files of two deployments, and a database that is not empty. Then it loads both and runs `witan restore` with the right time by itself.
+5. Go on with "After a restore" below, and start the server when it says so.
+
+**If only the item store is lost and the keyring database is still there, keep the live keyring**: give `--keep-keyring` instead of `--keyring <file>`. The live keyring knows every erasure since the backup; an older one from a file would bring the erased keys back.
+
+If a load is stopped from outside half way (a power cut), start again with a new empty volume.
+
+A later release adds a copy of the erasure log to the backup folder, under a name that starts with `witan-erasure-log`. Copy the whole folder off the host, not a fixed list of names, and that file goes with it.
+
 ## After a restore (R16)
 
 A restore puts back an older state. It can bring back a second factor the holder had removed, recovery codes that were already used, and reset the throttle counters (R16 in `spec/security/threat-model.md`). It also empties the read log, so the server pauses calls that create a version for one observation window after every restore (REQ-SEC-071); reads and confirming proposals go on. Tell the holders of factors that were removed on purpose to remove them again.
@@ -143,10 +208,10 @@ From slice 2c on, account names, password hashes and group names are no longer s
 
 **Upgrading from slice 2b: what to do, in order.**
 1. Stop the server: `docker compose stop witan` (with your compose files).
-2. Back up the database volume (`witan-db`) and the key file. This backup still holds account names and password hashes in plain text, so keep it as secret as the key file. It is your only way back if the upgrade fails: the earlier release cannot open a database that this release has already migrated.
+2. Copy the database volume (`witan-db`) and the key file, with the server stopped. This copy still holds account names and password hashes in plain text, so keep it as secret as the key file. It is a way back for this upgrade and not a backup to keep (see "Backups"). It is your only way back if the upgrade fails: the earlier release cannot open a database that this release has already migrated.
 3. Start the new release: `docker compose up -d` (with your compose files). The first start takes longer and the server answers nothing until it is done, not even the health check. Watch `docker compose logs -f witan` for the line `the account directory upgrade is finished`.
 4. Check that you and one other person can sign in.
-5. Destroy every copy made before the upgrade: the backup of step 2 once you no longer need it, and every older `pg_dump` file, volume backup, disk or VM snapshot and host backup that includes the `witan-db` volume. If one of them may have left your control, ask people to change their passwords (see below).
+5. Destroy every copy made before the upgrade: the copy of step 2 as soon as the upgrade is good, and at the latest at the erasure bound (30 days by default), and every older `pg_dump` file, volume backup, disk or VM snapshot and host backup that includes the `witan-db` volume. If one of them may have left your control, ask people to change their passwords (see below).
 
 **Before you upgrade: old copies still hold names and password hashes in plain text (REQ-CRYPT-129 item 11).** The upgrade seals the live database. It cannot change copies made earlier: database dumps, volume snapshots, backups of the item store, and the write-ahead log (WAL) segments that PostgreSQL keeps or archives. Those still hold account names, group names and password hashes as they were. The WAL segments that are still on the live volume are not wiped either: PostgreSQL recycles and overwrites them over time, so a volume snapshot taken soon after the upgrade can still hold the old values. Do one of these with each copy: destroy it, or keep it as secret as the key file. The physical rewrite removes the old values from the live data files and from the planner statistics; it cannot reach database server logs written earlier, WAL archives, replicas, or storage that keeps freed blocks. Those belong to your own retention rules.
 
@@ -250,7 +315,7 @@ The key file and the sealed data do not change, and nobody has to sign in again.
 
 An upgrade from one alpha to the next is not supported (`SECURITY.md`): nothing promises that the data, the key file or the settings of one alpha open in the next, and a fix reaches you only in the next alpha. The way to try anyway, and to be able to go back, is below. It is for an instance you can afford to lose; do not do it to a deployment with data you cannot recreate.
 
-**Before.** Read the release notes of the new alpha for changed settings. Stop and back up with everything that holds the data stopped, so that the copy is whole:
+**Before.** Read the release notes of the new alpha for changed settings. Stop everything that holds the data and copy it, so that the copy is whole. This copy is the way back for this one upgrade. It is not a backup (see "Backups"):
 
 1. Stop every instance of the old release, not only this stack: an instance of the old release that keeps running against the database writes what the new release may not expect (one example is in "Passkey sign-in without a name"). Take the stack down with `down`, not `stop`. `down` removes the containers and the stack's network, so the new release starts on a network of its own. A stopped container keeps the old network, and the new release may define that network differently (alpha.2 fixed a subnet; the plain stack of later releases fixes none), and Compose before v2.37.0 can then fail on the next `up`. `down` keeps the database volume and the Caddy certificates: only `down -v` deletes them, so never add `-v`. Run it from the checkout of the old release, before you switch tags, with that release's own compose files, the same project name the stack runs under (see "Your project name"), and `--profile '*'` so that the tunnel container goes too:
    - Release alpha.2 and earlier: the base file only, which defines Caddy itself, so `docker compose -f deploy/compose/compose.yaml --profile '*' down` also removes Caddy. Those releases have no `compose.caddy.yaml`; naming it makes Compose exit with an error and the database keeps running.
@@ -265,13 +330,13 @@ An upgrade from one alpha to the next is not supported (`SECURITY.md`): nothing 
    echo "$DB_VOLUME"
    ```
 
-   It must print exactly one name. If it prints nothing, or more than one, stop and fix the project name before you go on: a copy of the wrong volume is no backup. Then copy it:
+   It must print exactly one name. If it prints nothing, or more than one, stop and fix the project name before you go on: a copy of the wrong volume is no way back. Then copy it:
 
    ```sh
    docker run --rm -v "$DB_VOLUME":/data:ro -v "$PWD":/backup alpine tar czf /backup/witan-db.tgz -C /data .
    ```
 
-   Never use `down -v` to stop: it deletes the volume. Keep the copy as secret as the key file; it holds everything the database holds.
+   Never use `down -v` to stop: it deletes the volume. Keep the copy as secret as the key file; it holds everything the database holds, the keyring and the words in the search index included. **Destroy it when the upgrade is good, and at the latest at the erasure bound (30 days by default)**: it holds the keyring, so what is erased after it was made can be read from it.
 
 **Upgrade.** If you changed the subnet in alpha.2's `deploy/compose/compose.yaml`, as alpha.2's "Pool overlaps" advice said, `git checkout` refuses to switch tags over that edit. Carry it over instead. Write down the subnet and Caddy's address you chose, put the file back with `git restore --source=HEAD --staged --worktree deploy/compose/compose.yaml` (after the `down` of step 1; plain `git checkout -- <file>` restores from the index and leaves a staged edit in place), and set the two values in `deploy/compose/.env` as `WITAN_PROXY_SUBNET` and `WITAN_PROXY_ADDRESS`. The Caddy file of this release reads them, and the trusted proxy follows the address. Carry any other edit of a tracked file over the same way, or the checkout refuses.
 

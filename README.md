@@ -68,7 +68,7 @@ You need Docker with Compose, and Git. The first build downloads images and the 
    printf '%s' 'a long passphrase of your own' | docker compose -f deploy/compose/compose.yaml exec -T witan witan setup --admin alice
    ```
 
-   Setup prints a reminder to **back up the key file** at `deploy/compose/secrets/witan-kek`. Without it nobody can read the data and Witan cannot recover it. `git clean -x` deletes it.
+   Setup prints a reminder to **back up the key file** at `deploy/compose/secrets/witan-kek`. Without it nobody can read the data and Witan cannot recover it. `git clean -x` deletes it. Backups of the data are a separate step: `witan backup`, see "Backups" in [`docs/operators.md`](docs/operators.md).
 
 4. **Sign in and add a second factor.** Open `http://localhost:3000/signin` in Chrome, Edge or Firefox (Safari may refuse the sign-in cookies on plain `http://localhost`; see [`docs/operators.md`](docs/operators.md)). Sign in as the admin, bind an authenticator app or a passkey at `/account/factors`, and save the recovery codes shown once. From Home, "Administration" opens `/admin`.
 
@@ -89,7 +89,7 @@ You need Docker with Compose, and Git. The first build downloads images and the 
 
 To stop, run `docker compose -f deploy/compose/compose.yaml down`. If you started it with the Caddy file, run `down` with the same two `-f` files, or Caddy keeps running; if you used the tunnel profile, add `--profile tunnel` for the same reason. Every later `up` or `run` needs the same files and profiles too (see "Your compose files" in [`docs/operators.md`](docs/operators.md)). Add `-v` to also delete the database (the key file stays in `deploy/compose/secrets` and the next setup reuses it).
 
-Operating notes (throttling, proxies, passkeys, restore after a backup, key rotation) are in [`docs/operators.md`](docs/operators.md). Report a security problem as described in [`SECURITY.md`](SECURITY.md), not in a public issue.
+Operating notes (throttling, proxies, passkeys, backup and restore, key rotation) are in [`docs/operators.md`](docs/operators.md). Report a security problem as described in [`SECURITY.md`](SECURITY.md), not in a public issue.
 
 ## What is in this repository
 
