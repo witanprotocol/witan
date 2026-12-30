@@ -16,6 +16,7 @@ import { buildApp } from "../../src/http/app.js";
 import { InvalidToken, type TokenContext, type TokenService } from "../../src/oauth/tokens.js";
 import { ready } from "../../src/search/projection.js";
 import { brainGet } from "../../src/tools/get.js";
+import { brainListScopes } from "../../src/tools/list-scopes.js";
 import { brainPropose } from "../../src/tools/propose.js";
 import { brainRemember } from "../../src/tools/remember.js";
 import type { ToolOutcome } from "../../src/tools/result.js";
@@ -36,6 +37,7 @@ const RUN: Record<ToolName, (d: ToolDeps, t: TokenContext, args: unknown) => Pro
   brain_search: brainSearch,
   brain_get: brainGet,
   brain_propose: brainPropose,
+  brain_list_scopes: brainListScopes,
 };
 
 export interface Who {

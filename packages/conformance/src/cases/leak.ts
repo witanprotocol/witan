@@ -9,7 +9,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { DEFAULT_CLIENT, HttpAdapter } from "../adapter.js";
 import { FIXTURE_DIRECTORY, FIXTURE_LEAK006 } from "../fixture.js";
 import { notBuilt } from "./support.js";
-import { canaryBody, expectNoCanary, expectNxEq, knownOwnNotes, resultIds, type AgentName, type ToolResult, type World } from "./world.js";
+import { canaryBody, expectNoCanary, expectNxEq, knownOwnNotes, nextCursor, resultIds, type AgentName, type ToolResult, type World } from "./world.js";
 
 /** A random ID in the server's format that no server ever minted (the R of NX-EQ). */
 export const randomId = (): string => `itm_${randomBytes(16).toString("hex")}`;
@@ -227,7 +227,22 @@ export function leakCases(w: World): void {
     });
     notBuilt("TC-LEAK-016 propose", "brain_propose is not built (REQ-TOOL-001, slice 2b)");
 
-    notBuilt("TC-LEAK-017", "brain_list_scopes is not built (REQ-TOOL-001, slice 2b)");
+    it("TC-LEAK-017 scope listing shows only member scopes", async () => {
+      // REQ-AUTHZ-035; REQ-TOOL-401
+      const listed = (r: ToolResult): string[] => (r.structured as { scopes: { scope: { id: string; type: string } }[] }).scopes.map((s) => (s.scope.type === "private" ? "private" : s.scope.id)).sort();
+      const bob = await w.call("bob", "claude", "brain_list_scopes", { limit: 50 });
+      expect(bob.isError, bob.text).toBe(false);
+      expect(listed(bob), "bob's private, S-sales and org only").toEqual(["private", w.scope("S-sales"), w.scope("org")].sort());
+      const newbie = await w.call("bob", "newbie", "brain_list_scopes", { limit: 50 });
+      expect(newbie.isError, newbie.text).toBe(false);
+      expect(listed(newbie), "through newbie his private scope only").toEqual(["private"]);
+      const paged = await w.call("bob", "claude", "brain_list_scopes", { limit: 3 });
+      expect(nextCursor(paged), "a page that holds all he may see does not say there is more").toBeUndefined();
+      const hidden = [w.scope("S-fin"), "S-fin", w.scope("private:alice")];
+      for (const r of [bob, newbie, paged]) for (const h of hidden) expect(r.captured.body, `${h} appears nowhere`).not.toContain(h);
+      // Control: alice, a member, is given S-fin.
+      expect(listed(await w.call("alice", "claude", "brain_list_scopes", { limit: 50 }))).toContain(w.scope("S-fin"));
+    });
     notBuilt("TC-LEAK-018", "change events and subscriptions/listen are not built");
 
     it("TC-LEAK-019 MCP resources are filtered like tools", async () => {

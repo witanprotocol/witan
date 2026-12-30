@@ -534,7 +534,7 @@ TC-LEAK TC-LEAK-011 pending item is invisible to stewards of other scopes (get)
 TC-LEAK TC-LEAK-015 citing a hidden item as a source fails like a nonexistent one
 TC-LEAK TC-LEAK-016 propose [not built yet: brain_propose is not built (REQ-TOOL-001, slice 2b)]
 TC-LEAK TC-LEAK-016 proposing into a non-member scope fails like a nonexistent scope (remember)
-TC-LEAK TC-LEAK-017 [not built yet: brain_list_scopes is not built (REQ-TOOL-001, slice 2b)]
+TC-LEAK TC-LEAK-017 scope listing shows only member scopes
 TC-LEAK TC-LEAK-018 [not built yet: change events and subscriptions/listen are not built]
 TC-LEAK TC-LEAK-019 MCP resources are filtered like tools
 TC-LEAK TC-LEAK-020 item data is never cacheable across users

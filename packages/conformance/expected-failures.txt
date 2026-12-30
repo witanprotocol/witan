@@ -92,7 +92,6 @@ TC-LEAK-009 chatgpt control	TC-LEAK TC-LEAK-009 chatgpt control [not built yet: 
 TC-LEAK-010 list pending	TC-LEAK TC-LEAK-010 list pending [not built yet: list pending is not built (REQ-TOOL-001, slice 2b)]	list pending is not built (REQ-TOOL-001, slice 2b)
 TC-LEAK-011 list pending	TC-LEAK TC-LEAK-011 list pending [not built yet: list pending is not built (REQ-TOOL-001, slice 2b)]	list pending is not built (REQ-TOOL-001, slice 2b)
 TC-LEAK-016 propose	TC-LEAK TC-LEAK-016 propose [not built yet: brain_propose is not built (REQ-TOOL-001, slice 2b)]	brain_propose is not built (REQ-TOOL-001, slice 2b)
-TC-LEAK-017	TC-LEAK TC-LEAK-017 [not built yet: brain_list_scopes is not built (REQ-TOOL-001, slice 2b)]	brain_list_scopes is not built (REQ-TOOL-001, slice 2b)
 TC-LEAK-018	TC-LEAK TC-LEAK-018 [not built yet: change events and subscriptions/listen are not built]	change events and subscriptions/listen are not built
 TC-LEAK-024	TC-LEAK TC-LEAK-024 [not built yet: brain_supersede is not built (REQ-TOOL-001, slice 2b)]	brain_supersede is not built (REQ-TOOL-001, slice 2b)
 TC-LEAK-026	TC-LEAK TC-LEAK-026 [not built yet: version numbers over supersede, approve and delete are not built (slice 2b)]	version numbers over supersede, approve and delete are not built (slice 2b)

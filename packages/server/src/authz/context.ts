@@ -70,6 +70,8 @@ export interface RequestCtx extends PepContext {
   /** The request's transaction. The tool's own queries, including its read log and write inserts, run on it. */
   client: PoolClient;
   readable: ReadableScopes;
+  /** The scopes the person stewards now, narrowed to `readable`: what the agent may not read is not in it. */
+  stewardScopes: readonly string[];
   /** The settings this request's transaction runs under, for a transition that opens its own transaction as the same person. */
   rlsSettings: Readonly<Record<string, string>>;
   /** Commits the request's transaction (the read log entry is in it, so this happens before the result is sent) and releases the connection. */
@@ -218,7 +220,7 @@ export async function establishContext(deps: ContextDeps, token: TokenContext, n
     const stewardScopes = (await stewardScopesOf(client, token.handle, orgId)).filter((id) => readableSet.has(id));
     const settings: RlsSettingsInput = { person: token.handle, ownScope: privateScopeId, readScopes: readable.scopeIds, privateReadable: readable.privateReadable, stewardScopes };
     await applyRlsSettings(client, settings);
-    return { ...ctx, client, readable, rlsSettings: rlsSettingsOf(settings), commit: () => finish("commit"), abort: () => finish("rollback"), afterRelease: (job) => void later.push(job) };
+    return { ...ctx, client, readable, stewardScopes, rlsSettings: rlsSettingsOf(settings), commit: () => finish("commit"), abort: () => finish("rollback"), afterRelease: (job) => void later.push(job) };
   } catch (e) {
     await finish("rollback").catch(() => undefined);
     throw e instanceof ContextRejected || e instanceof ContextUnavailable ? e : new ContextUnavailable(failureClass(e));
