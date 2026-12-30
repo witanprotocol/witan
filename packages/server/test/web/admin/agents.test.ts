@@ -738,7 +738,8 @@ describe("the name an agent chose", () => {
     for (const page of ["approve", "access", "block", "unblock"]) await visit(`not offered ${page}`, { ...mk("approved"), forms: {} }, {}, `/admin/agents/AG/${page}`);
     // The audit log: the sentence names the agent by its host or client ID; the name follows once, after the whole entry.
     const sam = ref(H.sam, "sam");
-    const entry = { time: "2026-12-06T11:20:00Z", actionId: "a1", hasHidden: false, refs: [{ type: "agent", role: "subject", address, name: MARK }], actions: [{ action: "agent.status", actorKind: "person", actor: sam, attrs: { change: ["approve"], status: ["approved"] } }, { action: "agent.grant", actorKind: "person", actor: sam, attrs: { effect: ["allow"], change: ["added"], selector: ["private"], actions: ["read"] } }] };
+    const refs = [{ type: "agent", role: "subject", address, name: MARK }];
+    const entry = { time: "2026-12-06T11:20:00Z", actionId: "a1", hasHidden: false, refs, actions: [{ action: "agent.status", actorKind: "person", actor: sam, refs, attrs: { change: ["approve"], status: ["approved"] } }, { action: "agent.grant", actorKind: "person", actor: sam, refs, attrs: { effect: ["allow"], change: ["added"], selector: ["private"], actions: ["read"] } }] };
     const audit = await app({ audit: { page: vi.fn(async () => ({ kind: "page", entries: [entry] })) } } as never);
     seen.push(["audit", (await audit.get("/admin/audit", "admin")).body]);
     await audit.close();

@@ -6,7 +6,7 @@ import type { Clock } from "../clock.js";
 import { KeptHeadInvalid, KeptHeadsTooMany, parsePostedKeptHeads } from "../audit/kept-heads.js";
 import type { ChainHead, VerifyResult } from "../audit/schema-types.js";
 import { CheckRunning, verifyForPage, verifyKeysFromService } from "../audit/verify.js";
-import { adminViewerFor, auditEntriesFor, type AdminViewer, type ViewEntry } from "../audit/view.js";
+import { adminViewerFor, auditEntriesFor, type AdminViewer, type ViewEntry, type ViewRef } from "../audit/view.js";
 import { listAccounts } from "../directory/list.js";
 import type { Directory, PersonHandle } from "../directory/types.js";
 import { InvalidCursor } from "../web/page-cursor.js";
@@ -68,29 +68,30 @@ async function render(d: AuditServiceDeps, entries: readonly ViewEntry[]): Promi
     for (const r of rows) agentNames.set(r.client_id, { ref: r.ref, name: r.name, given: r.registration === "pre_registered" });
   }
 
+  const refView = (r: ViewRef): AuditRefView => {
+    if (r.type === "person") return { type: "person", role: r.role, account: account(r.id) };
+    if (r.type === "scope") {
+      const s = scopes.get(r.id as ScopeId);
+      return s ? { type: "scope", role: r.role, scope: s } : { type: "other", refType: "scope", role: r.role, id: r.id };
+    }
+    if (r.type === "group") {
+      const g = groups.get(r.id as GroupId);
+      return g ? { type: "group", role: r.role, group: g } : { type: "other", refType: "group", role: r.role, id: r.id };
+    }
+    if (r.type === "version") {
+      const s = scopes.get(versionScope.get(r.id) as ScopeId);
+      // A version of the viewer's own private scope has no scope name to show: it is named by its reference, which the viewer may read.
+      return s ? { type: "version", role: r.role, scope: s } : { type: "other", refType: "version", role: r.role, id: r.id };
+    }
+    if (r.type === "agent") {
+      const named = agentNames.get(r.id);
+      if (named === undefined) return { type: "agent", role: r.role, address: r.id };
+      return { type: "agent", role: r.role, address: r.id, ...(named.name !== null ? { name: named.name, ...(named.given ? { given: true as const } : {}) } : {}), ref: named.ref };
+    }
+    return { type: "other", refType: r.type, role: r.role, id: r.id };
+  };
+
   return entries.map((e) => {
-    const refs = e.refs.map((r): AuditRefView => {
-      if (r.type === "person") return { type: "person", role: r.role, account: account(r.id) };
-      if (r.type === "scope") {
-        const s = scopes.get(r.id as ScopeId);
-        return s ? { type: "scope", role: r.role, scope: s } : { type: "other", refType: "scope", role: r.role, id: r.id };
-      }
-      if (r.type === "group") {
-        const g = groups.get(r.id as GroupId);
-        return g ? { type: "group", role: r.role, group: g } : { type: "other", refType: "group", role: r.role, id: r.id };
-      }
-      if (r.type === "version") {
-        const s = scopes.get(versionScope.get(r.id) as ScopeId);
-        // A version of the viewer's own private scope has no scope name to show: it is named by its reference, which the viewer may read.
-        return s ? { type: "version", role: r.role, scope: s } : { type: "other", refType: "version", role: r.role, id: r.id };
-      }
-      if (r.type === "agent") {
-        const named = agentNames.get(r.id);
-        if (named === undefined) return { type: "agent", role: r.role, address: r.id };
-        return { type: "agent", role: r.role, address: r.id, ...(named.name !== null ? { name: named.name, ...(named.given ? { given: true as const } : {}) } : {}), ref: named.ref };
-      }
-      return { type: "other", refType: r.type, role: r.role, id: r.id };
-    });
     return {
       time: e.time,
       actionId: e.actionId,
@@ -101,8 +102,9 @@ async function render(d: AuditServiceDeps, entries: readonly ViewEntry[]): Promi
         ...(a.agent !== "" ? { agent: a.agent } : {}),
         attrs: a.attrs,
         ...(a.scope !== undefined && scopes.has(a.scope as ScopeId) ? { scope: scopes.get(a.scope as ScopeId) as ScopeRef } : {}),
+        refs: a.refs.map(refView),
       })),
-      refs,
+      refs: e.refs.map(refView),
       hasHidden: e.hasHidden,
       ...(e.counts ? { counts: e.counts } : {}),
     };
