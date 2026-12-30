@@ -64,22 +64,44 @@ function tsqueryOf(query: string): string | null {
   return words.length === 0 ? null : words.map((w) => `'${w}'`).join(" | ");
 }
 
+/** One word of a search on the Brain pages: what it matches, and what counts as the word itself. */
+interface PageWord {
+  /** Quoted `tsquery` lexemes joined by OR. */
+  loose: string;
+  exact: string;
+  /** A piece of the search as typed, for the database to cut as it cut the notes ("AB-1234", "19.95"). It takes the place of `loose` and `exact`. */
+  typed: string | null;
+  /** Whether a match decides the order. */
+  counts: boolean;
+}
+
 /**
  * The words of a search on the Brain pages, for a person who types the word they remember (decision #381): `loose` also finds words that begin like one of the
- * search, `exact` the words themselves. A longer word loses its last letters, so that "deliveries" finds "delivery"; a short one or one with a digit has to be
- * the word itself. A word of one or two letters counts only when the search has no longer one. No word of the corpus takes part (REQ-RET-012).
+ * search. A longer word loses its last letters, so that "deliveries" finds "delivery"; a short one or one with a digit has to be the word itself. A word of one
+ * or two letters finds something only when the search has no longer one. A small word ("the", "for") finds notes and never decides their order, unless the
+ * search has nothing else.
  */
-function pageQueryOf(query: string): { loose: string | null; exact: string | null } {
+function pageWordsOf(query: string): PageWord[] {
+  const size = (w: string): number => [...w].length;
+  const digit = (w: string): boolean => /\p{N}/u.test(w);
+  const large = (w: string): boolean => size(w) > 3 || digit(w);
+  // Code, price or text of a script that the cut into letters and digits would break: whole, before its parts, so that it comes first where both are as rare.
+  const typed = query.split(/[\s\p{C}]+/u).filter((t) => size(t) <= 64 && (t.match(/[\p{L}\p{N}]+/gu) ?? []).length > 1);
   const all = wordsOf(query);
-  const long = all.some((w) => [...w].length > 2);
-  const words = all.filter((w) => !long || [...w].length > 2 || /\p{N}/u.test(w));
+  const long = all.some((w) => size(w) > 2);
   const loose = (w: string): string => {
     const letters = [...w];
     const n = letters.length;
-    if (n < 4 || /\p{N}/u.test(w)) return `'${w}'`;
+    if (n < 4 || digit(w)) return exact(w);
     return `'${letters.slice(0, n - (n < 5 ? 0 : n < 7 ? 1 : n < 8 ? 2 : 3)).join("")}':*`;
   };
-  return words.length === 0 ? { loose: null, exact: null } : { loose: words.map(loose).join(" | "), exact: words.map((w) => `'${w}'`).join(" | ") };
+  // The index keeps a number behind a hyphen with it: "AB-1234" is "ab" and "-1234".
+  const exact = (w: string): string => (/^\p{N}+$/u.test(w) ? `'${w}' | '-${w}'` : `'${w}'`);
+  const words = [
+    ...[...new Set(typed)].map((t) => ({ loose: "", exact: "", typed: t, counts: large(t) })),
+    ...all.filter((w) => !long || size(w) > 2 || digit(w)).map((w) => ({ loose: loose(w), exact: exact(w), typed: null, counts: large(w) })),
+  ].slice(0, 31); // two bits for each in the place in the ranking
+  return words.some((w) => w.counts) ? words : words.map((w) => ({ ...w, counts: true }));
 }
 
 const SQL = `
@@ -92,19 +114,32 @@ with candidates as (
        or ($3::text <> '' and v.scope_id = $3 and v.writer_handle = $4 and v.status in ('private', 'pending')))
 ), vec as (
   select version_id, row_number() over (order by embedding <=> $5::vector, version_id collate "C") as r from candidates
+), words as materialized (
+  select ord, counts, case when typed is null then to_tsquery('simple', loose) else plainto_tsquery('simple', typed) end as loose,
+         case when typed is null then to_tsquery('simple', exact) else plainto_tsquery('simple', typed) end as exact
+    from unnest($11::text[], $13::text[], $14::text[], $15::boolean[]) with ordinality as w (loose, exact, typed, counts, ord)
+), hits as (
+  select c.version_id, w.ord, w.counts, c.tsv @@ w.exact as exact from candidates c join words w on c.tsv @@ w.loose
+), rarest as (
+  select ord, row_number() over (order by count(*), ord) as r from hits where counts group by ord
+), matched as (
+  select h.version_id, coalesce(sum(((1::bigint << 31) + h.exact::int) << (31 - r.r)::int), 0)::bigint as key from hits h left join rarest r using (ord) group by h.version_id
 ), kw as (
-  select c.version_id, row_number() over (order by ts_rank_cd(c.tsv, q.tsq) desc, c.version_id collate "C") as r,
-         case when $11::text is not null and c.tsv @@ to_tsquery('simple', $11::text) then 1 else 0 end as exact
+  select c.version_id, row_number() over (order by ts_rank_cd(c.tsv, q.tsq) desc, c.version_id collate "C") as r
     from candidates c, (select to_tsquery('simple', $6::text) as tsq) q
    where $6::text is not null and c.tsv @@ q.tsq
 ), fused as (
-  select vec.version_id, (1000000000 / (60 + vec.r)) + coalesce(1000000000 / (60 + kw.r), 0) as score, coalesce(kw.exact, 0) as exact
-    from vec left join kw using (version_id)
+  -- Put together by grouping, not by joining: the planner cannot know how many rows match and would compare every version with every other one.
+  select version_id, sum(score)::bigint as score, max(key) as key
+    from (select version_id, 1000000000 / (60 + r) as score, null::bigint as key from vec
+          union all select version_id, 1000000000 / (60 + r), null from kw
+          union all select version_id, 0, key from matched) x
+   group by version_id
 )
-select version_id, score::text as score, exact from fused
- where (not $10::boolean or version_id in (select version_id from kw))
-   and ($7::bigint is null or exact < $12::int or (exact = $12::int and (score < $7::bigint or (score = $7::bigint and version_id collate "C" > $8::text))))
- order by fused.exact desc, fused.score desc, version_id collate "C"
+select version_id, score::text as score, coalesce(key, 0)::text as key from fused
+ where (not $10::boolean or key is not null)
+   and ($7::bigint is null or coalesce(key, 0) < $12::bigint or (coalesce(key, 0) = $12::bigint and (score < $7::bigint or (score = $7::bigint and version_id collate "C" > $8::text))))
+ order by coalesce(fused.key, 0) desc, fused.score desc, version_id collate "C"
  limit $9`;
 
 /** pgvector's error for two vectors of different sizes: SQLSTATE 22000 (data_exception) with the message `different vector dimensions`. */
@@ -121,13 +156,16 @@ export interface SearchCover {
   own: string;
 }
 
-/** A place in the ranking: for a search of the Brain pages also whether the version holds a word of the search itself (1) or one that begins like it (0). */
-export type RankPosition = Position & { exact?: number };
+/**
+ * A place in the ranking. `key` is for a search of the Brain pages: a number whose bits say, for each word of the search and the rarest first, whether the version
+ * holds it or one that begins like it, and then, in the same order, whether it holds the word itself. 0 when only small words match.
+ */
+export type RankPosition = Position & { key?: string };
 
 /**
  * The ranked versions of one page, and one row more when there is one. With `forPage` (the Brain pages' search, for a person who reads titles) a version with no
- * word of the query and none that begins like one is not a match, and those with a word itself come first. Both depend on the query and that version alone
- * (REQ-RET-012).
+ * word of the query and none that begins like one is not a match, whatever other versions hold (REQ-RET-012). The version with the rarest word of the query
+ * comes first, then the one that holds that word itself. How rare a word is, is counted among the versions this person may see and no others.
  */
 export async function ranked(
   client: RequestCtx["client"],
@@ -135,7 +173,7 @@ export async function ranked(
   cover: SearchCover,
   req: Omit<SearchRequest, "scopeIds" | "after"> & { after: RankPosition | null },
   forPage = false,
-): Promise<Array<{ version_id: string; score: string; exact: number }>> {
+): Promise<Array<{ version_id: string; score: string; key: string }>> {
   let queryVector: number[];
   try {
     const state = await readiness(client, deps.embedder.modelId);
@@ -151,20 +189,24 @@ export async function ranked(
   }
 
   try {
-    const words = forPage ? pageQueryOf(req.query) : { loose: tsqueryOf(req.query), exact: null };
-    const { rows } = await client.query<{ version_id: string; score: string; exact: number }>(SQL, [
+    const words = forPage ? pageWordsOf(req.query) : [];
+    const ranking = forPage ? words.filter((w) => w.counts && w.typed === null).map((w) => w.loose).join(" | ") || null : tsqueryOf(req.query);
+    const { rows } = await client.query<{ version_id: string; score: string; key: string }>(SQL, [
       cover.org,
       [...cover.shared],
       cover.own,
       cover.person,
       vectorLiteral(queryVector),
-      words.loose,
+      ranking,
       req.after?.score ?? null,
       req.after?.versionId ?? null,
       req.limit + 1,
       forPage,
-      words.exact,
-      req.after?.exact ?? 0,
+      words.map((w) => w.loose),
+      req.after?.key ?? "0",
+      words.map((w) => w.exact),
+      words.map((w) => w.typed),
+      words.map((w) => w.counts),
     ]);
     return rows;
   } catch (e) {

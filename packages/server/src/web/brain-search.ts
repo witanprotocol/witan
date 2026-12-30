@@ -92,13 +92,13 @@ ${o.note ?? ""}${searchForm(csrf, { q: o.q ?? "", scope: o.scope ?? "", places, 
             ctx.client,
             { embedder: b.deps.tools.embedder, ...(b.deps.tools.rebuild ? { stale: b.deps.tools.rebuild } : {}) },
             { org: ctx.org, person: ctx.person, shared: scope === "" ? ctx.readScopes : scope === "mine" ? [] : [scope], own: scope === "" || scope === "mine" ? ctx.privateScopeId : "" },
-            { query: q, limit: n, after: pos === null ? null : { exact: Number(pos[0]), score: pos[1] ?? "", versionId: pos[2] ?? "" }, vector: now.vector },
+            { query: q, limit: n, after: pos === null ? null : { key: pos[0] ?? "0", score: pos[1] ?? "", versionId: pos[2] ?? "" }, vector: now.vector },
             true,
           );
           const byId = new Map((await noteRows(ctx, "v.id = any ($1::text[])", [found.map((x) => x.version_id)], "after", null, found.length)).map((x) => [x.id, x]));
           const rows = found.flatMap((x): Found[] => {
             const row = byId.get(x.version_id);
-            return row ? [{ ...row, place: [String(x.exact), x.score, x.version_id] }] : [];
+            return row ? [{ ...row, place: [x.key, x.score, x.version_id] }] : [];
           });
           const last = rows[Math.min(n, rows.length) - 1];
           if (last) beyond.set(last.id, rows.slice(n));

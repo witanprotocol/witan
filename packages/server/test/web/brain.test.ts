@@ -381,6 +381,26 @@ describe("the Brain pages", () => {
       }
     });
 
+    it("puts the note with the rarest word first, and small words decide nothing; codes, prices and other scripts are found as typed (decision #381)", async () => {
+      for (const t of ["Delivery times", "Late arrival", "Late deliveries", "Order AB-1234", "Rate 19.95 per unit", "हिन्दी नोट"]) await shared(w().scopes.fin, t, w().carol, "-");
+      for (let i = 1; i <= 26; i++) await shared(w().scopes.fin, `The office ${i}00 for a unit`, w().carol, "the office");
+      const found = async (q: string) => {
+        await later(1);
+        return [...(await search(alice, { q })).body.matchAll(/<li><h2><a[^>]*><span class="written">([^<]*)/g)].map((m) => m[1]);
+      };
+      const first: Record<string, string[]> = {
+        "the deliveries": ["Late deliveries", "Delivery times", "The office"],
+        "times for the office": ["Delivery times", "The office"],
+        "office deliveries": ["Late deliveries", "Delivery times", "The office"],
+        "late delivery": ["Late deliveries", "Late arrival", "Delivery times"], // two equally rare words: the first typed
+        "the ab-1234": ["Order AB-1234", "The office"],
+        "unit 19.95": ["Rate 19.95 per unit", "The office"],
+      };
+      for (const [q, want] of Object.entries(first)) expect((await found(q)).slice(0, want.length).map((t) => t?.replace(/^(The office) .*/, "$1")), q).toEqual(want);
+      for (const [q, want] of Object.entries({ "AB-1234": "Order AB-1234", "(ab-1234),": "Order AB-1234", "1234": "Order AB-1234", "€19.95": "Rate 19.95 per unit", हिन्दी: "हिन्दी नोट" })) expect(await found(q), q).toEqual([want]);
+      expect(await found("' | !! & :* \\")).toEqual([]);
+    });
+
     it("takes the text from its own form alone, and puts it in no address and no log", async () => {
       await shared(w().scopes.fin, "Price list", w().carol, "zebra");
       const [typed, forged] = [await get(alice, "/brain/search?q=zebra"), await alice.req("POST", "/brain/search", { csrf: "x", q: "zebra" }, own)];
