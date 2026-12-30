@@ -2,6 +2,7 @@
 // Copyright 2026 The Witan Authors
 import type { FastifyReply } from "fastify";
 import { html, type Html } from "./html.js";
+import { mark } from "./mark.js";
 
 /**
  * The one first-party script: only the pages that offer a passkey load it (REQ-SEC-078 item 3). It is deferred: it looks for its button at once, and in `<head>` the body
@@ -22,6 +23,14 @@ export const BAND = {
   signedInAs: "Signed in as",
 } as const;
 
+/** The tab icon, on every page. */
+export const ICON_LINK = html`<link rel="icon" href="/assets/icon.svg" type="image/svg+xml">`;
+
+/** The mark and the word, as one; the word alone is the accessible name. */
+const LOCKUP = html`${mark()}<span>${BAND.brand}</span>`;
+/** The same as a link to the start: in the band, and above the heading of a page that has none. */
+const HOME_LINK = html`<a class="brand" href="/">${LOCKUP}</a>`;
+
 /** What the sign-in page says about Witan, in the green block beside (above, on a phone) the form: the server's own sentences, in the server's voice. */
 const SIGNIN_ABOUT = html`<p class="lead">The governed company brain.</p>
 <p>One place your AI apps share what your company knows. Access rules set by your administrators decide who can find what.</p>`;
@@ -41,11 +50,14 @@ export interface ShellInfo {
   approvals?: number | undefined;
 }
 
-/** The green band: Witan, the places this person may go (with the current one marked), who is signed in, and Sign out. */
-export function topBand(s: ShellInfo): Html {
+/**
+ * The green band: Witan, the places this person may go (with the current one marked), who is signed in, and Sign out. With `brand: "plain"` the mark is not a
+ * link (a page that shows something once).
+ */
+export function topBand(s: ShellInfo, brand?: "plain"): Html {
   const place = (key: ShellPlace, href: string, label: string, count?: number): Html =>
     html`<li><a href="${href}"${s.current === key ? html` aria-current="page"` : ""}>${label}${count === undefined ? "" : html` <span class="count">${count}</span>`}</a></li>`;
-  return html`<header class="top"><a class="brand" href="/">${BAND.brand}</a>
+  return html`<header class="top">${brand === "plain" ? html`<span class="brand">${LOCKUP}</span>` : HOME_LINK}
 <nav class="primary" aria-label="${BAND.navLabel}"><ul>${s.steward ? place("approvals", "/approvals", BAND.approvals, s.approvals) : ""}${s.admin ? place("admin", "/admin", BAND.administration) : ""}${place("account", "/account/factors", BAND.account)}</ul></nav>
 <div class="who"><span>${BAND.signedInAs} <bdi>${s.signedInAs}</bdi></span> ${signOutForm(s.csrf, "secondary quiet")}</div></header>`;
 }
@@ -53,13 +65,16 @@ export function topBand(s: ShellInfo): Html {
 /**
  * A page shell. The body must be built with `html` (REQ-SEC-078); the stylesheet is a self-hosted file, never an inline style. A signed-in page passes `shell`
  * and gets the skip link and the band; sign-in, refusal and error pages pass none and stay bare. The sign-in page (`signin`) is bare too: its form sits in a panel
- * (first in the source) beside the block that says what Witan is.
+ * (first in the source) beside the block that says what Witan is. A bare page shows the mark above its heading, as a link to the start, and so does
+ * the band. `brand: "plain"` shows it without the link: on the consent page, which offers no way out but its buttons, and on a page that shows something once
+ * (recovery codes, a setup key) or belongs to an unfinished step, where one press must not leave it. `brand: "none"` leaves the mark to the body.
  */
 export function page(
   title: string,
   body: Html,
-  opts: { passkeyScript?: boolean; registerScript?: boolean; shell?: ShellInfo | undefined; before?: Html; signin?: true; fullTitle?: string } = {},
+  opts: { passkeyScript?: boolean; registerScript?: boolean; shell?: ShellInfo | undefined; before?: Html; signin?: true; fullTitle?: string; brand?: "plain" | "none" } = {},
 ): string {
+  const bareBrand = opts.brand === "none" ? "" : opts.brand === "plain" ? html`<p class="brand">${LOCKUP}</p>\n` : html`${HOME_LINK}\n`;
   return html`<!doctype html>
 <html lang="en">
 <head>
@@ -67,14 +82,15 @@ export function page(
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${opts.fullTitle ?? `${title} - Witan`}</title>
 <link rel="stylesheet" href="/assets/witan.css">
+${ICON_LINK}
 ${opts.passkeyScript ? PASSKEY_SCRIPT : ""}${opts.registerScript ? REGISTER_SCRIPT : ""}</head>
 <body${opts.shell ? html` class="app"` : opts.signin ? html` class="signin"` : ""}>${opts.before ?? ""}${opts.shell ? html`<a class="skip" href="#main">${BAND.skip}</a>
-${topBand(opts.shell)}
-<main id="main" tabindex="-1">` : html`<main>`}
-${opts.signin ? html`<div class="panel"><p class="brand" aria-hidden="true">${BAND.brand}</p>
+${topBand(opts.shell, opts.brand === "plain" ? "plain" : undefined)}
+<main id="main" tabindex="-1">` : html`<main>\n`}
+${opts.signin ? html`<div class="panel"><p class="brand" aria-hidden="true">${LOCKUP}</p>
 ${body}
 </div>
-<aside class="about">${SIGNIN_ABOUT}</aside>` : body}
+<aside class="about">${SIGNIN_ABOUT}</aside>` : html`${opts.shell ? "" : bareBrand}${body}`}
 </main></body>
 </html>`.value;
 }

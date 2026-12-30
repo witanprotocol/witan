@@ -4,7 +4,7 @@
 // the one `<h1>` and right after it the lines of the last action, so the skip link and a screen reader reach them (Uma S5; WCAG 2.4.3, 4.1.3). Everything comes through the `html` tag. The page loads only first-party files (REQ-ADM-002).
 import type { Banners, ChangeStatus } from "../../admin/api.js";
 import { html, type Html } from "../html.js";
-import { BAND, topBand } from "../layout.js";
+import { BAND, ICON_LINK, topBand } from "../layout.js";
 import { whenText } from "../time.js";
 import { banner, link } from "./components.js";
 import { NAV, SHELL, STATUS, type NavKey } from "./copy.js";
@@ -26,6 +26,8 @@ export interface ShellOptions {
   lines?: Html;
   /** The page's opening takes focus on load (after a step-up, Uma 3.4): the lines when there are any, so the one that says the change was not saved yet is read first (Uma S5), else the heading. */
   focusH1?: boolean;
+  /** The page shows something once (a setup code): the mark is not a link. */
+  showsOnce?: boolean;
   /** A page script of the assets folder (the audit page loads `admin-heads.js`); no other admin page loads a script. */
   script?: string;
 }
@@ -74,11 +76,12 @@ export function adminPage(o: ShellOptions): string {
 <title>${SHELL.title(o.h1)}</title>
 <link rel="stylesheet" href="/assets/witan.css">
 <link rel="stylesheet" href="/assets/admin.css">
+${ICON_LINK}
 ${o.script ? html`<script src="/assets/${o.script}" defer></script>
 ` : ""}</head>
 <body class="admin app">
 <a class="skip" href="#main">${BAND.skip}</a>
-${adminBanners(o.banners)}${topBand({ signedInAs: o.signedInAs, csrf: o.csrf, current: "admin", steward: true, admin: true })}
+${adminBanners(o.banners)}${topBand({ signedInAs: o.signedInAs, csrf: o.csrf, current: "admin", steward: true, admin: true }, o.showsOnce ? "plain" : undefined)}
 ${navSections(o.section)}
 ${changeStatus(o.status, o.path)}
 <main id="main" class="wide" tabindex="-1">${o.narrow ? html`<div class="narrow">` : ""}<h1 class="focus-target" tabindex="-1"${focus(!hasLines)}>${o.h1}</h1>

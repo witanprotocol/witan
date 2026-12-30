@@ -44,7 +44,7 @@ export interface EnrolPageDeps {
 }
 
 const FACTORS = "/account/factors";
-const unavailablePage = (reply: FastifyReply): FastifyReply => sendHtml(reply, 503, page("Unavailable", html`<h1>Unavailable</h1><p>Try again in a few minutes.</p>`));
+const unavailablePage = (reply: FastifyReply): FastifyReply => sendHtml(reply, 503, page("Unavailable", html`<h1>Unavailable</h1><p>Try again in a few minutes.</p>`, { brand: "plain" }));
 
 /** The text of a refusal, the same wording whatever was behind it. */
 /** The password fields of a removal request (REQ-SEC-076 item 3): any of them present carries a password. */
@@ -166,7 +166,9 @@ ${!recovery && !binding && bound ? html`<h2>Password</h2>
     // The band is for a fully signed-in session only: a recovery or a binding session is restricted and keeps the bare page.
     // An error status (a refusal of a password, a code, a form) is a bare page, like every other refusal; so are the recovery and binding sessions.
     const shell = recovery || binding || (opts.status ?? 200) >= 400 ? undefined : await shellFor(reply, session.handle, "account", csrf);
-    return sendHtml(reply, opts.status ?? 200, page(recovery ? "Recover your account" : "Second factors", body, { registerScript: true, shell }));
+    // Without a factor, a first passkey prints its recovery codes into this page, once: then the band's mark is no link either.
+    const brand = shell && bound ? {} : { brand: "plain" as const };
+    return sendHtml(reply, opts.status ?? 200, page(recovery ? "Recover your account" : "Second factors", body, { registerScript: true, shell, ...brand }));
   }
 
   humanRoute(app, { method: "GET", path: base, session: m.session }, async (req, reply) => {
@@ -218,6 +220,7 @@ ${!recovery && !binding && bound ? html`<h2>Password</h2>
 <details><summary>Setup address, for apps that ask for one</summary><p><code>${uri}</code></p></details>
 ${codeForm(issueCsrf(reply))}
 <p class="muted">This setup expires in 10 minutes.</p>`,
+        { brand: "plain" },
       ),
     );
   });
@@ -233,6 +236,7 @@ ${codeForm(issueCsrf(reply))}
 ${lead}<p>Save these recovery codes now. They are shown only once and each one works once.</p>
 <pre class="codes">${codes.join("\n")}</pre>
 <p><a href="${base}">Continue</a></p>`,
+        { brand: "plain" },
       ),
     );
   }
@@ -259,12 +263,13 @@ ${lead}<p>Save these recovery codes now. They are shown only once and each one w
 ${out.why === "wrong_code" ? codeForm(csrf) : ""}
 <form method="post" action="${base}/totp/start"><input type="hidden" name="csrf" value="${csrf}"><button type="submit">Start again</button></form>
 <p><a href="${base}">Back</a></p>`,
+          { brand: "plain" },
         ),
       );
     }
     const lead = html`<p class="notice" role="status">Your authenticator app is added.</p>\n`;
     if (out.value.recoveryCodes) return codesPage(reply, "Authenticator app added", out.value.recoveryCodes, lead);
-    return sendHtml(reply, 200, page("Authenticator app added", html`<h1>Authenticator app added</h1>\n${lead}<p><a href="${base}">Continue</a></p>`));
+    return sendHtml(reply, 200, page("Authenticator app added", html`<h1>Authenticator app added</h1>\n${lead}<p><a href="${base}">Continue</a></p>`, { brand: "plain" }));
   });
 
   // ---- Removal and new recovery codes ---------------------------------------------------------------------------------------------------------
@@ -334,6 +339,7 @@ ${needsPassword ? html`<label>Current password <input type="password" name="curr
 <label>New password again <input type="password" name="new_password_again" autocomplete="new-password" required></label>\n` : ""}<button type="submit" class="danger">Remove ${what}</button>
 </form>
 `}<p><a href="${base}">Cancel, keep it</a></p>`,
+        { brand: "plain" },
       ),
     );
   });
