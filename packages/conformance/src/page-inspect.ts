@@ -7,6 +7,7 @@
 // `<style>`, so `innerText` is the text a person sees and not the text of an unstyled page. Where Playwright's Chromium is not installed the case fails, never
 // skips: the run script installs it (scripts/conformance-run.sh).
 import { chromium, type Browser as PwBrowser, type BrowserContext } from "playwright";
+import { sheetAsStyle } from "./agent-pages.js";
 
 /** An accessible name or description that the page sets, and where it comes from. */
 export interface SetName {
@@ -37,7 +38,11 @@ export interface Inspected {
   attrValues: string[];
   /** Every attribute name of every element (text that broke out of a quoted attribute becomes names). */
   attrNames: string[];
-  /** What the page loads or shows as an image or a frame: `img`, `picture`, `object`, `embed`, `iframe`, `svg image`, a poster, an image input, a style that holds `url(`. Each as `tag:value`. */
+  /**
+   * What the page loads or shows as an image or a frame, each once, as `tag:value`: `img`, `picture`, `object`, `embed`, `iframe`, `svg image`, a poster, an image input, a
+   * style attribute that holds `url(`, and a `link` that is an icon or preloads an image. An image a style rule gives an element or its `::before` or `::after` is
+   * `property:url("...")`, from the computed style (the server's stylesheets are in the page).
+   */
   imageRefs: string[];
   /** The buttons and links, each with its accessible name (the `aria-label` where set, else its text). */
   controls: { tag: string; label: string }[];
@@ -83,7 +88,7 @@ export class PageReader {
       }
       if (!this.css.has(ref)) this.css.set(ref, await this.stylesheet(ref));
       const css = this.css.get(ref);
-      out += css === undefined ? m[0] : `<style>${css.replace(/<\/style/gi, "<\\/style")}</style>`;
+      out += css === undefined ? m[0] : sheetAsStyle(m[0], ref, css);
     }
     return out + html.slice(at);
   }
@@ -129,25 +134,36 @@ export class PageReader {
       const { imageRefs, elements } = await page.$$eval(
         "*",
         (els, max) => {
-          const refs = (e: Element): string[] => {
+          const IMAGE_PROPERTIES = ["background-image", "content", "list-style-image", "border-image-source", "mask-image"];
+          const read = (e: Element): string[] => {
             const t = e.tagName.toLowerCase();
+            const rel = t === "link" ? (e.getAttribute("rel") ?? "").toLowerCase().split(/\s+/) : [];
+            const linksImage = rel.includes("icon") || rel.includes("apple-touch-icon") || (rel.includes("preload") && e.getAttribute("as")?.toLowerCase() === "image");
             const attrs =
               t === "img" || t === "source" ? ["src", "srcset"]
               : t === "object" ? ["data"]
               : t === "embed" || t === "iframe" || (t === "input" && e.getAttribute("type") === "image") ? ["src"]
               : t === "image" ? ["href", "xlink:href"]
               : t === "video" ? ["poster"]
+              : linksImage ? ["href"]
               : [];
             const out = attrs.map((n) => e.getAttribute(n)).filter((v): v is string => v !== null && v !== "").map((v) => `${t}:${v}`);
             const st = e.getAttribute("style");
             if (st !== null && /url\(/i.test(st)) out.push(`${t}:${st}`);
+            for (const pseudo of [null, "::before", "::after"]) {
+              const style = getComputedStyle(e, pseudo);
+              // A computed value writes every URL in double quotes, as the sheet gives it where the page (about:blank) cannot resolve it.
+              for (const p of IMAGE_PROPERTIES) for (const u of style.getPropertyValue(p).match(/url\("(?:[^"\\]|\\.)*"\)/g) ?? []) out.push(`${p}:${u}`);
+            }
             return out;
           };
+          const byElement = new Map<Element, string[]>(els.map((e) => [e, read(e)]));
+          const refs = (e: Element): string[] => byElement.get(e) ?? [];
           return {
-            imageRefs: els.flatMap(refs),
+            imageRefs: [...new Set(els.flatMap(refs))],
             elements: els
               .filter((e) => e !== document.body && document.body.contains(e))
-              .map((e) => ({ text: (e as HTMLElement).innerText ?? "", images: [e, ...e.querySelectorAll("*")].flatMap(refs) }))
+              .map((e) => ({ text: (e as HTMLElement).innerText ?? "", images: [...new Set([e, ...e.querySelectorAll("*")].flatMap(refs))] }))
               .filter((x) => x.text !== "" && x.text.length <= max),
           };
         },

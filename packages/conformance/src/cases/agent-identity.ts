@@ -9,7 +9,7 @@ import { randomBytes } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { AgentTexts, PageAgentTexts } from "../adapter.js";
 import { ADMIN_PATH, outcomeOf } from "../admin-driver.js";
-import { accessibleNameProblem, allDeclared, anonymised, beforeName, endPieces, fold, holdsAny, holdsPiece, hostBeforeUrlProblem, markedName, namePlaceProblem, partPlaceProblem, serverText, urlsToHosts, withoutOtherNames } from "../agent-pages.js";
+import { accessibleNameProblem, allDeclared, anonymised, beforeName, cssUrls, endPieces, fold, holdsAny, holdsPiece, hostBeforeUrlProblem, markedName, namePlaceProblem, partPlaceProblem, serverText, urlsToHosts, withoutOtherNames } from "../agent-pages.js";
 import type { HarnessListener } from "../harness.js";
 import { PageReader, type Inspected } from "../page-inspect.js";
 import { adminSupport } from "./admin-support.js";
@@ -118,7 +118,7 @@ export function agentIdentityCases(w: World, harness: () => HarnessListener | un
      */
     const ownUrls = (ref: string): string[] => {
       const value = ref.slice(ref.indexOf(":") + 1);
-      const written = /url\(/i.test(value) ? [...value.matchAll(/url\(\s*["']?([^"')]+)/gi)].map((m) => m[1] as string) : ref.startsWith("source:") || ref.startsWith("img:") ? value.split(/,\s+/).map((x) => x.trim().split(/\s+/)[0] as string) : [value];
+      const written = /url\(/i.test(value) ? cssUrls(value) : ref.startsWith("source:") || ref.startsWith("img:") ? value.split(/,\s+/).map((x) => x.trim().split(/\s+/)[0] as string) : [value];
       return written.map((x) => new URL(x, a.baseUrl)).filter((u) => u.origin === a.baseUrl.origin).map((u) => u.pathname + u.search);
     };
     /** The images of a page, fetched as dave from the server's own origin, that are C's logo byte for byte (a server that serves it from its own URL unchanged). */
@@ -330,6 +330,8 @@ export function agentIdentityCases(w: World, harness: () => HarnessListener | un
       expect(pg.html, `${pg.label}: no element refers to the logo (an attribute or a style)`).not.toContain(logoUrl);
       expect(pg.html, `${pg.label}: the logo's bytes are not embedded`).not.toContain(logoB64);
       expect(pg.html, `${pg.label}: the logo's bytes are not written into the page`).not.toContain(logoBody);
+      // An image a linked stylesheet names is in no HTML of the page: its reference is read here.
+      expect(pg.page.imageRefs.filter((r) => r.includes(logoUrl) || r.includes(logoB64)), `${pg.label}: no image of a style rule or a link is the logo`).toEqual([]);
       expect(await servedLogo(pg.page.imageRefs), `${pg.label}: no image of the server's own origin is the logo`).toEqual([]);
       expect(pg.page.attributes, `${pg.label}: no attribute holds the logo URL`).not.toContain(logoUrl);
       expect(pg.page.requests, `${pg.label}: the browser makes no request for the logo`).not.toContain(logoUrl);

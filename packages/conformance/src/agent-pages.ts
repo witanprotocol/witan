@@ -95,6 +95,29 @@ export function anonymised(ref: string, values: readonly string[]): string {
   return forms.reduce((t, f) => t.replace(new RegExp(f.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "gi"), "{client}"), ref);
 }
 
+/** A CSS `url(...)`: double-quoted, single-quoted or bare. */
+const CSS_URL = /url\(\s*(?:"((?:[^"\\]|\\.)*)"|'((?:[^'\\]|\\.)*)'|([^"')\s]+))\s*\)/gi;
+const cssUrlOf = (m: readonly (string | undefined)[]): string => (m[1] ?? m[2] ?? m[3] ?? "").replace(/\\(.)/g, "$1");
+/** The URLs of every `url(...)` of a CSS text. */
+export const cssUrls = (css: string): string[] => [...css.matchAll(CSS_URL)].map(cssUrlOf);
+
+/**
+ * A linked stylesheet as a `<style>` of the page: it keeps the `media` attribute of its `<link>`, so a sheet for print does not apply to the screen, and its relative
+ * URLs, which are relative to the sheet and not to the page, are written from the root of the sheet's origin.
+ */
+export function sheetAsStyle(link: string, href: string, css: string): string {
+  const media = /\smedia\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/i.exec(link)?.[1];
+  const page = "http://page.invalid";
+  const base = new URL(href.replaceAll("&amp;", "&"), page);
+  const text = css.replace(CSS_URL, (whole, ...m: (string | undefined)[]) => {
+    const ref = cssUrlOf([whole, ...m.slice(0, 3)]);
+    if (ref === "" || /^(?:[#/]|[a-z][a-z0-9+.-]*:)/i.test(ref)) return whole;
+    const u = new URL(ref, base);
+    return `url("${u.origin === page ? u.pathname + u.search + u.hash : u.href}")`;
+  });
+  return `<style${media === undefined ? "" : ` media=${media}`}>${text.replace(/<\/style/gi, "<\\/style")}</style>`;
+}
+
 /** Whether the text holds one of the declared texts. */
 export const holdsAny = (text: string, declared: readonly string[]): boolean => declared.some((d) => d !== "" && text.includes(d));
 /** The index of the first occurrence of any declared text, or -1. */

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
 import { describe, expect, it } from "vitest";
-import { accessibleNameProblem, anonymised, beforeName, endPieces, firstAny, holdsPiece, hostBeforeUrlProblem, markedName, namePlaceProblem, onlyClosing, partPlaceProblem, serverText, urlsToHosts, withoutOtherNames } from "../src/agent-pages.js";
+import { accessibleNameProblem, anonymised, beforeName, cssUrls, endPieces, firstAny, holdsPiece, hostBeforeUrlProblem, markedName, namePlaceProblem, onlyClosing, partPlaceProblem, serverText, sheetAsStyle, urlsToHosts, withoutOtherNames } from "../src/agent-pages.js";
 
 const ID = "https://h.test:8443/c16-ab/doc";
 const NAME = `Acme" (registered with this server).`;
@@ -17,6 +17,15 @@ describe("the page text rules of TC-AUTH-016", () => {
     expect(anonymised("img:/avatar/ag_c", two)).toBe(anonymised("img:/avatar/ag_n", two));
     expect(anonymised(`img:/a?c=${encodeURIComponent(ID)}`, two)).toBe(anonymised(`img:/a?c=${encodeURIComponent("https://h.test:8443/n.json").toLowerCase()}`, two));
     expect(anonymised("img:/logo/ag_c", two)).not.toBe(anonymised("img:/avatar/ag_n", two));
+    // An image a stylesheet names: each `url(...)`, quoted or not, unescaped; one inside a `data:` URI is part of it.
+    expect(cssUrls(`url(/a.png), linear-gradient(red, blue), image-set(url("b(1)\\"c.png") 1dppx, URL( 'd.png' ) 2dppx)`)).toEqual(["/a.png", `b(1)"c.png`, "d.png"]);
+    expect(cssUrls(`url("data:image/svg+xml,<svg fill='url(#a)'/>")`)).toEqual([`data:image/svg+xml,<svg fill='url(#a)'/>`]);
+    // A linked sheet put into the page keeps its media, and its relative URLs stay relative to the sheet.
+    expect(sheetAsStyle(`<link rel="stylesheet" media="print" href="/assets/p.css">`, "/assets/p.css", ".w{display:none}</style>")).toBe(`<style media="print">.w{display:none}<\\/style></style>`);
+    expect(sheetAsStyle(`<link rel=stylesheet href=/assets/p.css>`, "/assets/p.css", `.a{background:url(../l.png)}.b{background:url("/m.png")}.c{mask:url(#m)}.d{background:url(data:,x)}`)).toBe(
+      `<style>.a{background:url("/l.png")}.b{background:url("/m.png")}.c{mask:url(#m)}.d{background:url(data:,x)}</style>`,
+    );
+    expect(sheetAsStyle(`<link rel=stylesheet href=https://h.test/s/p.css>`, "https://h.test/s/p.css", ".a{background:url(l.png)}")).toBe(`<style>.a{background:url("https://h.test/s/l.png")}</style>`);
   });
   it("takes closing punctuation as Pe, Pf, quote, apostrophe, comma, full stop and white space only", () => {
     for (const s of ["", " \n", `"`, `.)\u00bb`, ",.\u201d"]) expect(onlyClosing(s), JSON.stringify(s)).toBe(true);

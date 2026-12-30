@@ -60,6 +60,17 @@ export function adminAuthCases(w: World): void {
     const r = await adm.setAccess(await S.fresh("dave"), await entryOf(await S.fresh("dave"), "claude"), cells);
     expect(["ok", "stale"], "claude's fixture grants are set back").toContain(outcomeOf(r.out));
   };
+  /**
+   * Takes loopy back to the fixture's entry after a case approved it: `new`, no grants of its own (TC-AUTH-016 reads its page later). By the seam and not by a reset
+   * (`resetEntry`), which would leave the entry with a note and a record of what it was before. Runs also where the case failed midway: nothing approved is no error.
+   */
+  const restoreLoopy = async (): Promise<void> => {
+    const id = w.client("loopy").clientId;
+    await a.setAgentStatus(id, "new");
+    const grants = (await a.sql("item", `select id from agent_grants where client_id = '${id.replace(/'/g, "''")}'`)).split("\n").map((x) => x.trim()).filter((x) => x !== "");
+    for (const g of grants) await a.removeGrant(id, g);
+    w.forget();
+  };
   const resetEntry = async (agent: "newbie" | "claude"): Promise<void> => {
     await documentGainsOtherOrigin(agent);
     // The fixture's document is served again and fetched at once, as reapproveClaude does: its hosts differ from the entry's, so the entry is reset
@@ -823,10 +834,14 @@ export function adminAuthCases(w: World): void {
       const d = await S.fresh("dave");
       const ref = await entryOf(d, "loopy");
       const m = await S.mark();
-      expect(outcomeOf((await adm.setAccess(d, ref, {}, { approve: true, preset: true })).out), "the preset is refused for an A3 entry").not.toBe("ok");
-      expect(await S.actionsSince(m), "nothing was written").toEqual([]);
-      const one = await adm.setAccess(await S.fresh("dave"), ref, { "private:read": "allow" }, { approve: true });
-      expect(outcomeOf(one.out), "the same grants added one by one are accepted").toBe("ok");
+      try {
+        expect(outcomeOf((await adm.setAccess(d, ref, {}, { approve: true, preset: true })).out), "the preset is refused for an A3 entry").not.toBe("ok");
+        expect(await S.actionsSince(m), "nothing was written").toEqual([]);
+        const one = await adm.setAccess(await S.fresh("dave"), ref, { "private:read": "allow" }, { approve: true });
+        expect(outcomeOf(one.out), "the same grants added one by one are accepted").toBe("ok");
+      } finally {
+        await restoreLoopy();
+      }
     }, 600_000);
 
     it("TC-AUTH-054 (f) a grant added to a new entry without approving it is refused", async () => {
