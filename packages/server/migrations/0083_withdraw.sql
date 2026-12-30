@@ -19,8 +19,8 @@ revoke all on function witan_withdraw_lock(text) from public;
 grant execute on function witan_withdraw_lock(text) to witan_app;
 
 -- The whole withdraw, for the writer only: the version is private again with no target, its open proposal is withdrawn, every declassification of it is void
--- and a `withdraw` event names the writer and the agent. `witan.private_scope` is set only when the caller may read the private scope, the agent included, so both principals
--- count here too. Returns false when the caller may not (not the writer, not pending, no open proposal): then nothing changed.
+-- and a `withdraw` event names the writer and the agent. `witan.private_scope` is set only when the caller may read the private scope, the agent
+-- included, so both principals count here too. Returns false when the caller may not (not the writer, not pending, no open proposal): then nothing changed.
 create function witan_withdraw_version(vid text, at timestamptz, via text, agent text) returns boolean language plpgsql volatile security definer set search_path = pg_catalog, pg_temp as $$
 declare
   person text := current_setting('witan.person', true);

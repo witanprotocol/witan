@@ -9,7 +9,7 @@
 // checks everything again against the locked row.
 //
 // A version whose content does not open can be taken back too (REQ-WRT-029 item 2), or it could still be published once its content is repaired. The answer
-// is `not_found` all the same, as every tool gives for it.
+// is `NOT_FOUND` all the same, as every tool gives for it.
 import { failureClass } from "../authz/context.js";
 import { checkPrivateWrite, checkVersion } from "../authz/pep.js";
 import { KeyServiceUnavailable } from "../crypto/key-service.js";

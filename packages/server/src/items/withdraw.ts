@@ -5,8 +5,8 @@
 // T14, so a withdraw that races a confirm or a reject waits for the version's row and exactly one of them applies.
 //
 // Every pending version of another writer that depends on this one goes back too (REQ-SEC-051, 052), in the same transaction. The withdraw is an event in the
-// version's history, which names the agent, and no audit record; each dependant is one `version.system_reject` in the audit log and nothing in a history. The audit floor is read
-// and checked before every withdraw, so that an audit log that is down or damaged fails them all alike and never tells the writer that a dependant exists.
+// version's history, which names the agent, and no audit record; each dependant is one `version.system_reject` in the audit log and nothing in a history.
+// The audit floor is read and checked before every withdraw, so that an audit log that is down or damaged fails them all alike and never tells the writer that a dependant exists.
 import { withAuditRetries, type AppendedHead, type Audit } from "../audit/index.js";
 import type { PageSession } from "../auth/sessions.js";
 import { rlsSettingsOf, type RequestCtx } from "../authz/context.js";
