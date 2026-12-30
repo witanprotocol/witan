@@ -4,6 +4,7 @@
 # (compose.yaml alone) has no proxy and no subnet, so it cannot clash with another network on the host, and it cannot start a proxy the server does not trust.
 # Caddy gets one fixed address, and the server trusts that address to say who the client is (WITAN_TRUSTED_PROXIES, REQ-SEC-062), plus any proxy you list there in .env.
 # Start with: docker compose -f compose.yaml -f compose.caddy.yaml up -d --wait   (stop it with the same two files and `down`; docs/operators.md, "Opening it to the network")
+# If the plain stack is running, take it down first (`docker compose -f compose.yaml down`, without -v): this file changes the stack's network.
 # If the subnet clashes with a network on your host ("Pool overlaps"), set WITAN_PROXY_SUBNET and WITAN_PROXY_ADDRESS (an address inside it) in .env: the
 # trusted proxy follows the address. Never trust a whole range (docs/operators.md, "Behind a proxy").
 services:
