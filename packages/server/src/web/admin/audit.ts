@@ -49,23 +49,44 @@ const personOf = (e: AuditEntryView, role = "subject"): Html => {
   const r = refsOf(e, "person", role)[0];
   return r && r.type === "person" ? personName(r.account) : html`an account`;
 };
+/** Up to this many groups or scopes read as a sentence; a longer list is counted first and stands in brackets. */
+const LIST_INLINE = 5;
+const joined = (parts: readonly Html[]): Html => html`${parts.map((p, i) => html`${i === 0 ? "" : i === parts.length - 1 ? " and " : ", "}${p}`)}`;
+/**
+ * Every group or scope of a list: "Sales and Workshop", after "the group" or "the groups" with `lead`; then those with no name to show, as a number, for one
+ * "another group"; alone "a group" or "2 groups". With `hides` (the scopes of an entry that hides something) nothing is counted: the number would read as the number of all (REQ-AUD-051). A group is never hidden.
+ */
+function listOf(noun: "group" | "scope", names: readonly Html[], more: readonly Html[], unnamed: number, o: { lead: boolean; hides: boolean }): Html {
+  const total = names.length + more.length + unnamed;
+  if (names.length + more.length === 0) return total > 1 && !o.hides ? html`${total} ${noun}s` : html`a ${noun}`;
+  const rest = unnamed === 0 || o.hides ? [] : [unnamed === 1 ? html`another ${noun}` : html`${unnamed} other ${noun}s`];
+  if (total > LIST_INLINE && !o.hides) return html`${total} ${noun}s (${joined([...names, ...more, ...rest])})`;
+  const [first, ...others] = names;
+  const led = first && o.lead ? [html`the ${noun}${others.length > 0 ? "s" : ""} ${first}`, ...others] : names;
+  return joined([...led, ...more, ...rest]);
+}
 const groupOf = (e: AuditEntryView): Html => {
-  const r = refsOf(e, "group")[0];
-  return r && r.type === "group" ? (r.group.name !== null ? html`the group ${named(r.group.name)}` : html`a group whose name cannot be read (${r.group.shortRef})`) : html`a group`;
+  const groups = refsOf(e, "group").flatMap((r) => (r.type === "group" ? [r.group] : []));
+  const names = groups.flatMap((g) => (g.name !== null ? [named(g.name)] : []));
+  const unreadable = groups.flatMap((g) => (g.name === null ? [html`a group whose name cannot be read (${g.shortRef})`] : []));
+  const gone = e.refs.filter((r) => r.type === "other" && r.refType === "group").length;
+  return listOf("group", names, unreadable, gone, { lead: true, hides: false });
 };
-const scopeNameOf = (e: AuditEntryView): string | null => {
-  const r = (refsOf(e, "scope")[0] ?? refsOf(e, "version")[0]) as Extract<AuditRefView, { scope: unknown }> | undefined;
-  return r?.scope.name ? r.scope.name : null;
+/** The scopes an action names, or, where it names none, those of its versions: each once. Versions without a scope to name are in the viewer's own private one. */
+const scopesOf = (e: AuditEntryView, lead: boolean): Html => {
+  const of = (type: "scope" | "version"): { names: Html[]; unnamed: number } => {
+    const scopes = new Map(e.refs.flatMap((r) => (r.type === type ? [[r.scope.id as string, r.scope.name] as const] : r.type === "other" && r.refType === type ? [[type === "scope" ? r.id : "", null] as const] : [])));
+    const names = [...scopes.values()].flatMap((n) => (n ? [named(n)] : []));
+    return { names, unnamed: scopes.size - names.length };
+  };
+  const own = of("scope");
+  const { names, unnamed } = own.names.length + own.unnamed > 0 ? own : of("version");
+  return listOf("scope", names, [], unnamed, { lead, hides: e.hasHidden });
 };
-const scopeOf = (e: AuditEntryView): Html => {
-  const name = scopeNameOf(e);
-  return name === null ? html`a scope` : named(name);
-};
-/** "the scope Sales", or "a scope" when the entry names none, never "the scope a scope" (Ivy). */
-const theScope = (e: AuditEntryView): Html => {
-  const name = scopeNameOf(e);
-  return name === null ? html`a scope` : html`the scope ${named(name)}`;
-};
+/** "Sales", "Sales and Workshop", or "a scope" when the action names none. */
+const scopeOf = (e: AuditEntryView): Html => scopesOf(e, false);
+/** "the scope Sales", or "a scope" when the action names none, never "the scope a scope" (Ivy). */
+const theScope = (e: AuditEntryView): Html => scopesOf(e, true);
 /** The host of a metadata document client's address, or nothing for any other client ID. */
 const hostOf = (address: string): string | null => {
   try {
@@ -124,7 +145,11 @@ const peopleOf = (e: AuditEntryView): Html => {
 const selfOf = (e: AuditEntryView, a: AuditEntryView["actions"][number], text: string): string => (!e.hasHidden && attr(a, "self") === "true" ? `, ${text}` : "");
 
 /** The sentence of one action, without its actor. A note-level entry that hides anything names no scope, no count and no status (REQ-AUD-051 item 3). */
-export function whatOf(e: AuditEntryView, a: AuditEntryView["actions"][number]): Html {
+export function whatOf(entry: AuditEntryView, a: AuditEntryView["actions"][number]): Html {
+  // Only the references of this action's own records: another action of the entry can name other groups and scopes.
+  const e: AuditEntryView = { ...entry, refs: a.refs };
+  // The mappings and grants of an entry that hides something are not kept apart by scope, so a readable scope here could be given another one's group or right.
+  const pairedScope = e.hasHidden ? html`a scope` : null;
   const objects = e.hasHidden ? html`${AUDIT.hidden}` : html`a version in ${scopeOf(e)}`;
   switch (a.action) {
     case "account.create":
@@ -178,9 +203,9 @@ export function whatOf(e: AuditEntryView, a: AuditEntryView["actions"][number]):
     case "scope.change":
       return html`changed ${theScope(e)}`;
     case "scope.map":
-      return html`gave ${groupOf(e)} access to ${theScope(e)}`;
+      return html`gave ${groupOf(e)} access to ${pairedScope ?? theScope(e)}`;
     case "scope.unmap":
-      return html`removed ${groupOf(e)} from ${theScope(e)}`;
+      return html`removed ${groupOf(e)} from ${pairedScope ?? theScope(e)}`;
     case "agent.status": {
       const c = attr(a, "change");
       const ag = agentOf(e);
@@ -188,7 +213,7 @@ export function whatOf(e: AuditEntryView, a: AuditEntryView["actions"][number]):
     }
     case "agent.grant": {
       const sel = attr(a, "selector");
-      const where = sel === "scope" ? (a.scope ? (a.scope.name ? named(a.scope.name) : html`a scope`) : scopeOf(e)) : html`${sel === "private" ? "each person's private notes" : sel === "groups" ? "every group scope" : "the organisation scope"}`;
+      const where = sel === "scope" ? (a.scope ? (a.scope.name ? named(a.scope.name) : html`a scope`) : (pairedScope ?? scopeOf(e))) : html`${sel === "private" ? "each person's private notes" : sel === "groups" ? "every group scope" : "the organisation scope"}`;
       // Every action of the grant, however many records carried them (Quinn Q2).
       const what = plainActions([...new Set((a.attrs["actions"] ?? []).flatMap((v) => v.split("+")))].sort().join("+"));
       const removed = attr(a, "change") === "removed";

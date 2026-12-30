@@ -4,7 +4,7 @@
 // Against in-memory fakes of AdminServices; the kept-heads script runs against a stub document.
 import { readFileSync } from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { AdminResult, AuditEntryView, AuditPage, KeyList, SettingsView, SigningKeyId } from "../../../src/admin/api.js";
+import type { AdminResult, AuditEntryView, AuditPage, AuditRefView, KeyList, SettingsView, SigningKeyId } from "../../../src/admin/api.js";
 import type { VerifyResult } from "../../../src/audit/schema-types.js";
 import { registerAdmin } from "../../../src/web/admin/index.js";
 import { ACTOR, makeApp, textOf, type Harness, type Over } from "./harness.js";
@@ -17,7 +17,14 @@ afterEach(async () => {
   await h?.close();
 });
 const app = async (over: Over): Promise<Harness> => (h = await makeApp(registerAdmin, over));
-const entry = (over: Partial<AuditEntryView> = {}): AuditEntryView => ({ time: "2026-12-06T11:20:00Z", actionId: "a1", actions: [{ action: "account.role", actorKind: "person", actor: ref(H.sam, "sam"), attrs: { change: ["granted"] } }], refs: [{ type: "person", role: "subject", account: ref(H.carol, "dave") }], hasHidden: false, ...over });
+type ActionView = AuditEntryView["actions"][number];
+type EntryOver = Partial<Omit<AuditEntryView, "actions">> & { actions?: (Omit<ActionView, "refs"> & { refs?: ActionView["refs"] })[] };
+/** An action without references of its own is given the entry's, as for an entry of one record. */
+const entry = ({ actions, ...over }: EntryOver = {}): AuditEntryView => {
+  const refs = over.refs ?? [{ type: "person", role: "subject", account: ref(H.carol, "dave") }];
+  const its = actions ?? [{ action: "account.role", actorKind: "person", actor: ref(H.sam, "sam"), attrs: { change: ["granted"] } }];
+  return { time: "2026-12-06T11:20:00Z", actionId: "a1", hasHidden: false, ...over, refs, actions: its.map((a) => ({ refs, ...a })) };
+};
 const pageOf = (entries: AuditEntryView[], more: Partial<Extract<AuditPage, { kind: "page" }>> = {}): AuditPage => ({ kind: "page", entries, ...more });
 const auditApp = (page: AuditPage | ((q: never) => AuditPage), extra: Record<string, unknown> = {}) =>
   app({ audit: { page: vi.fn(async (_a: unknown, q: unknown) => (typeof page === "function" ? page(q as never) : page)), ...extra } as never, accounts: { byHandle: vi.fn(async (_a: unknown, t: string) => (t.replace(/\s/g, "").toUpperCase() === H.carol ? H.carol : null)) } as never });
@@ -191,6 +198,65 @@ describe("audit log (wireframe 19)", () => {
     expect(t).toContain("allowed the agent at acme.example to read and write personal notes in each person's private notes");
     expect(t).toContain("allowed the agent at acme.example to propose and read in Finance");
     expect(t).toContain("banned the agent at acme.example from being able to read in the organisation scope");
+  });
+
+  // AUDIT-VIEW (Quinn, ALPHA3-REL finding 1): each sentence names every group or scope of its own records, and no other action's.
+  describe("an action that touches several groups or scopes", () => {
+    const sam = ref(H.sam, "sam");
+    const ben: AuditRefView = { type: "person", role: "subject", account: ref(H.carol, "ben") };
+    const fay: AuditRefView = { type: "person", role: "member", account: ref(H.erin, "fay") };
+    const inGroup = (g: ReturnType<typeof group>): AuditRefView => ({ type: "group", role: "subject", group: g });
+    const inScope = (name: string | null): AuditRefView => ({ type: "scope", role: "", scope: scope(`S-${name}`, name) });
+    const goneGroup: AuditRefView = { type: "other", refType: "group", role: "subject", id: "0a1b" };
+    const goneScope: AuditRefView = { type: "other", refType: "scope", role: "", id: "sc_gone" };
+    const act = (action: string, refs: AuditRefView[]) => ({ action, actorKind: "person", actor: sam, attrs: {}, refs });
+    const shown = async (over: EntryOver): Promise<string> => {
+      const refs = (over.actions ?? []).flatMap((a) => a.refs ?? []);
+      return textOf((await (await auditApp(pageOf([entry({ refs, ...over })]))).get("/admin/audit", "admin")).body).replace(/ \./g, ".");
+    };
+
+    it.each<[string, ReturnType<typeof act>[], string[]]>([
+      ["two groups", [act("group.member_add", [fay, inGroup(group("G1", "Sales")), inGroup(group("G2", "Workshop"))])], ["added fay to the groups Sales and Workshop."]],
+      ["one group, as before", [act("group.member_remove", [fay, inGroup(group("G1", "Sales"))])], ["removed fay from the group Sales."]],
+      ["three scopes", [act("steward.add", [ben, inScope("Finance"), inScope("Sales"), inScope("Workshop")])], ["made ben a steward of Finance, Sales and Workshop."]],
+      ["one scope, as before", [act("steward.remove", [ben, inScope("Sales")])], ["removed ben as a steward of Sales."]],
+      ["a swap", [act("steward.add", [ben, inScope("Workshop")]), act("steward.remove", [ben, inScope("Sales")])], ["made ben a steward of Workshop.", "removed ben as a steward of Sales."]],
+      ["groups of a scope", [act("scope.map", [inScope("Finance"), inGroup(group("G1", "Sales")), inGroup(group("G2", "Workshop"))])], ["gave the groups Sales and Workshop access to the scope Finance."]],
+      ["names that cannot be shown", [act("group.member_add", [fay, goneGroup, inGroup(group("G1", null)), inGroup(group("G2", "Sales"))])], ["added fay to the group Sales, a group whose name cannot be read (g1) and another group."]],
+      ["groups that are all gone", [act("group.member_add", [fay, goneGroup, { ...goneGroup, id: "0a1c" }])], ["added fay to 2 groups."]],
+      ["scopes without a name", [act("steward.add", [ben, inScope(null), goneScope, inScope("Sales")])], ["made ben a steward of Sales and 2 other scopes."]],
+      // A grant whose own scope has no name never takes the name of another grant's scope.
+      ["a grant", [{ ...act("agent.grant", [goneScope]), attrs: { effect: ["allow"], change: ["added"], selector: ["scope"], actions: ["read"] } as never }, act("steward.add", [ben, inScope("Sales")])], ["allowed an agent to read in a scope."]],
+    ])("%s", async (_name, acts, sentences) => {
+      const t = await shown({ actions: acts });
+      for (const s of sentences) expect(t).toContain(s);
+    });
+
+    it("thirty groups are counted first and all named", async () => {
+      const names = Array.from({ length: 30 }, (_, i) => `Team ${i + 1}`);
+      const t = await shown({ actions: [act("group.member_add", [fay, ...names.map((n, i) => inGroup(group(`G${i}`, n)))])] });
+      expect(t).toContain(`added fay to 30 groups (${names.slice(0, -1).join(", ")} and Team 30).`);
+    });
+
+    it("on an entry that hides something, only readable scopes are named, no number is given, and a place that may be a hidden one is only \"a scope\"", async () => {
+      const many = ["A1", "B2", "C3", "D4", "E5", "F6"];
+      const t = await shown({
+        hasHidden: true,
+        actions: [
+          act("steward.add", [ben, inScope("Workshop")]),
+          act("steward.remove", [ben, ...many.map(inScope)]),
+          act("scope.map", [inScope("Workshop"), inGroup(group("G1", "Sales")), goneGroup]),
+          { ...act("agent.grant", [inScope("Workshop")]), attrs: { effect: ["allow"], change: ["added"], selector: ["scope"], actions: ["read", "propose"] } as never },
+          act("version.restore", []),
+        ],
+      });
+      expect(t).toContain("made ben a steward of Workshop.");
+      expect(t).toContain("removed ben as a steward of A1, B2, C3, D4, E5 and F6.");
+      expect(t).toContain("gave the group Sales and another group access to a scope.");
+      expect(t).toContain("to propose and read in a scope.");
+      expect(t.match(/versions or scopes you cannot see\./g)).toHaveLength(1);
+      expect(t).not.toMatch(/\d scopes|other scope/);
+    });
   });
 
   it("the pager has Newer and Older by sealed cursor with the filters kept, and the last page says it is the oldest", async () => {

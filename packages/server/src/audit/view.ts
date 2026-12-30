@@ -45,7 +45,7 @@ export interface ViewRef {
   role: string;
 }
 
-/** What one action of the entry was, shown once however many records carried it. */
+/** What one action of the entry was, shown once however many records carried it; the changes of an action that concern another person or scope are apart (`subjectKey`). */
 export interface ViewAction {
   action: string;
   actorKind: ActorKind;
@@ -55,6 +55,8 @@ export interface ViewAction {
   attrs: Record<string, string[]>;
   /** The scope an `agent.grant` is about, when its selector is a scope: the grants of one action are told apart by place, effect and change (Quinn Q2). */
   scope?: string;
+  /** The references of this action's own records, of those in `ViewEntry.refs`: a sentence about the action names these and no other action's. */
+  refs: ViewRef[];
 }
 
 /** An entry: every record with one `action_id`. It carries no `seq`, no count of records and nothing per record. */
@@ -142,10 +144,34 @@ export async function adminViewerFor(deps: Pick<AuditViewDeps, "pool" | "directo
   return (await stillAdmin(deps, session.handle)) ? makeViewer(session.handle) : null;
 }
 
+/**
+ * What the records of one action must share to be shown as one, for the actions that pair two things: the person of a steward role, the scope of a mapping,
+ * the members added to or removed from a group. Merged across them, "gave A and B access to C and D" would claim pairs that no record holds. A scope is
+ * used only on an access configuration entry: elsewhere the split would show how many hidden scopes there are (Kai N2). Null for a later part of a split
+ * record, which carries no group (REQ-AUD-010) and belongs to the action before it.
+ */
+function subjectKey(r: AuditRow, configuration: boolean): string[] | null {
+  const ids = (type: RefType): string[] => safeRefs(r).filter(([t]) => t === type).map(([, id]) => id);
+  switch (r.action) {
+    case "steward.add":
+    case "steward.remove":
+      return ids("person");
+    case "scope.map":
+    case "scope.unmap":
+      return configuration ? ids("scope") : [];
+    case "group.member_add":
+    case "group.member_remove":
+      return ids("group").length === 0 ? null : ids("person");
+    default:
+      return [];
+  }
+}
+
 /** One entry from all the records of one action, in `seq` order. `canRead` is the viewer's readability of versions and scopes, decided for this page. */
 function buildEntry(rows: readonly AuditRow[], canRead: (ref: { type: "version" | "scope"; id: string }) => boolean): ViewEntry {
   const first = rows[0] as AuditRow;
-  const actions = new Map<string, ViewAction & { attrMap: Map<string, string[]> }>();
+  const actions = new Map<string, Omit<ViewAction, "attrs" | "refs"> & { attrMap: Map<string, string[]>; refMap: Map<string, ViewRef> }>();
+  const lastKey = new Map<string, string>();
   const refs = new Map<string, ViewRef>();
   const counts: Record<string, number> = {};
   let hasHidden = false;
@@ -158,10 +184,13 @@ function buildEntry(rows: readonly AuditRow[], canRead: (ref: { type: "version" 
     const grantScope = r.action === "agent.grant" ? safeRefs(r).find(([type]) => type === "scope")?.[1] : undefined;
     // Only there: elsewhere a split by a scope the viewer may not read would show how many hidden scopes there are (Kai N2).
     const grantKey = r.action === "agent.grant" ? ["selector", "effect", "change"].map((n) => safeAttrs(r)[n] ?? "").concat(configuration ? (grantScope ?? "") : "") : [];
-    const key = [r.action, r.actor_kind, r.actor, r.agent, ...grantKey].join("\u0000");
+    const base = [r.action, r.actor_kind, r.actor, r.agent, ...grantKey].join("\u0000");
+    const subject = subjectKey(r, configuration);
+    const key = subject === null ? (lastKey.get(base) ?? base) : [base, ...subject].join("\u0000");
+    lastKey.set(base, key);
     let a = actions.get(key);
     if (!a) {
-      a = { action: r.action, actorKind: r.actor_kind, actor: r.actor, agent: r.agent, attrs: {}, attrMap: new Map(), ...(grantScope !== undefined && configuration ? { scope: grantScope } : {}) };
+      a = { action: r.action, actorKind: r.actor_kind, actor: r.actor, agent: r.agent, attrMap: new Map(), refMap: new Map(), ...(grantScope !== undefined && configuration ? { scope: grantScope } : {}) };
       actions.set(key, a);
     }
     for (const [name, value] of Object.entries(safeAttrs(r))) {
@@ -176,19 +205,20 @@ function buildEntry(rows: readonly AuditRow[], canRead: (ref: { type: "version" 
       }
       const refKey = `${type}\u0000${id}\u0000${role}`;
       if (!refs.has(refKey)) refs.set(refKey, { type, id, role });
+      a.refMap.set(refKey, { type, id, role });
     }
     for (const [name, n] of Object.entries(safeCounts(r))) if (name !== "versions_to_delete" && typeof n === "number") counts[name] = (counts[name] ?? 0) + n;
   }
   const out: ViewEntry = {
     time: first.time_text,
     actionId: first.action_id,
-    actions: [...actions.values()].map(({ attrMap, ...a }) => {
+    actions: [...actions.values()].map(({ attrMap, refMap, ...a }) => {
       const attrs: Record<string, string[]> = {};
       for (const [name, values] of attrMap) {
         if (hasHidden && a.action === "version.restore" && name === "status") continue;
         attrs[name] = values;
       }
-      return { ...a, attrs };
+      return { ...a, attrs, refs: [...refMap.values()] };
     }),
     refs: [...refs.values()],
     hasHidden,
