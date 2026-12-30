@@ -392,11 +392,11 @@ ${requests.map((r) => html`<li><a href="${declassPath(r.id)}">Content of <bdi>${
       const meta = (await loadVersionMeta(ctx.client, [id]))[0];
       const proposal = (await ctx.client.query<{ ref: string }>("select ref from proposals where version_id = $1 and state = 'open'", [id])).rows[0];
       if (!body || !meta || !proposal) return notFoundPage(reply);
-      const view = await versionView(ctx, meta, body);
+      const { view, confirmable } = await versionView(ctx, meta, body);
       await commitPageReads(ctx, [ref]);
       const csrf = issueCsrf(reply);
       await ctx.abort().catch(() => undefined);
-      return sendHtml(reply, 200, page("Approval", html`${steppedLine(req.query, "Now choose Confirm and publish, or Reject.")}${view(csrf, proposal.ref)}`, { shell: await shellFor(reply, session.handle, "approvals", csrf) }));
+      return sendHtml(reply, 200, page("Approval", html`${steppedLine(req.query, confirmable ? "Now choose Confirm and publish, or Reject." : "Now choose Reject.")}${view(csrf, proposal.ref)}`, { shell: await shellFor(reply, session.handle, "approvals", csrf) }));
     } catch (e) {
       deps.log?.(`approval page unavailable: ${e instanceof Error ? e.constructor.name : "unexpected"}`);
       return unavailablePage(reply);
@@ -407,7 +407,7 @@ ${requests.map((r) => html`<li><a href="${declassPath(r.id)}">Content of <bdi>${
   });
 
   /** What a version page shows, built from the opened body and the plaintext columns. Every value goes through `show`. */
-  async function versionView(ctx: PageCtx, meta: VersionMeta, body: ItemBody): Promise<(csrf: string, proposalRef: string) => Html> {
+  async function versionView(ctx: PageCtx, meta: VersionMeta, body: ItemBody): Promise<{ confirmable: boolean; view: (csrf: string, proposalRef: string) => Html }> {
     const q = ctx.client.query.bind(ctx.client) as PageCtx["client"]["query"];
     // The writer's name is read from the writer's own sealed record, never from a column (REQ-PRIN-026, TC-POIS-051). A record that does not open shows the
     // writer as unknown, and the open raises the alert once; an outage shows unknown and raises none.
@@ -462,12 +462,13 @@ ${requests.map((r) => html`<li><a href="${declassPath(r.id)}">Content of <bdi>${
     // A confirm the writer check would refuse is not offered. The sentence names no cause: the spec does not say a steward may learn it (#168).
     const kind = (await q<{ kind: "group" | "org" | "private" }>("select kind from scopes where id = $1", [meta.targetScopeId])).rows[0]?.kind;
     const held = kind === undefined || !(await writerMayPublish(ctx.client, tools.context.directory, { id: meta.targetScopeId ?? "", kind }, meta.writerHandle));
+    const confirmable = !held && !blocked;
     const reset = agent === "new";
     const own = meta.writerHandle === ctx.person;
     // At A3 and A4 the queue's warning block opens the sheet, so it is met before the content and the buttons (the facts margin keeps its own rows).
     const warnTop = meta.agentClientId !== null ? warningBlock(worseLevel(meta.agentLevel, entry?.level)) : null;
     // In the source the facts come first and the written sheet second; from 60rem the sheet is on the left and the facts in a margin on the right.
-    return (csrf, proposalRef) => html`<p class="back"><a href="/approvals">Back to the queue</a></p>
+    const view = (csrf: string, proposalRef: string): Html => html`<p class="back"><a href="/approvals">Back to the queue</a></p>
 ${note}<h1 class="title">${title}</h1>
 <div class="version">
 <section class="about-version" aria-label="About this version">
@@ -491,7 +492,7 @@ ${external.length > 0 ? html`<h2>External citations</h2>\n<ul class="links">\n${
           : ""
     }<div class="decision">
 ${
-  held || blocked
+  !confirmable
     ? ""
     : html`<form method="post" action="${versionPath(meta.id)}/confirm">
 <input type="hidden" name="csrf" value="${csrf}">
@@ -509,6 +510,7 @@ ${
 </div>
 </section>
 </div>`;
+    return { confirmable, view };
   }
 
   // ---- Reject ----------------------------------------------------------------------------------------------------------------------------------

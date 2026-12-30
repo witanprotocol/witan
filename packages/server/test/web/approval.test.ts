@@ -367,10 +367,15 @@ describe("the approval page", () => {
       let res = await carol.req("GET", `/approvals/${id}`);
       expect(res.body).toContain("blocked");
       expect(res.body).not.toContain(`/approvals/${id}/confirm`);
+      // After "confirm it is you" the line names no button the page does not show (#169).
+      res = await carol.req("GET", `/approvals/${id}?stepped=1`);
+      expect(res.body).toContain("You confirmed it is you. Now choose Reject.");
       await pool().query("update agents set status = 'new', return_status = null where client_id = 'ag-all'");
       res = await carol.req("GET", `/approvals/${id}`);
       expect(res.body).toContain(`/approvals/${id}/confirm`);
       expect(res.body).toMatch(/not been approved/);
+      res = await carol.req("GET", `/approvals/${id}?stepped=1`);
+      expect(res.body).toContain("You confirmed it is you. Now choose Confirm and publish, or Reject.");
     });
 
     it("a writer who fails the writer check of REQ-SEC-030: no confirm, a sentence that names no cause, and reject stays (#168)", async () => {
@@ -381,11 +386,12 @@ describe("the approval page", () => {
         await pool().query(damage, [a.e.w.alice]);
         // With the agent blocked too, the page promises nothing for after an unblock.
         if (i === 1) await pool().query("update agents set status = 'blocked', return_status = 'approved' where client_id = 'ag-all'");
-        const res = await carol.req("GET", `/approvals/${id}`);
+        const res = await carol.req("GET", `/approvals/${id}?stepped=1`);
         expect(res.body, damage).not.toContain(`/approvals/${id}/confirm`);
         expect(res.body, damage).toContain(`/approvals/${id}/reject`);
         expect(res.body, damage).toContain("This note cannot be confirmed as things stand. You can reject it, which returns it to its writer.");
         expect(res.body, damage).not.toContain("once the agent is unblocked");
+        expect(res.body, damage).toContain("You confirmed it is you. Now choose Reject.");
       }
     });
 
