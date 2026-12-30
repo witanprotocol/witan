@@ -173,7 +173,8 @@ describe("one agent (wireframe 13)", () => {
     expect(t).toContain("Because of this, it was set back to New and its access was removed.");
     // A denied right is never listed as access it had; the denies are named on their own (#165).
     expect(t).toContain("Access it had before (not given back): Read in Sales Propose for sharing in Sales You can give these back one by one");
-    expect(t).toContain("Denied to it before (no longer in force): Write personal notes in Each person's private notes You can deny these again when you approve it. Giving access back without its denies can give more than it had before.");
+    expect(t).toContain("Denied to it before (no longer in force): Write personal notes in Each person's private notes You can deny these again when you approve it. Status");
+    expect(t).not.toContain("Giving access back without its denies"); // the deny touched none of the allows (#174)
     expect(t).toContain("New. It can use only each person's private notes.");
     expect(r.body).toContain("/approve");
     expect(r.body).toContain("/block");
@@ -196,7 +197,7 @@ describe("one agent (wireframe 13)", () => {
     const earlierGrants = [cell("sales", "read", "allow"), cell("groups", "read", "deny"), cell("groups", "propose", "allow"), cell("sales", "propose", "deny")] as AgentDetail["earlierGrants"];
     const a = await one(detail(agent("TW", { reset: true }), { before: { method: "none", redirectHosts: ["a.example"] }, now: { method: "none", redirectHosts: ["b.example"] }, earlierGrants }));
     const t = textOf((await a.get("/admin/agents/TW", "admin")).body);
-    expect(t).toContain("Access it had before (not given back): Propose for sharing in Every group scope (limited by a Deny, so it did not have all of it) You can give these back one by one");
+    expect(t).toContain("Access it had before (not given back): Propose for sharing in Every group scope (limited by a Deny, so it had less than this, possibly none of it) You can give these back one by one");
     expect(t).toContain("Allowed before, but a Deny overrode it, so it did not have it: Read in Sales Denied to it before (no longer in force): Read in Every group scope Propose for sharing in Sales");
     expect(t).toContain(MORE);
     await a.close();
@@ -204,14 +205,15 @@ describe("one agent (wireframe 13)", () => {
     const f = await one(detail(agent("TW", { reset: true }), { forms: { "agent.approve": tok("ap") }, earlierGrants }));
     const r = await f.get("/admin/agents/TW/approve", "admin");
     const form = textOf(r.body);
-    expect(form).toContain(`Access it had before ${MORE} Allow again: Read in Sales Overridden by a Deny, so it did not have it. Deny again: Read in Every group scope Allow again: Propose for sharing in Every group scope Limited by a Deny, so it did not have all of it. Deny again: Propose for sharing in Sales`);
+    expect(form).toContain(`Access it had before ${MORE} Allow again: Read in Sales Overridden by a Deny, so it did not have it. Deny again: Read in Every group scope Allow again: Propose for sharing in Every group scope Limited by a Deny, so it had less than this, possibly none of it. Deny again: Propose for sharing in Sales`);
     expect(r.body).toMatch(/name="ga__groups\.propose\.allow"[^>]* aria-describedby="ga-2-help"/);
     await f.close();
-    // A deny on another action limits nothing, but giving the allow back without it is still warned about.
+    // A deny on another action limits nothing, so there is no mark and no warning about giving access back without it (#174).
     const other = await one(detail(agent("TW", { reset: true }), { forms: { "agent.approve": tok("ap") }, earlierGrants: [earlierGrants[2]!, cell("sales", "read", "deny")] as AgentDetail["earlierGrants"] }));
     const o = textOf((await other.get("/admin/agents/TW/approve", "admin")).body);
-    expect(o).toContain(MORE);
-    expect(o).not.toContain("by a Deny, so it did not have");
+    expect(o).toContain("Deny again: Read in Sales");
+    expect(o).not.toContain(MORE);
+    expect(o).not.toContain("by a Deny, so it");
   });
 
   it("an approved agent shows its access in words; a blocked one says it is blocked, narrows what can be changed, and offers Unblock and Change access", async () => {

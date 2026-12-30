@@ -640,10 +640,11 @@ export const AGENTS = {
   earlierDenied: "Denied to it before (no longer in force):",
   denyBackHint: "You can deny these again when you approve it.",
   earlierOverridden: "Allowed before, but a Deny overrode it, so it did not have it:",
-  /** After an allow that a deny on a narrower place limited, in the list of access it had. */
-  limitedMark: "(limited by a Deny, so it did not have all of it)",
+  /** After an allow that a deny on a narrower place limited, in the list of access it had. The denied places can be all there were, so it may have had none (#174). */
+  limitedMark: "(limited by a Deny, so it had less than this, possibly none of it)",
   /** Beside an "Allow again" box on the approval form, for an allow that an earlier deny overrode or limited. */
-  deniedPartHelp: { overridden: "Overridden by a Deny, so it did not have it.", limited: "Limited by a Deny, so it did not have all of it." } as const,
+  deniedPartHelp: { overridden: "Overridden by a Deny, so it did not have it.", limited: "Limited by a Deny, so it had less than this, possibly none of it." } as const,
+  /** Only when a listed allow was overridden or limited by a deny (#174). */
   withoutDenies: "Giving access back without its denies can give more than it had before.",
   statusH: "Status",
   statusNew: "New. It can use only each person's private notes.",
