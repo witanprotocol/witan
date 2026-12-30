@@ -2,6 +2,8 @@
 // Copyright 2026 The Witan Authors
 // `witan restore` and the sealed directory (BP-33 Task 13): REQ-CRYPT-062, REQ-CRYPT-128 item 7.1, REQ-CRYPT-111 item 4, TC-CRYPT-036 (restore of floors and entries).
 import { randomBytes } from "node:crypto";
+import { readdirSync } from "node:fs";
+import { runner } from "node-pg-migrate";
 import { settleAllAlerts } from "../../src/alerts/raise.js";
 import { hash } from "@node-rs/argon2";
 import { afterEach, describe, expect, it } from "vitest";
@@ -149,6 +151,23 @@ describe("witan restore and the sealed directory", () => {
     await ring.close();
   });
 
+  it("restores a keyring from a backup taken before the entries had a revision, and the next start's migration gives them one (#63)", async () => {
+    const { x, ben } = await upgraded();
+    const dir = new URL("../../migrations-keyring", import.meta.url).pathname;
+    const files = readdirSync(dir).filter((f) => f.endsWith(".sql")).sort();
+    const count = files.length - files.findIndex((f) => f.endsWith("_lookup_revision.sql"));
+    await runner({ databaseUrl: x.cfg.keyringDatabaseUrl, dir, direction: "down", count, migrationsTable: "pgmigrations_keyring", log: () => undefined });
+    await x.ringPool.query("update record_floors set floor = 99 where person_handle = $1", [ben]);
+    const before = await entries(x);
+    const r = await restore(x);
+    expect(r.code, r.err.join("\n")).not.toBe(1);
+    expect(await floors(x)).toEqual(await generations(x));
+    expect(await entries(x)).toEqual(before);
+    await runMigrations(x.cfg);
+    const revisions = (await x.ringPool.query("select revision from builtin_lookup")).rows.map((row) => row.revision as string);
+    expect(new Set(revisions).size).toBe(before.size);
+  });
+
   it("a record that fails to authenticate keeps its floor and its entry and stays fail closed; the others are restored (REQ-CRYPT-111 item 4)", async () => {
     const { x, keys } = await upgraded();
     const cat = x.handles.get("cat") as string;
@@ -211,8 +230,14 @@ describe("witan restore and the sealed directory", () => {
       // Bound after the backup: the keyring has its entry, the restored record does not hold it.
       const later = credId();
       await x.ringPool.query("insert into builtin_lookup (mac, person_handle) values ($1, $2)", [credentialMac(keys, later), ben]);
+      const revisions = async (): Promise<string[]> => (await x.ringPool.query("select revision from builtin_lookup")).rows.map((row) => row.revision as string);
+      const before = await revisions();
       const r = await restore(x);
       expect(r.code).not.toBe(1);
+      // A restored keyring brings back the revisions of its backup, so the restore gives every entry it keeps a new one (#63).
+      const after = await revisions();
+      expect(new Set(after).size).toBe(4);
+      expect(after.filter((v) => before.includes(v))).toEqual([]);
       const e = await entries(x);
       expect(e.get(credentialMac(keys, kept).toString("hex"))).toBe(ben);
       expect(e.has(credentialMac(keys, later).toString("hex"))).toBe(false);

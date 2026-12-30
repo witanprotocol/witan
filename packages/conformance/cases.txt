@@ -767,4 +767,5 @@ slice 2c account cases TC-AUTH-049 (a) variant spellings reach the one account a
 slice 2c account cases TC-AUTH-049 (b) no plaintext path: a name and hash added outside a sealed record sign no one in; the alert is raised and content-free; the admin page lists the added admin row as unreadable with its admin role; everything is removed after
 slice 2c account cases TC-AUTH-049 (c) timing [not built yet: the informative median response times are reported by the harness's run log, not asserted by a case]
 slice 2c account cases TC-AUTH-049 (c) uniform responses: unknown name, wrong password, a changed record, a wait and carol's name with frank's password; the alerts are raised, content-free and shown to dave on the admin page
+slice 2c account cases TC-AUTH-049 (c) whose counter moves: sign-ins as carol, whose entry points at frank, neither disable his password at the cap, nor make him wait, nor end his own wait
 slice 2c account cases TC-AUTH-049 (d) [not built yet: personal-data erasure is not built (slice 5); the case applies to a server that offers it]

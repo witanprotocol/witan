@@ -4,13 +4,13 @@
 // the name an administrator gave it, else its website, else its client ID), never by the name it chose, which has its own labelled block after the facts
 // (decision #348, Kai F1, Uma M1); the path carries the registry entry's own reference. A website, a return address and the client ID are shown as text and never inside an attribute
 // (REQ-ADM-002 item 4) other than an accessible name, which the `html` tag escapes. An agent of identity level A3 or A4 carries the reason in a warning box, and a save that would widen it to
-// every shared scope goes through a warning page first (REQ-ADM-042).
+// shared scopes goes through a warning page first (REQ-ADM-042), which lists what the save opens there.
 import type { FastifyInstance } from "fastify";
-import { grantId, isDefaultCell, sameSelector, startBasis, startingEffect } from "../../admin/prefill.js";
+import { isDefaultCell, sameSelector, startingEffect } from "../../admin/prefill.js";
 import { ACCESS_OPTIONS, GRANT_ACTIONS, type AccessOption, type AgentDetail, type AgentRef, type AgentSummary, type FormToken, type GrantCell } from "../../admin/api.js";
 import { html, nameBlock, text, type Html } from "../html.js";
 import { forbiddenPage, notFoundPage } from "../layout.js";
-import { accessSummary, cellName, cellText, deniedPart, giveAgainField, matrixTable, parseCells, reachOf, rowKey, type CellNote } from "./access-matrix.js";
+import { accessSummary, cellName, cellText, deniedPart, giveAgainField, matrixTable, parseCells, reachOf, rowKey, sharedWideningText, type CellNote } from "./access-matrix.js";
 import { actions, cancelLink, choice, confirmBody, factsList, focusBox, hidden, postForm } from "./components.js";
 import { AGENTS, REFUSAL, STALE, WARNING } from "./copy.js";
 import type { AdminDeps } from "./index.js";
@@ -20,7 +20,6 @@ import { adminRoute, type AdminCtx, type PageExtra, type ResultHandlers } from "
 const SECTION = "agents" as const;
 type Drafted = Awaited<ReturnType<AdminCtx["draft"]>>;
 const NONE: Drafted = {};
-const sameList = (a: readonly string[] | null, b: readonly string[]): boolean => a !== null && a.length === b.length && a.every((x, i) => x === b[i]);
 
 /** Whether an administrator gave the name when registering the client, so it is not the agent's own claim (Uma N1). */
 const nameGiven = (a: AgentSummary): boolean => a.registration === "preregistered" && a.displayName !== undefined;
@@ -174,7 +173,7 @@ function reachNote(ctx: AdminCtx, d: AgentDetail): Html | undefined {
 
 async function detailPage(ctx: AdminCtx, d: AgentDetail, extra: PageExtra = {}) {
   // No agent form keeps a draft: a draft key here is only ever another form's, so it shows as expired.
-  const drafted: Drafted = extra.line === undefined && ctx.form === null ? await ctx.draft({ kind: d.agent.status === "blocked" ? "agent.unblock" : "agent.block", objectRef: d.agent.ref }) : NONE;
+  const drafted: Drafted = extra.line === undefined && ctx.form === null ? await ctx.draft() : NONE;
   const line = extra.line ?? drafted.line;
   return ctx.page({ h1: agentHeading(d.agent), section: SECTION, line, doneNote: reachNote(ctx, d), ...(extra.status ? { status: extra.status } : {}), body: detailBody(ctx, d, extra) });
 }
@@ -191,32 +190,29 @@ async function accessPage(ctx: AdminCtx, d: AgentDetail, mode: Mode, extra: Page
   const token = d.forms[mode === "approve" ? "agent.approve" : "agent.grants"];
   const action = P.agent(a.ref, mode === "approve" ? "/approve" : "/access");
 
-  // The warning step before a widening save (REQ-ADM-042): everything posted is carried, with the new single-use token.
-  if (extra.confirm) {
-    const w = WARNING[extra.confirm.warning](n);
+  // The warning step before a widening save or approval (REQ-ADM-042): everything posted is carried, with the new single-use token.
+  if (extra.confirm?.warning === "a3_a4_widening") {
+    const w = WARNING.a3_a4_widening(n);
     const carried = Object.entries(ctx.form?.fields ?? {}).map(([k, v]) => hidden(k, v));
     return ctx.page({
       h1: w.h1,
       section: SECTION,
       narrow: true,
-      body: html`${levelWarning(a)}<div class="warning"><strong>${w.lead}</strong> ${w.text}</div>${postForm({ action, csrf: ctx.csrf, token: extra.confirm.token, children: html`${carried}${actions(html`<button type="submit">${w.save}</button>`, cancelLink(action, w.back))}` })}`,
+      body: html`${levelWarning(a)}<p>${AGENTS.sharedAllowH}</p><ul class="stack">${sharedWideningText(d, extra.confirm.shared).map((t) => html`<li>${t}</li>`)}</ul><div class="warning"><strong>${w.lead}</strong> ${w.text}</div><p>${AGENTS.nothingSaved}</p>${postForm({ action, csrf: ctx.csrf, token: extra.confirm.token, children: html`${carried}${actions(html`<button type="submit">${mode === "approve" ? AGENTS.approveButton : w.save}</button>`, cancelLink(`${action}?draft=${extra.confirm.draftKey}`, w.back))}` })}`,
     });
+  }
+  if (token === undefined && mode === "approve") {
+    // Only an approval this session kept across a step-up and never submitted (a submit drops it) was cut off by the change, so only then does the page say so (#121).
+    const cutOff = ctx.query["stepped"] === "1" && (await ctx.draft({ kind: "agent.approve", objectRef: a.ref, token, subject: agentRef(a, true) })).box !== undefined;
+    const why = extra.box === STALE.used ? STALE.used : cutOff && a.status === "approved" ? AGENTS.approvedMeanwhile(agentRef(a, true)) : cutOff && a.status === "blocked" ? AGENTS.blockedMeanwhile(agentRef(a, true)) : AGENTS.cannotApprove;
+    return ctx.fixed(409, h1, why, { href: back.href, label: AGENTS.checkAccess });
   }
   if (token === undefined) return ctx.fixed(409, h1, AGENTS.notOffered, back);
 
   const sameCell = (x: GrantCell, y: GrantCell): boolean => rowKey(x.selector) === rowKey(y.selector) && x.action === y.action && x.effect === y.effect;
-  // A stale answer shows the current state from its starting values, never the option, cells or ticks of the stale submission (REQ-AUTHZ-044 item 6.3, Kai I-1).
-  const form = extra.stale === true ? null : ctx.form;
-  const fetched: Drafted = extra.line === undefined && ctx.form === null ? await ctx.draft({ kind: mode === "approve" ? "agent.approve" : "agent.grants", objectRef: d.agent.ref }) : NONE;
-  // An approval draft keeps only the cells that differ from their starting value, so it is shown again only while the entry is in the state the submitted form
-  // was bound to (its generation and the earlier grants offered, as the new form is bound to them) and every kept tick is still offered. Otherwise the page shows
-  // the current state and says it changed, never a changed page as the admin's own entries (REQ-ADM-005 item 6).
-  const moved =
-    mode === "approve" &&
-    fetched.kept !== undefined &&
-    (!sameList(fetched.kept.basis ?? null, startBasis(d.generation, d.earlierGrants.map(grantId))) || !(fetched.kept.giveAgain ?? []).every((k) => d.earlierGrants.some((g) => sameCell(k, g))));
-  const drafted: Drafted = moved ? NONE : fetched;
-  const box = extra.box ?? (moved ? STALE.changed(agentRef(a, true)) : undefined);
+  const form = ctx.form;
+  const drafted: Drafted = extra.line === undefined ? await ctx.draft({ kind: mode === "approve" ? "agent.approve" : "agent.grants", objectRef: a.ref, token, subject: agentRef(a, true) }) : NONE;
+  const box = extra.box ?? drafted.box;
   const line = extra.line ?? drafted.line;
   // The choices as posted, or as a step-up kept them (Quinn Q1), else as stored.
   const kept = form === null ? drafted.kept : undefined;
@@ -354,10 +350,7 @@ export function registerAgents(app: FastifyInstance, deps: AdminDeps): void {
           // the token is bound to, so an untouched cell is no input and a changed one is (REQ-AUTHZ-044 item 6.6, TC-AUTH-054 (i5), (i9g)).
           r = await ctx.services.agents.approve(ctx.actor, token as FormToken, ref(ctx), { access, cells, giveAgain });
           // Two choices for one cell disagree: the approval form again, bound to the entry's current state, with every choice kept (spec row 198, Remy I2).
-          if (r.kind === "refused" && r.reason === "conflicting_choices") {
-            const fresh = await load(ctx);
-            return fresh === null ? notFoundPage(ctx.reply) : accessPage(ctx, fresh, mode, { box: REFUSAL.conflicting_choices({}).text, status: 409 });
-          }
+          if (r.kind === "refused" && r.reason === "conflicting_choices") return ctx.again({ box: REFUSAL.conflicting_choices({}).text, status: 409 }, answer);
         }
       }
       return ctx.result(r, answer);

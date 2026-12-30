@@ -185,7 +185,7 @@ describe("groups (wireframes 08, 09)", () => {
     const r = await a.post("/admin/groups/GRPSALES1/members", { token: "tok-add", term: "b", [`p__${H.sam}`]: "1" }, "admin");
     expect(r.headers["location"]).toBe(`/stepup?return_to=${encodeURIComponent("/admin/groups/GRPSALES1")}&draft=dkm`);
     const back = await a.get("/admin/groups/GRPSALES1?draft=dkm&stepped=1", "admin");
-    expect(draft).toHaveBeenLastCalledWith(expect.anything(), "dkm", { kind: "group.member_add", objectRef: "GRPSALES1" });
+    expect(draft).toHaveBeenLastCalledWith(expect.anything(), "dkm", { kind: "group.member_add", objectRef: "GRPSALES1", token: "tok-add" });
     expect(search).toHaveBeenLastCalledWith(ACTOR, "b");
     expect(textOf(back.body)).toContain("You confirmed it is you. Check your entries and save again.");
     expect(back.body).toMatch(new RegExp(`name="p__${H.sam}"[^>]* checked`));
@@ -201,6 +201,13 @@ describe("groups (wireframes 08, 09)", () => {
     const gone = await a.get("/admin/groups/GRPSALES1?draft=nope&stepped=1", "admin");
     expect(textOf(gone.body)).toContain("Your entries were not kept.");
     expect(gone.body).not.toContain(`name="p__${H.ghost}"`);
+    await a.close();
+    // Another admin changed the group during the step-up: no search and no ticks come back, only the box (#110).
+    const c = await app({ groups: { detail: vi.fn(async () => gd()), addMembers } as never, accounts: { search } as never, draft: vi.fn(async () => "changed") as never });
+    const moved = await c.get("/admin/groups/GRPSALES1?draft=dkm&stepped=1", "admin");
+    expect(textOf(moved.body)).toContain("Sales team changed while you were looking at it. Nothing was changed.");
+    expect(textOf(moved.body)).not.toContain("You confirmed it is you");
+    expect(moved.body).not.toContain('name="p__');
   });
 
   it("add people with no match says so and offers no add button", async () => {
@@ -415,6 +422,27 @@ describe("scopes (wireframes 10, 11)", () => {
     const d = await a.get("/admin/scopes/SCOPESALES/describe", "admin");
     expect(textOf(d.body)).toContain("Change the description of Sales");
     expect(d.body).toContain('value="Customer deals."');
+  });
+
+  // #110: another admin changed the object during the step-up, or before the submit.
+  it.each([
+    ["/admin/groups/GRPSALES1/rename", "name", "Sales team"],
+    ["/admin/scopes/SCOPESALES/rename", "name", "Sales"],
+    ["/admin/scopes/SCOPESALES/describe", "description", "Customer deals."],
+  ] as const)("%s shows the current state, never the entry, once its object changed", async (path, field, current) => {
+    const gone = vi.fn(async () => ({ kind: "stale", why: "changed" }) as AdminResult<never>);
+    const a = await app({
+      groups: { detail: vi.fn(async () => gd()), rename: gone } as never,
+      scopes: { detail: vi.fn(async () => detail()), rename: gone, describe: gone } as never,
+      draft: vi.fn(async () => "changed") as never,
+    });
+    for (const r of [await a.get(`${path}?draft=dk&stepped=1`, "admin"), await a.post(path, { token: "t", [field]: "My entry" }, "admin")]) {
+      expect(textOf(r.body)).toContain("changed while you were looking at it. Nothing was changed.");
+      expect(textOf(r.body)).not.toContain("You confirmed it is you");
+      expect(r.body).toContain(`value="${current}"`);
+      expect(r.body).not.toContain("My entry");
+    }
+    expect(gone).toHaveBeenCalledOnce();
   });
 
   it("an unknown scope is not found, and a member never reaches a scope or group page", async () => {
