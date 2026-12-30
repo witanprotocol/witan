@@ -147,7 +147,7 @@ describe("every form that keeps input, on the real pages and services", () => {
     expect(shows(moved.body, action, kept)).toBe(false);
   });
 
-  it.each(FORMS.filter(([name]) => !NO_FIELD_ERROR.includes(name)))("%s: a field error on a form whose object changed still says so, and the next save is refused as stale (REQ-SEC-049)", async (_name, make) => {
+  it.each(FORMS.filter(([name]) => !NO_FIELD_ERROR.includes(name)))("%s: a field error on a form whose object changed answers as stale at once, and the form shown then can be saved (REQ-SEC-049)", async (_name, make) => {
     const f = await make();
     const action = f.action ?? f.page;
     const opened = async () => fields((await (f.open?.(fast) ?? fast.get(f.page, "admin"))).body, action);
@@ -158,18 +158,14 @@ describe("every form that keeps input, on the real pages and services", () => {
     expect(textOf(plain.body)).not.toContain(CHANGED);
     const mine = await opened();
     await f.change();
-    let shown = mine;
-    // However often the error comes back, the page keeps saying it.
-    for (const _round of [1, 2]) {
-      const bad = await fast.post(action, filled(shown, { ...f.entry, ...f.bad }), "admin");
-      expect(bad.status).toBe(400);
-      expect(textOf(bad.body)).toContain(CHANGED);
-      shown = fields(bad.body, action);
-    }
-    const save = await fast.post(action, filled(shown, f.entry), "admin");
-    expect(save.status, String(save.headers["location"])).toBe(409);
-    expect(textOf(save.body)).toContain(CHANGED);
-    expect(shows(save.body, action, f.entry)).toBe(false);
+    // Stale at once: no error to correct on a form that can no longer be saved, the current details, and a form whose next save works.
+    const bad = await fast.post(action, filled(mine, { ...f.entry, ...f.bad }), "admin");
+    expect(bad.status).toBe(409);
+    expect(textOf(bad.body)).toContain(CHANGED);
+    expect(textOf(bad.body)).not.toContain("There is a problem");
+    expect(shows(bad.body, action, f.entry)).toBe(false);
+    const save = await fast.post(action, filled(fields(bad.body, action), f.entry), "admin");
+    expect(save.status, textOf(save.body)).toBe(303);
   });
 });
 
@@ -180,7 +176,7 @@ describe("'Go back and change it' on the approval warning", () => {
     const page = `/admin/agents/${ref}/approve`;
     const entry = { access: "choose", "c__org.read": "allow", "c__groups.read": "deny", "c__private.delete": "unset" };
     const warned = await send(fast, page, entry);
-    expect(textOf(warned.body)).toContain("Go back and change it");
+    expect(textOf(warned.body)).toContain("On shared scopes, this will allow: Read in Organisation Warning:");
     const link = (body: string): string => /<a [^>]*href="([^"]*)"[^>]*>Go back and change it/.exec(body)?.[1] as string;
     const back = await fast.get(link(warned.body), "admin");
     expect(shows(back.body, page, entry), JSON.stringify(fields(back.body, page))).toBe(true);

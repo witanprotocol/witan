@@ -67,7 +67,7 @@ export function registerSettings(app: FastifyInstance, deps: AdminDeps): void {
     const kept = extra.kept ?? drafted.kept;
     const err = extra.errors?.window_hours ? fieldError(extra.errors.window_hours) : undefined;
     const hours = ctx.form?.get("window_hours") ?? kept?.window_hours ?? String(v.window.hours);
-    const wtoken = drafted.token ?? v.forms["setting.window"];
+    const wtoken = v.forms["setting.window"];
     const otoken = v.forms["setting.org_name"];
     const body = html`${box ? focusBox(box) : ""}${err ? errorSummary([{ id: "window_hours", text: err }]) : ""}<section class="block"><h2>${SETTINGS.orgH}</h2><p>${v.orgName ?? SETTINGS.orgUnset}</p>${otoken ? actions(html`<a class="button secondary" href="${P.settings}/name">${SETTINGS.orgChange}</a>`) : ""}</section><section class="block"><h2>${SETTINGS.windowH}</h2><p>${SETTINGS.windowText(v.window.hours)}</p>${
       v.window.pending ? html`<p class="notice">${SETTINGS.windowPending(v.window.pending.hours, whenText(new Date(v.window.pending.at)), v.window.hours)}</p>` : ""
@@ -111,7 +111,7 @@ export function registerSettings(app: FastifyInstance, deps: AdminDeps): void {
       body: html`${box ? focusBox(box) : ""}${err ? errorSummary([{ id: "name", text: err }]) : ""}${postForm({
         action: `${P.settings}/name`,
         csrf: ctx.csrf,
-        token: drafted.token ?? token,
+        token,
         children: html`${field({ id: "name", label: SETTINGS.orgLabel, help: SETTINGS.orgHelp, ...(err ? { error: err } : {}), control: textControl("name", ctx.form?.get("name") ?? kept?.name ?? v.orgName ?? "", html` autocomplete="off"`) })}${actions(html`<button type="submit">${SETTINGS.orgSave}</button>`, cancelLink(P.settings, SETTINGS.cancel))}`,
       })}`,
     });
@@ -151,7 +151,7 @@ export function registerSettings(app: FastifyInstance, deps: AdminDeps): void {
       narrow: true,
       line: extra.line ?? drafted.line,
       ...(extra.status ? { status: extra.status } : {}),
-      body: html`${box ? focusBox(box) : ""}${summary(extra)}${confirmBody({ consequences: [SETTINGS.rotateBody], form: { action: P.keyRotate, csrf: ctx.csrf, token: drafted.token ?? token, fields: html`${reasons(ctx, refill)}<p class="notice">${SETTINGS.rotateExposed}</p>`, label: SETTINGS.rotateButton }, cancelHref: P.settings, cancelLabel: SETTINGS.cancel })}`,
+      body: html`${box ? focusBox(box) : ""}${summary(extra)}${confirmBody({ consequences: [SETTINGS.rotateBody], form: { action: P.keyRotate, csrf: ctx.csrf, token, fields: html`${reasons(ctx, refill)}<p class="notice">${SETTINGS.rotateExposed}</p>`, label: SETTINGS.rotateButton }, cancelHref: P.settings, cancelLabel: SETTINGS.cancel })}`,
     });
   };
   adminRoute(app, deps, { method: "GET", path: P.keyRotate }, (ctx) => rotatePage(ctx));
@@ -181,7 +181,7 @@ export function registerSettings(app: FastifyInstance, deps: AdminDeps): void {
       ...(extra.status ? { status: extra.status } : {}),
       body: html`${box ? focusBox(box) : ""}${summary(extra)}${confirmBody({
         consequences: [key.state === "current" ? SETTINGS.revokeCurrent : SETTINGS.revokeRetired],
-        form: { action: P.keyRevoke(id), csrf: ctx.csrf, token: drafted.token ?? token, fields: reasons(ctx, refill), label: SETTINGS.revokeButton, danger: true },
+        form: { action: P.keyRevoke(id), csrf: ctx.csrf, token, fields: reasons(ctx, refill), label: SETTINGS.revokeButton, danger: true },
         cancelHref: P.settings,
         cancelLabel: SETTINGS.cancel,
       })}`,

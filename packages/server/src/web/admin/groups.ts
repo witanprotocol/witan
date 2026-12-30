@@ -12,7 +12,7 @@ import { reference, actions, cancelLink, choice, confirmBody, dataTable, errorSu
 import { ACCOUNTS, COMMON, GROUPS, fieldError } from "./copy.js";
 import type { AdminDeps } from "./index.js";
 import { P } from "./paths.js";
-import { adminRoute, type AdminCtx, type PageExtra } from "./route.js";
+import { adminRoute, type AdminCtx, type PageExtra, type ResultHandlers } from "./route.js";
 
 const SECTION = "groups" as const;
 
@@ -110,7 +110,7 @@ async function groupPage(ctx: AdminCtx, d: GroupDetail, extra: GroupExtra = {}) 
   // A step-up that cannot show what was kept (no search term, or a ticked person who is not in the search any more) must not say "check your entries".
   const shown = new Set<string>((search?.found ?? []).map((a) => a.handle));
   const lost = line === "stepped" && kept !== undefined && (!kept.term || (kept.members ?? []).some((h) => !shown.has(h)));
-  return ctx.page({ h1: groupName(d.group.name), section: SECTION, line: lost ? "draft_expired" : line, ...(extra.status ? { status: extra.status } : {}), body: groupBody(ctx, drafted.token ? { ...d, forms: { ...d.forms, "group.member_add": drafted.token } } : d, { ...extra, ...(drafted.box ? { box: drafted.box } : {}), ...(search ? { search } : {}) }, kept) });
+  return ctx.page({ h1: groupName(d.group.name), section: SECTION, line: lost ? "draft_expired" : line, ...(extra.status ? { status: extra.status } : {}), body: groupBody(ctx, d, { ...extra, ...(drafted.box ? { box: drafted.box } : {}), ...(search ? { search } : {}) }, kept) });
 }
 
 // ---- Registration --------------------------------------------------------------------------------------------------------------------------------
@@ -142,7 +142,7 @@ export function registerGroups(app: FastifyInstance, deps: AdminDeps): void {
   const createPage = async (ctx: AdminCtx, extra: PageExtra = {}) => {
     const list = await ctx.services.groups.list(ctx.actor);
     const drafted: Drafted = await ctx.draft({ kind: "group.create", objectRef: NEW_GROUP_REF, token: list.forms["group.create"], subject: GROUPS.createH1 });
-    const token = drafted.token ?? list.forms["group.create"];
+    const token = list.forms["group.create"];
     const box = extra.box ?? drafted.box;
     const kept = extra.kept ?? drafted.kept;
     const line = extra.line ?? drafted.line;
@@ -184,6 +184,8 @@ export function registerGroups(app: FastifyInstance, deps: AdminDeps): void {
     const d = await load(ctx);
     if (d === null) return notFoundPage(ctx.reply);
     const term = (ctx.form?.get("term") ?? "").trim();
+    // A search is not the form that adds people: there is no submitted form to check.
+    ctx.form = null;
     if (term === "") return groupPage(ctx, d);
     return groupPage(ctx, d, { search: await findPeople(ctx, d, term) });
   });
@@ -195,10 +197,7 @@ export function registerGroups(app: FastifyInstance, deps: AdminDeps): void {
     if (d === null) return notFoundPage(ctx.reply);
     const handles = Object.keys(ctx.form?.withPrefix("p__") ?? {}) as PersonHandle[];
     const term = (ctx.form?.get("term") ?? "").trim();
-    // Nobody ticked is not a change that happened while the admin looked: say what to do, and keep the search results.
-    if (handles.length === 0) return groupPage(ctx, d, { errors: { people: "people_none" }, kept: { term, members: [] }, status: 400 });
-    const r = await ctx.services.groups.addMembers(ctx.actor, token as FormToken, id(ctx), { handles, term });
-    return ctx.result(r, {
+    const answer: ResultHandlers<unknown> = {
       done: (line) => ctx.redirect(P.group(id(ctx)), line),
       formPath: P.group(id(ctx)),
       rerender: async (extra) => {
@@ -209,7 +208,10 @@ export function registerGroups(app: FastifyInstance, deps: AdminDeps): void {
       names: names(d),
       subject: groupName(d.group.name),
       back: back(d),
-    });
+    };
+    // Nobody ticked is not a change that happened while the admin looked: say what to do, and keep the search results.
+    if (handles.length === 0) return ctx.again({ errors: { people: "people_none" }, kept: { term, members: [] }, status: 400 }, answer);
+    return ctx.result(await ctx.services.groups.addMembers(ctx.actor, token as FormToken, id(ctx), { handles, term }), answer);
   });
 
   adminRoute(app, deps, { method: "POST", path: "/admin/groups/:groupId/members/remove", form: { fields: ["handle"] } }, async (ctx) => {
@@ -252,7 +254,7 @@ export function registerGroups(app: FastifyInstance, deps: AdminDeps): void {
       body: html`${box ? focusBox(box) : ""}${err ? errorSummary([{ id: "name", text: err }]) : ""}${d.mappedTo.length > 0 ? html`<p class="notice">${GROUPS.renameUsed(scopeList(d.mappedTo))}</p>` : ""}${postForm({
         action: P.group(d.group.id, "/rename"),
         csrf: ctx.csrf,
-        token: drafted.token ?? token,
+        token,
         children: html`${field({ id: "name", label: GROUPS.nameLabel, help: GROUPS.nameHelp, ...(err ? { error: err } : {}), control: textControl("name", ctx.form?.get("name") ?? kept?.name ?? d.group.name ?? "", html` autocomplete="off"`) })}${actions(html`<button type="submit">${GROUPS.renameButton}</button>`, cancelLink(P.group(d.group.id), COMMON.cancel))}`,
       })}`,
     });

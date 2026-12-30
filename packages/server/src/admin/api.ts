@@ -111,6 +111,13 @@ export type FieldErrorKey = (typeof FIELD_ERROR_KEYS)[number];
 /** A warning step before a save (REQ-ADM-042 for `a3_a4_widening`, REQ-PRIN-031 item 4 for `no_admin_factor`). */
 export const WARNING_KEYS = ["a3_a4_widening", "no_admin_factor"] as const;
 export type WarningKey = (typeof WARNING_KEYS)[number];
+/** What a save opens on shared scopes, from the stored access and the result of the save: every new allow, and every deny it removes. */
+export interface SharedWidening {
+  allowed: GrantCell[];
+  noLongerDenied: GrantCell[];
+}
+/** A warning with what its page must list. */
+export type Warned = { warning: "no_admin_factor" } | { warning: "a3_a4_widening"; shared: SharedWidening };
 
 /** The fields a field error can name. */
 export const FIELD_NAMES = ["name", "group_name", "description", "reason", "reset_tick", "window_hours", "heads", "term", "people"] as const;
@@ -191,7 +198,7 @@ export type AdminResult<T = undefined> =
   /** No active second factor: the fixed "Add a second factor first" page. */
   | { kind: "no_factor" }
   /** A warning step; the second POST uses the new single-use token and everything is computed again at commit (Kai M9). `draftKey` keeps the input for the way back to the form. */
-  | { kind: "confirm"; warning: WarningKey; token: FormToken; draftKey: DraftKey }
+  | ({ kind: "confirm"; token: FormToken; draftKey: DraftKey } & Warned)
   | { kind: "invalid"; fields: Partial<Record<FieldName, FieldErrorKey>>; input: KeptInput }
   /** The object changed since the form was shown, or the form was already sent (REQ-SEC-049). The page shows the object's current state. */
   | { kind: "stale"; why: "changed" | "used"; current?: unknown }
@@ -679,7 +686,7 @@ export interface AdminServices {
   draft(actor: AdminActor, key: DraftKey, form: { kind: FormKind; objectRef: string; token: FormToken | undefined }): Promise<KeptInput | "changed" | null>;
   /**
    * Whether the object of a form shown again with a field error changed since `posted`, the token it was submitted with, was issued: by what that one and
-   * `token`, the one the page would show, are bound to (REQ-SEC-049). True too when `posted` is no token of this form, unless the form is bound to nothing.
+   * `token`, the one the page would show, are bound to; the submission is then stale (REQ-SEC-049). True too when `posted` is no token of this form, unless the form is bound to nothing.
    */
   moved(actor: AdminActor, form: { kind: FormKind; objectRef: string; token: FormToken; posted: FormToken }): Promise<boolean>;
 }

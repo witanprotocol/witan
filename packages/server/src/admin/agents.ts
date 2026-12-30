@@ -27,6 +27,7 @@ import {
   type GrantSelector,
   type GrantSetting,
   type ScopeId,
+  type SharedWidening,
 } from "./api.js";
 import { AdminAbort, type AdminTx } from "./commit.js";
 import { issueForm, type Bound } from "./forms.js";
@@ -372,6 +373,15 @@ const widensBroad = (stored: readonly GrantCell[], wanted: readonly GrantCell[])
   return grantDiffWidens(stored.filter(broad), wanted.filter(broad));
 };
 
+/** What going from `stored` to `wanted` opens on shared scopes, single ones included: the list of the A3 and A4 warning, which leaves nothing out. */
+function sharedWidening(stored: readonly GrantCell[], wanted: readonly GrantCell[]): SharedWidening {
+  const [before, after] = [storedByCell(stored), storedByCell(wanted)];
+  /** The shared cells `these` holds with `effect` and `those` does not. */
+  const only = (effect: GrantCell["effect"], these: Map<string, GrantCell>, those: Map<string, GrantCell>): GrantCell[] =>
+    [...these].filter(([key, c]) => c.selector.kind !== "private" && c.effect === effect && those.get(key)?.effect !== effect).map(([, c]) => c);
+  return { allowed: only("allow", after, before), noLongerDenied: only("deny", before, after) };
+}
+
 /**
  * Approves a `new` entry and sets its access in one fresh action (REQ-AUTHZ-044 item 2): `agent.status` `approve`, then the net grants only: the defaults as
  * explicit allow grants on `private` where the cell holds no stored grant (not under the one-by-one option, item 6.6), the form's choices (under the other options
@@ -434,7 +444,8 @@ export async function approveAgent(d: AgentServiceDeps, actor: AdminActor, token
       else final.set(key, { selector: v.selector, action: v.action, effect: v.effect });
     }
     // The warning again before an approval that gives an A3 or A4 entry an allow on `groups` or `org`; nothing is written until the admin goes on (REQ-ADM-042).
-    if (weak(r.level) && widensBroad([...stored.values()], [...final.values()]) && bound["confirmed"] !== "a3_a4_widening") return { kind: "confirm", warning: "a3_a4_widening" };
+    const [had, gets] = [[...stored.values()], [...final.values()]];
+    if (weak(r.level) && widensBroad(had, gets) && bound["confirmed"] !== "a3_a4_widening") return { kind: "confirm", warning: "a3_a4_widening", shared: sharedWidening(had, gets) };
     const c: Change = { tx, actor, clientId: r.client_id, actionId: tx.newActionId(), entries: [] };
     c.entries.push(adminActions.agentStatus({ actionId: c.actionId, actor: who(actor), clientId: r.client_id, change: "approve", status: "approved" }));
     // Only the difference is written and recorded, so a default that a choice replaces, or that a stored grant keeps, leaves no record.
@@ -473,7 +484,7 @@ export async function saveAgentGrants(d: AgentServiceDeps, actor: AdminActor, to
     const stored = cellsOf(await grantRows(tx.client, r.client_id));
     const wanted = applied(stored, input.cells);
     if (r.status === "blocked" && grantDiffWidens(stored, wanted)) throw new AdminAbort({ kind: "refused", reason: "blocked_widening" });
-    if (weak(r.level) && widensBroad(stored, wanted) && bound["confirmed"] !== "a3_a4_widening") return { kind: "confirm", warning: "a3_a4_widening" };
+    if (weak(r.level) && widensBroad(stored, wanted) && bound["confirmed"] !== "a3_a4_widening") return { kind: "confirm", warning: "a3_a4_widening", shared: sharedWidening(stored, wanted) };
     const c: Change = { tx, actor, clientId: r.client_id, actionId: tx.newActionId(), entries: [] };
     for (const s of input.cells) await setCell(c, s.selector, s.action, s.effect);
     // Saving the access as it is changes nothing and records nothing; it is said so, not called a change by someone else (Uma S1).

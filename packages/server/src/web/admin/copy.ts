@@ -214,9 +214,9 @@ export function fieldError(key: FieldErrorKey, kind: NameKind | "other" = "other
 
 export const WARNING: Record<WarningKey, (agent: string) => { h1: string; lead: string; text: string; save: string; back: string }> = {
   a3_a4_widening: (agent) => ({
-    h1: `Give ${agent} access to every shared scope?`,
+    h1: `Give ${agent} access to shared scopes?`,
     lead: "Warning:",
-    text: "Anything it reads there, any other program that claims to be it can read too.",
+    text: "another program that pretends to be this agent could do the same, with the rights of any person who signs in through it.",
     save: "Save access",
     back: "Go back and change it",
   }),
@@ -714,7 +714,10 @@ export const AGENTS = {
   giveAgain: (effect: "allow" | "deny", cell: string): string => `${effect === "allow" ? "Allow again" : "Deny again"}: ${cell}`,
   earlierH: EARLIER_H,
   approveButton: "Approve and save access",
-  notApprovedYet: "The agent is not approved yet.",
+  // The warning page before a save (Uma, with Kai's words).
+  sharedAllowH: "On shared scopes, this will allow:",
+  noLongerDenied: (action: string, row: string): string => `No longer denied: ${action}, ${row}`,
+  nothingSaved: "Nothing is saved yet.",
   saveAccess: "Save access",
   changeH1: (name: string): string => `Change the access of ${name}`,
   changeNote: "Removing access and adding a Deny save straight away. Giving more access asks you to confirm it is you.",

@@ -15,7 +15,7 @@ import type { ActionId, AppendedHead, Audit, AuditEntry } from "../audit/index.j
 import { AuditUnavailable } from "../audit/errors.js";
 import { withAuditRetries } from "../audit/retries.js";
 import { FloorCollector, type AccountRecordStore } from "../accounts/store.js";
-import type { AdminActor, AdminResult, DoneKey, DraftKey, FormKind, WarningKey } from "./api.js";
+import type { AdminActor, AdminResult, DoneKey, DraftKey, FormKind, Warned } from "./api.js";
 import { consumeForm, issueForm, markFormUsed, type Bound } from "./forms.js";
 import { needsFresh } from "./freshness.js";
 
@@ -97,7 +97,7 @@ export class AdminAbort extends Error {
   }
 }
 
-export type BodyResult<T> = { kind: "done"; line: DoneKey; value?: T } | { kind: "confirm"; warning: WarningKey };
+export type BodyResult<T> = { kind: "done"; line: DoneKey; value?: T } | ({ kind: "confirm" } & Warned);
 
 export interface RunDeps extends AdminTxDeps {
   clock: Pick<Clock, "now">;
@@ -197,7 +197,7 @@ export async function runAdminAction<T>(
       if (out.kind === "confirm") {
         const next = await issueForm(db, actor.pageSessionId, kind, objectRef, { ...bound, confirmed: out.warning });
         warned = bound;
-        return { kind: "confirm", warning: out.warning, token: next, draftKey: "" as DraftKey };
+        return { ...out, token: next, draftKey: "" as DraftKey };
       }
       return out.value === undefined ? { kind: "done", line: out.line } : { kind: "done", line: out.line, value: out.value };
     });

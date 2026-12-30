@@ -125,7 +125,7 @@ export function registerScopes(app: FastifyInstance, deps: AdminDeps): void {
   const createPage = async (ctx: AdminCtx, extra: PageExtra = {}) => {
     const [list, groups] = await Promise.all([ctx.services.scopes.list(ctx.actor), ctx.services.groups.list(ctx.actor)]);
     const drafted: Drafted = await ctx.draft({ kind: "scope.create", objectRef: NEW_SCOPE_REF, token: list.forms["scope.create"], subject: SCOPES.createH1 });
-    const token = drafted.token ?? list.forms["scope.create"];
+    const token = list.forms["scope.create"];
     const box = extra.box ?? drafted.box;
     const kept = extra.kept ?? drafted.kept;
     const line = extra.line ?? drafted.line;
@@ -229,7 +229,7 @@ export function registerScopes(app: FastifyInstance, deps: AdminDeps): void {
       body: html`${box ? focusBox(box) : ""}${err ? errorSummary([{ id: key, text: err }]) : ""}${postForm({
         action: P.scope(d.scope.id, `/${kind === "rename" ? "rename" : "describe"}`),
         csrf: ctx.csrf,
-        token: drafted.token ?? token,
+        token,
         children: html`${field({ id: key, label: kind === "rename" ? SCOPES.nameLabel : SCOPES.descLabel, help: kind === "rename" ? SCOPES.nameHelp : SCOPES.descHelp, ...(err ? { error: err } : {}), control: textControl(key, value, html` autocomplete="off"`) })}${actions(html`<button type="submit">${kind === "rename" ? SCOPES.renameButton : SCOPES.describeButton}</button>`, cancelLink(P.scope(d.scope.id), COMMON.cancel))}`,
       })}`,
     });

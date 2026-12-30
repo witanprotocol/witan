@@ -108,12 +108,11 @@ export function setupCodePage(ctx: AdminCtx, name: string, issued: SetupCodeIssu
 
 async function createPage(ctx: AdminCtx, extra: PageExtra = {}) {
   const [list, groups] = await Promise.all([ctx.services.accounts.list(ctx.actor, { page: 1 }), ctx.services.groups.list(ctx.actor)]);
-  const issued = list.forms["account.create"];
-  const drafted = await ctx.draft({ kind: "account.create", objectRef: CREATE_FORM_REF, token: issued, subject: ACCOUNTS.createH1 });
+  const token = list.forms["account.create"];
+  const drafted = await ctx.draft({ kind: "account.create", objectRef: CREATE_FORM_REF, token, subject: ACCOUNTS.createH1 });
   const kept = extra.kept ?? drafted.kept;
   const line = extra.line ?? drafted.line;
   const box = extra.box ?? drafted.box;
-  const token = drafted.token ?? issued;
   // The groups ticked in the post, or kept across a step-up (Quinn Q1).
   const posted = ctx.form?.withPrefix("g__") ?? Object.fromEntries((kept?.groups ?? []).map((g) => [g, "1"]));
   const nameValue = ctx.form?.get("name") ?? kept?.name ?? "";

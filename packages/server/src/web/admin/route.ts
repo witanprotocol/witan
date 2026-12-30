@@ -17,7 +17,7 @@ import {
   type FormKind,
   type FormToken,
   type KeptInput,
-  type WarningKey,
+  type Warned,
   DONE_KEYS,
 } from "../../admin/api.js";
 import { AdminAbort } from "../../admin/commit.js";
@@ -54,7 +54,7 @@ export interface PageExtra {
   box?: string;
   errors?: Partial<Record<FieldName, FieldErrorKey>>;
   kept?: KeptInput;
-  confirm?: { warning: WarningKey; token: FormToken; draftKey: DraftKey };
+  confirm?: Warned & { token: FormToken; draftKey: DraftKey };
   /** The line above the form after a step-up round trip. */
   line?: FormLine;
   status?: number;
@@ -102,10 +102,14 @@ export interface AdminCtx {
    * The draft a step-up kept for this form, its kind and object: the kept values, and the line to show (`stepped`, or `draft_expired` when `?draft=`
    * names none for this form). When the object changed since the draft was submitted, by what `token` (the one the page shows) is bound to, there are no
    * values and no line, only the box that says `subject` changed: every page shows it as its own (REQ-ADM-005 item 6). No form: the page takes no draft.
-   * On a POST shown again with a field error there is no draft, but the same check on the submitted form: when the object changed since, the box, and the
-   * submitted `token`, which the page shows instead of its new one, so that the next save is refused as stale (REQ-SEC-049).
+   * On a POST there is no draft, but the same check on the submitted form: when the object changed since, this throws, and `again` answers as stale.
    */
-  draft(form?: { kind: FormKind; objectRef: string; token: FormToken | undefined; subject: string }): Promise<{ kept?: KeptInput; line?: FormLine; box?: string; token?: FormToken }>;
+  draft(form?: { kind: FormKind; objectRef: string; token: FormToken | undefined; subject: string }): Promise<{ kept?: KeptInput; line?: FormLine; box?: string }>;
+  /**
+   * Shows a submitted form again with the admin's own entries, for them to correct; answers as stale at once when the object changed since the form was
+   * shown, so that no page asks for a correction to a form that can no longer be saved (REQ-SEC-049).
+   */
+  again<T>(extra: PageExtra, h: ResultHandlers<T>): Promise<FastifyReply>;
   /** Maps an `AdminResult` to its page (Uma 7.3). */
   result<T>(r: AdminResult<T>, h: ResultHandlers<T>): Promise<FastifyReply>;
 }
@@ -141,6 +145,9 @@ const isUnavailable = (e: unknown): boolean =>
   (e instanceof Error && e.name === "Unavailable");
 
 const pathOf = (req: FastifyRequest): string => req.url.split("?")[0] ?? "/admin";
+
+/** Thrown by `ctx.draft` on a POST when the object of the submitted form changed; only `ctx.again` catches it. */
+class FormMoved extends Error {}
 
 /** Where to sign in and come back to: only the path, never a query (it could carry a draft key). */
 const signinFor = (path: string): string => `/signin?return_to=${encodeURIComponent(path)}`;
@@ -259,8 +266,9 @@ function makeCtx(req: FastifyRequest, reply: FastifyReply, deps: AdminDeps, acto
       if (req.method === "POST") {
         const posted = ctx.form?.token as FormToken | undefined;
         if (!target?.token || !posted) return {};
-        const { subject, ...shown } = target;
-        return (await services.moved(actor, { ...shown, token: target.token, posted })) ? { box: STALE.changed(subject), token: posted } : {};
+        const { subject: _subject, ...shown } = target;
+        if (await services.moved(actor, { ...shown, token: target.token, posted })) throw new FormMoved();
+        return {};
       }
       const key = query["draft"];
       const stepped = query["stepped"] === "1";
@@ -270,6 +278,14 @@ function makeCtx(req: FastifyRequest, reply: FastifyReply, deps: AdminDeps, acto
       if (kept === null) return { line: "draft_expired" };
       if (kept === "changed") return target ? { box: STALE.changed(target.subject) } : {};
       return stepped ? { kept, line: "stepped" } : { kept };
+    },
+    async again(extra, h) {
+      try {
+        return await h.rerender(extra);
+      } catch (e) {
+        if (!(e instanceof FormMoved)) throw e;
+        return ctx.result({ kind: "stale", why: "changed" }, h);
+      }
     },
     async result(r, h) {
       const back = h.back ?? { href: "/admin", label: COMMON.backToOverview };
@@ -289,9 +305,9 @@ function makeCtx(req: FastifyRequest, reply: FastifyReply, deps: AdminDeps, acto
         case "no_factor":
           return ctx.fixed(403, FIXED.noFactor.h1, FIXED.noFactor.text, { href: "/account/factors", label: "Add a second factor" });
         case "confirm":
-          return h.rerender({ confirm: { warning: r.warning, token: r.token, draftKey: r.draftKey } });
+          return h.rerender({ confirm: r });
         case "invalid":
-          return h.rerender({ errors: r.fields, kept: r.input, status: 400 });
+          return ctx.again({ errors: r.fields, kept: r.input, status: 400 }, h);
         case "stale":
           // The page shows the current state, never the values of the stale submission (REQ-SEC-049, REQ-AUTHZ-044 item 6.3).
           ctx.form = null;

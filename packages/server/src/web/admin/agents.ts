@@ -4,13 +4,13 @@
 // the name an administrator gave it, else its website, else its client ID), never by the name it chose, which has its own labelled block after the facts
 // (decision #348, Kai F1, Uma M1); the path carries the registry entry's own reference. A website, a return address and the client ID are shown as text and never inside an attribute
 // (REQ-ADM-002 item 4) other than an accessible name, which the `html` tag escapes. An agent of identity level A3 or A4 carries the reason in a warning box, and a save that would widen it to
-// every shared scope goes through a warning page first (REQ-ADM-042).
+// shared scopes goes through a warning page first (REQ-ADM-042), which lists what the save opens there.
 import type { FastifyInstance } from "fastify";
 import { isDefaultCell, sameSelector, startingEffect } from "../../admin/prefill.js";
 import { ACCESS_OPTIONS, GRANT_ACTIONS, type AccessOption, type AgentDetail, type AgentRef, type AgentSummary, type FormToken, type GrantCell } from "../../admin/api.js";
 import { html, nameBlock, text, type Html } from "../html.js";
 import { forbiddenPage, notFoundPage } from "../layout.js";
-import { accessSummary, cellName, cellText, deniedPart, giveAgainField, matrixTable, parseCells, reachOf, rowKey, type CellNote } from "./access-matrix.js";
+import { accessSummary, cellName, cellText, deniedPart, giveAgainField, matrixTable, parseCells, reachOf, rowKey, sharedWideningText, type CellNote } from "./access-matrix.js";
 import { actions, cancelLink, choice, confirmBody, factsList, focusBox, hidden, postForm } from "./components.js";
 import { AGENTS, REFUSAL, STALE, WARNING } from "./copy.js";
 import type { AdminDeps } from "./index.js";
@@ -191,14 +191,14 @@ async function accessPage(ctx: AdminCtx, d: AgentDetail, mode: Mode, extra: Page
   const action = P.agent(a.ref, mode === "approve" ? "/approve" : "/access");
 
   // The warning step before a widening save or approval (REQ-ADM-042): everything posted is carried, with the new single-use token.
-  if (extra.confirm) {
-    const w = WARNING[extra.confirm.warning](n);
+  if (extra.confirm?.warning === "a3_a4_widening") {
+    const w = WARNING.a3_a4_widening(n);
     const carried = Object.entries(ctx.form?.fields ?? {}).map(([k, v]) => hidden(k, v));
     return ctx.page({
       h1: w.h1,
       section: SECTION,
       narrow: true,
-      body: html`${levelWarning(a)}<div class="warning"><strong>${w.lead}</strong> ${w.text}</div>${mode === "approve" ? html`<p>${AGENTS.notApprovedYet}</p>` : ""}${postForm({ action, csrf: ctx.csrf, token: extra.confirm.token, children: html`${carried}${actions(html`<button type="submit">${mode === "approve" ? AGENTS.approveButton : w.save}</button>`, cancelLink(`${action}?draft=${extra.confirm.draftKey}`, w.back))}` })}`,
+      body: html`${levelWarning(a)}<p>${AGENTS.sharedAllowH}</p><ul class="stack">${sharedWideningText(d, extra.confirm.shared).map((t) => html`<li>${t}</li>`)}</ul><div class="warning"><strong>${w.lead}</strong> ${w.text}</div><p>${AGENTS.nothingSaved}</p>${postForm({ action, csrf: ctx.csrf, token: extra.confirm.token, children: html`${carried}${actions(html`<button type="submit">${mode === "approve" ? AGENTS.approveButton : w.save}</button>`, cancelLink(`${action}?draft=${extra.confirm.draftKey}`, w.back))}` })}`,
     });
   }
   if (token === undefined && mode === "approve") {
@@ -211,7 +211,7 @@ async function accessPage(ctx: AdminCtx, d: AgentDetail, mode: Mode, extra: Page
 
   const sameCell = (x: GrantCell, y: GrantCell): boolean => rowKey(x.selector) === rowKey(y.selector) && x.action === y.action && x.effect === y.effect;
   const form = ctx.form;
-  const drafted: Drafted = extra.line === undefined && form === null ? await ctx.draft({ kind: mode === "approve" ? "agent.approve" : "agent.grants", objectRef: a.ref, token, subject: agentRef(a, true) }) : NONE;
+  const drafted: Drafted = extra.line === undefined ? await ctx.draft({ kind: mode === "approve" ? "agent.approve" : "agent.grants", objectRef: a.ref, token, subject: agentRef(a, true) }) : NONE;
   const box = extra.box ?? drafted.box;
   const line = extra.line ?? drafted.line;
   // The choices as posted, or as a step-up kept them (Quinn Q1), else as stored.
@@ -350,10 +350,7 @@ export function registerAgents(app: FastifyInstance, deps: AdminDeps): void {
           // the token is bound to, so an untouched cell is no input and a changed one is (REQ-AUTHZ-044 item 6.6, TC-AUTH-054 (i5), (i9g)).
           r = await ctx.services.agents.approve(ctx.actor, token as FormToken, ref(ctx), { access, cells, giveAgain });
           // Two choices for one cell disagree: the approval form again, bound to the entry's current state, with every choice kept (spec row 198, Remy I2).
-          if (r.kind === "refused" && r.reason === "conflicting_choices") {
-            const fresh = await load(ctx);
-            return fresh === null ? notFoundPage(ctx.reply) : accessPage(ctx, fresh, mode, { box: REFUSAL.conflicting_choices({}).text, status: 409 });
-          }
+          if (r.kind === "refused" && r.reason === "conflicting_choices") return ctx.again({ box: REFUSAL.conflicting_choices({}).text, status: 409 }, answer);
         }
       }
       return ctx.result(r, answer);

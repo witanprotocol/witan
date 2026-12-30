@@ -3,7 +3,7 @@
 // The admin input kept across a step-up (REQ-ADM-005 items 1 to 4, plan Task 3, Kai K4, M2): per page session by ID, 30 minutes, 20 drafts of 16 KiB at
 // most, no secret field, no reset tick, and gone when its page session is revoked or signs out.
 import { randomUUID } from "node:crypto";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { AdminActor, DraftKey, FormKind, FormToken, GroupId } from "../../src/admin/api.js";
 import { DraftStore, MAX_DRAFT_BYTES } from "../../src/admin/drafts.js";
 import { issueForm, type Bound } from "../../src/admin/forms.js";
@@ -31,6 +31,27 @@ describe("the draft store", () => {
     expect(drafts.get("s1", old)).not.toBeNull();
     c.advanceMinutes(1 / 60_000);
     expect(drafts.get("s1", old)).toBeNull();
+  });
+
+  it("discards an old draft by itself, with nobody asking for it (REQ-ADM-005 item 1, Kai L2)", () => {
+    vi.useFakeTimers();
+    try {
+      const c = clock();
+      const drafts = new DraftStore(c);
+      const stop = drafts.startPruning();
+      const held = (): number => (drafts as unknown as { bySession: Map<string, unknown> }).bySession.size;
+      drafts.keep("s1", "group.rename", "g1", { group_name: "Sales" }, {});
+      c.advanceMinutes(30);
+      vi.advanceTimersByTime(60_000);
+      expect(held()).toBe(1);
+      c.advanceMinutes(1);
+      vi.advanceTimersByTime(60_000);
+      expect(held()).toBe(0);
+      stop();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   // REQ-ADM-005 item 1 (Rex, Remy I1, Kai I2): a draft is keyed to its form, and the submit of that form discards it whatever the outcome.

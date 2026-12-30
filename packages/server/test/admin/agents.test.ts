@@ -5,7 +5,7 @@ import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { AccountServiceDeps } from "../../src/admin/accounts.js";
 import { agentDetail, approveAgent, blockAgent, giveAgentGrantAgain, listAgents, saveAgentGrants, unblockAgent } from "../../src/admin/agents.js";
-import type { AdminActor, AdminResult, AgentDetail, AgentRef, DraftKey, FormToken, GrantCell } from "../../src/admin/api.js";
+import type { AdminActor, AdminResult, AgentDetail, AgentRef, DraftKey, FormToken, GrantCell, ScopeId } from "../../src/admin/api.js";
 import { DraftStore, LOST_DRAFT_KEY } from "../../src/admin/drafts.js";
 import { issueForm } from "../../src/admin/forms.js";
 import { createScope, NEW_SCOPE_REF } from "../../src/admin/scopes.js";
@@ -637,15 +637,30 @@ describe("the agents section", () => {
   it("an A3 widening to org asks to confirm first; the confirmed POST saves, and one after a change in between is stale", async () => {
     const { c, ref } = await approved({ redirects: ["http://localhost:9000/cb"] });
     const first = await saveAgentGrants(d, a, await form(ref, "agent.grants"), ref, { cells: [allow("org", "read")] });
-    expect(first).toMatchObject({ kind: "confirm", warning: "a3_a4_widening" });
+    expect(first).toMatchObject({ kind: "confirm", warning: "a3_a4_widening", shared: { allowed: [allow("org", "read")], noLongerDenied: [] } });
     expect(await grants(c)).not.toContain("org:read:allow");
     expect(await saveAgentGrants(d, a, first.kind === "confirm" ? first.token : ("" as FormToken), ref, { cells: [allow("org", "read")] })).toEqual({ kind: "done", line: "access_saved" });
     expect(await grants(c)).toContain("org:read:allow");
 
     const again = await saveAgentGrants(d, a, await form(ref, "agent.grants"), ref, { cells: [allow("groups", "read")] });
-    expect(again).toMatchObject({ kind: "confirm" });
+    // Only what is new: read on org is allowed already.
+    expect(again).toMatchObject({ kind: "confirm", shared: { allowed: [allow("groups", "read")], noLongerDenied: [] } });
     await saveAgentGrants(d, a, await form(ref, "agent.grants"), ref, { cells: [unset("org", "read")] });
     expect(await saveAgentGrants(d, a, again.kind === "confirm" ? again.token : ("" as FormToken), ref, { cells: [allow("groups", "read")] })).toMatchObject({ kind: "stale", why: "changed" });
+  });
+
+  it("the warning lists every allow the save adds and every deny it removes on shared scopes, single ones included, and nothing private or unchanged (REQ-ADM-042)", async () => {
+    const { c, ref } = await approved({ redirects: ["http://localhost:9000/cb"] });
+    await store(c, "org", "read", "deny");
+    await store(c, "org", "propose", "deny");
+    await store(c, "groups", "propose", "allow");
+    const made = await createScope(d, a, await issueForm(pool(), a.pageSessionId, "scope.create", NEW_SCOPE_REF, {}), { name: uniq("Scope"), group: { newName: uniq("Group") } });
+    const one = { kind: "scope" as const, scopeId: (made.kind === "done" ? made.value?.id : undefined) as ScopeId };
+    const inOne = { selector: one, action: "read" as const, effect: "allow" as const };
+    const cells = [allow("org", "read"), unset("org", "propose"), allow("groups", "propose"), deny("groups", "delete"), inOne, unset("private", "delete")];
+    const r = await saveAgentGrants(d, a, await form(ref, "agent.grants"), ref, { cells });
+    expect(r).toMatchObject({ kind: "confirm", shared: { allowed: expect.arrayContaining([allow("org", "read"), inOne]), noLongerDenied: expect.arrayContaining([deny("org", "read"), deny("org", "propose")]) } });
+    expect(r.kind === "confirm" && r.warning === "a3_a4_widening" ? [r.shared.allowed.length, r.shared.noLongerDenied.length] : r).toEqual([2, 2]);
   });
 
   it.each([
@@ -664,7 +679,7 @@ describe("the agents section", () => {
     const before = (await records(s.c)).length;
     const token = await form(s.ref, "agent.approve");
     const first = await approveAgent(d, a, token, s.ref, input);
-    expect(first).toMatchObject({ kind: "confirm", warning: "a3_a4_widening" });
+    expect(first).toMatchObject({ kind: "confirm", warning: "a3_a4_widening", shared: { allowed: [allow(stored.startsWith("org") ? "org" : "groups", "read")], noLongerDenied: [] } });
     expect(await statusOf(s.c)).toBe("new");
     expect(await grants(s.c)).toEqual([]);
     expect(await records(s.c)).toHaveLength(before);

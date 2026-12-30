@@ -153,7 +153,7 @@ async function confirmPage(ctx: AdminCtx, spec: ConfirmSpec, d: AccountDetail, e
     ...(extra.status ? { status: extra.status } : {}),
     body: html`${box ? focusBox(box) : ""}${errorSummary(problems)}${confirmBody({
       consequences: spec.body(name, d),
-      form: { action: P.account(a.handle, `/${spec.slug}`), csrf: ctx.csrf, token: drafted.token ?? token, label: spec.button, ...(spec.danger ? { danger: true } : {}), ...(spec.fields ? { fields: spec.fields(ctx, d, withKept) } : {}) },
+      form: { action: P.account(a.handle, `/${spec.slug}`), csrf: ctx.csrf, token, label: spec.button, ...(spec.danger ? { danger: true } : {}), ...(spec.fields ? { fields: spec.fields(ctx, d, withKept) } : {}) },
       cancelHref: back.href,
       ...(spec.cancel ? { cancelLabel: spec.cancel } : {}),
     })}`,

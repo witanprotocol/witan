@@ -78,7 +78,7 @@ export class DraftStore {
     }
     if (Buffer.byteLength(JSON.stringify(kept), "utf8") > MAX_DRAFT_BYTES) return null;
     const now = this.clock.now().getTime();
-    this.prune(now);
+    this.prune();
     const drafts = this.bySession.get(sessionId) ?? new Map<string, Draft>();
     if (drafts.size >= MAX_DRAFTS_PER_SESSION) return null;
     const key = randomToken();
@@ -123,7 +123,15 @@ export class DraftStore {
     for (const id of sessionIds) this.bySession.delete(id);
   }
 
-  private prune(now: number): void {
+  /** Discards old drafts every minute, so that input is gone after 30 minutes on a quiet server too (item 1). Returns the stop. */
+  startPruning(): () => void {
+    const timer = setInterval(() => this.prune(), 60_000);
+    timer.unref();
+    return () => clearInterval(timer);
+  }
+
+  private prune(): void {
+    const now = this.clock.now().getTime();
     for (const [sessionId, drafts] of this.bySession) {
       for (const [key, d] of drafts) if (now - d.at > DRAFT_TTL_MS) drafts.delete(key);
       if (drafts.size === 0) this.bySession.delete(sessionId);
