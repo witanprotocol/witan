@@ -61,7 +61,7 @@ class RejectRefused extends Error {
   }
 }
 
-const privateState = (row: SealedRow): WrapState => ({ status: "private", scopeKind: "private", scopeId: row.scopeId, writerHandle: row.writerHandle, targetScopeId: null });
+export const privateState = (row: SealedRow): WrapState => ({ status: "private", scopeKind: "private", scopeId: row.scopeId, writerHandle: row.writerHandle, targetScopeId: null });
 
 // ---- The cascade (REQ-SEC-051) ----------------------------------------------------------------------------------------------------------------
 

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
-// Registers the three tools on a per-request MCP server (REQ-TOOL-001 to 005, 013). The SDK is given the published schemas for `tools/list` and a
+// Registers the tools on a per-request MCP server (REQ-TOOL-001 to 005, 013). The SDK is given the published schemas for `tools/list` and a
 // pass-through validator for calls: validation, its error shape and its fixed message are ours (REQ-TOOL-006), so the SDK's own argument errors,
 // which name properties and values, never reach a caller. Tool order and descriptions are static, so `tools/list` is the same for every caller.
 import { readFileSync } from "node:fs";
@@ -14,6 +14,7 @@ import { UNAVAILABLE, toCallToolResult, type ToolOutcome } from "./result.js";
 import { brainSearch } from "./search.js";
 import { ANNOTATIONS, TOOL_NAMES, descriptionOf, publishedSchemas, validOutput, type ToolName } from "./schemas.js";
 import type { ToolDeps } from "./shared.js";
+import { brainWithdraw } from "./withdraw.js";
 
 /** Per request: who is calling, and whether the context turned out to be no longer valid (the endpoint then answers HTTP 401, REQ-TOOL-013). */
 export interface RequestState {
@@ -30,6 +31,7 @@ const RUN: Record<ToolName, (d: ToolDeps, t: TokenContext, args: unknown) => Pro
   brain_search: brainSearch,
   brain_get: brainGet,
   brain_propose: brainPropose,
+  brain_withdraw: brainWithdraw,
 };
 
 /**

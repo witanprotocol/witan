@@ -12,13 +12,14 @@ const ROOT = new URL("../../../../", import.meta.url).pathname;
 const file = (rel: string): Record<string, unknown> => JSON.parse(readFileSync(join(ROOT, "schemas", rel), "utf8")) as Record<string, unknown>;
 
 describe("REQ-TOOL-001: the tool set, order and annotations", () => {
-  it("offers the three tools of this slice in a fixed order", () => {
-    expect([...TOOL_NAMES]).toEqual(["brain_remember", "brain_search", "brain_get", "brain_propose"]);
+  it("offers the tools built so far in a fixed order", () => {
+    expect([...TOOL_NAMES]).toEqual(["brain_remember", "brain_search", "brain_get", "brain_propose", "brain_withdraw"]);
   });
   it("carries the annotations of the table", () => {
     expect(ANNOTATIONS.brain_remember).toEqual({ readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false });
     expect(ANNOTATIONS.brain_search).toEqual({ readOnlyHint: true, openWorldHint: false });
     expect(ANNOTATIONS.brain_get).toEqual({ readOnlyHint: true, openWorldHint: false });
+    expect(ANNOTATIONS.brain_withdraw).toEqual({ readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false });
   });
 });
 
@@ -85,12 +86,14 @@ describe("REQ-TOOL-003: published schemas are self-contained and equivalent to t
     ],
   };
   INPUTS.brain_propose = [{ item_id: "iv_1", target_scope_id: "sc_2" }, { item_id: "iv_1" }, { target_scope_id: "sc_2" }, { item_id: "", target_scope_id: "sc_2" }, { item_id: "iv_1", target_scope_id: "sc_2", extra: 1 }, { item_id: 1, target_scope_id: "sc_2" }, null, "x"];
+  INPUTS.brain_withdraw = [{ item_id: "iv_1" }, {}, { item_id: "" }, { item_id: "iv_1", reason: "r" }, { item_id: 1 }, null, "x"];
   const OUTPUTS: Partial<Record<ToolName, unknown[]>> & Record<"brain_remember" | "brain_get" | "brain_search", unknown[]> = {
     brain_remember: [{ item }, { item: { ...item, status: "withheld" } }, { error: { code: "not_found", message: "m" } }, { error: { code: "other", message: "m" } }, { item, extra: 1 }, {}, { item: { ...item, trust_level: "reviewed" } }],
     brain_get: [{ item }, { item: { ...item, status: "pending" } }, { error: { code: "unavailable", message: "m" } }, { item: { ...item, scope: { ...item.scope, name: "Other" } } }, { error: {} }],
     brain_search: [{ results: [item] }, { results: [] }, { results: [item], next_cursor: "c" }, { results: [item], next_cursor: "" }, { results: [], total: 3 }, { error: { code: "invalid_input", message: "m" } }, {}],
   };
   OUTPUTS.brain_propose = [{ item: { ...item, status: "pending" } }, { error: { code: "invalid_state", message: "m" } }, { item, extra: 1 }, {}];
+  OUTPUTS.brain_withdraw = [{ item }, { error: { code: "invalid_state", message: "m" } }, { item, extra: 1 }, {}];
   for (const t of TOOL_NAMES) {
     const ins = INPUTS[t] ?? [];
     const outs = OUTPUTS[t] ?? [];

@@ -7,24 +7,24 @@
 import { failureClass } from "../authz/context.js";
 import { checkVersion } from "../authz/pep.js";
 import { KeyServiceUnavailable } from "../crypto/key-service.js";
-import { loadSealedRows, loadVersionLinks, loadVersionMeta } from "../items/store.js";
+import { loadVersionLinks, loadVersionMeta } from "../items/store.js";
 import { recordedScope, record } from "../items/read-log.js";
 import { openVersions } from "../items/sealing.js";
 import type { TokenContext } from "../oauth/tokens.js";
 import { INVALID_INPUT, NOT_FOUND, UNAVAILABLE, success, type ToolOutcome } from "./result.js";
 import { validInput } from "./schemas.js";
-import { establish, renderItems, reporterOf, unchangedOf, type ToolDeps } from "./shared.js";
+import { establish, renderItems, reporterOf, rowsOf, unchangedOf, type ToolDeps } from "./shared.js";
 import { WIRE_STATUSES } from "./wire.js";
 
-/** A keyring call that failed. Only the class matters: `brainGet` answers `unavailable` for it, and for nothing else after the permit. */
-class KeyringFailure extends Error {
+/** A keyring call that failed. Only the class matters: `brainGet` and `brainWithdraw` answer `unavailable` for it. */
+export class KeyringFailure extends Error {
   constructor(readonly why: unknown) {
     super("");
   }
 }
 
 /** The keyring store with every call turned into `KeyringFailure` when it throws, so a keyring failure can be told from an item store failure. */
-function unavailableOnFailure<R extends object>(ring: R): R {
+export function unavailableOnFailure<R extends object>(ring: R): R {
   return new Proxy(ring, {
     get(target, prop, receiver) {
       const member: unknown = Reflect.get(target, prop, receiver);
@@ -67,7 +67,7 @@ export async function brainGet(d: ToolDeps, token: TokenContext, args: unknown):
     // service, the keyring (every call through `keyring` below), the read log and the commit. Anything else, the item store included, is NOT_FOUND.
     const keyring = unavailableOnFailure(d.ring);
     const deps: ToolDeps = { ...d, ring: keyring };
-    const opened = await openVersions([permit], { keys: d.keys, ring: keyring, loadRows: (ids) => loadSealedRows(ctx.client, ids), report: reporterOf(deps, ctx), unchanged: unchangedOf(deps) });
+    const opened = await openVersions([permit], { keys: d.keys, ring: keyring, loadRows: rowsOf(d, ctx), report: reporterOf(deps, ctx), unchanged: unchangedOf(deps) });
     const body = opened.opened.get(permit.id);
     if (!body) return NOT_FOUND;
 

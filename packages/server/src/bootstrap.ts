@@ -86,6 +86,8 @@ export async function createServer(
     wrapPdp?: ToolDeps["context"]["wrapPdp"];
     /** The named points of a version transition, for the test build's fault seam (Task 16). Never set by the release entry point. */
     transitionStep?: NonNullable<ToolDeps["transition"]>["step"];
+    /** The named point of a read between its rows and their wraps, for the test build's fault seam (`read_before_wrap_lookup`). Never set by the release entry point. */
+    readStep?: ToolDeps["readStep"];
     /** The named point inside a verified factor check, for the test build's fault seam (`after_factor_verified`). Never set by the release entry point. */
     guardStep?: (name: GuardStep) => Promise<void> | void;
     /** Test build only: wraps the account record store the routes read through (decision #287's fault). The release entry point passes none. */
@@ -250,6 +252,8 @@ export async function createServer(
   const changePool = createPool(runtime, { max: 2, connectionTimeoutMs: 1000, statementTimeoutMs: 2000 });
   const tools: ToolDeps = {
     changePool,
+    audit,
+    ...(extra.readStep ? { readStep: extra.readStep } : {}),
     transition: { pool: transitionPool, bounds: cfg.transition, report: makeIntegrityReporter({ pool, ring, clock }), ...(extra.transitionStep ? { step: extra.transitionStep } : {}) },
     context: {
       pool,
