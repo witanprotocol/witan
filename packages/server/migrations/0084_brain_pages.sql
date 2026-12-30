@@ -167,6 +167,8 @@ create or replace function witan_source_rows(ids text[]) returns setof version_s
 $$;
 drop function witan_own_listed_scopes(text[]);
 drop table version_listed_scopes;
-delete from readlog.entries where kind = 'listed';
+do $$ begin
+  if to_regclass('readlog.entries') is not null then delete from readlog.entries where kind = 'listed'; end if;
+end $$;
 alter table if exists readlog.entries drop constraint if exists entries_kind_check;
 alter table if exists readlog.entries add constraint entries_kind_check check (kind in ('read', 'request'));
