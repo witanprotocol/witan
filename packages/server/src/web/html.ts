@@ -117,12 +117,12 @@ export function markerNote(count: number): Html {
 /** A field a person or an agent wrote (an item's title, content, label, a citation's title; the content is the `pre`), in the written voice: serif, inside its own element. */
 export const written = (shown: Html, tag: "span" | "pre" = "span"): Html => (tag === "pre" ? html`<pre class="content written">${shown}</pre>` : html`<span class="written">${shown}</span>`);
 
-/** A name an agent chose for itself (REQ-PRIN-013): italic serif, bidi isolated, inside its own element. It is shown only after the server's own label. */
 /** A version's title as its link and heading. One stored with nothing to see (before REQ-ITEM-044) gets the server's words first; its markers stay (REQ-SEC-078). */
 export const titleHtml = (show: (s: string) => Html, title: string): Html => {
   const shown = written(show(title));
   return hasVisibleChar(title) ? shown : html`<span class="muted">No visible title</span> ${shown}`;
 };
+/** A name an agent chose for itself (REQ-PRIN-013): italic serif, bidi isolated, inside its own element. It is shown only after the server's own label. */
 export const chosen = (shown: Html): Html => html`<bdi class="chosen">${shown}</bdi>`;
 
 /** The name an agent chose for itself, behind the server's label in a block of its own, last, with no quote characters (#93). Every page that shows such a name uses it. */

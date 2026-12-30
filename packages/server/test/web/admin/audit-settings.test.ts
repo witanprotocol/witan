@@ -97,8 +97,8 @@ describe("audit log (wireframe 19)", () => {
     const t = textOf((await a.get("/admin/audit", "admin")).body);
     expect(t).not.toContain("did:");
     expect(t).toContain("sam, Witan rejected a version in Sales.");
-    expect(t).toContain("Witan returned a waiting version in Finance to its writer, because one of its sources was removed.");
-    expect(t).toContain("Witan returned waiting versions in the scopes Finance and Sales to their writers, because a source of each was removed.");
+    expect(t).toContain("Witan returned a waiting version in Finance to its writer, because one of its sources is no longer available.");
+    expect(t).toContain("Witan returned waiting versions in the scopes Finance and Sales to their writers, because a source of each is no longer available.");
     expect(t).toContain("UTC Witan Witan returned a waiting version in Finance to its writer, because of a rollback.");
     expect(t).toContain("Witan returned versions or scopes you cannot see, because a source is no longer available.");
     expect(t).not.toMatch(/cannot see[^.]*(Finance|waiting version)/);

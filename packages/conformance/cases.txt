@@ -169,6 +169,7 @@ TC-AUTH TC-AUTH-034 the release image carries no test-only component TC-AUTH-034
 TC-AUTH TC-AUTH-035 signing-key rotation and compromise TC-AUTH-035 [not built yet: signing-key rotation and revocation actions (REQ-SEC-067)]
 TC-AUTH TC-AUTH-036 the harness trust anchor is not trusted for the identity provider or the key provider TC-AUTH-036 (a) [not built yet: external OIDC sign-in (REQ-SEC-068 item 3, TC-AUTH-036 a)]
 TC-AUTH TC-AUTH-036 the harness trust anchor is not trusted for the identity provider or the key provider TC-AUTH-036 (b) a remote key provider on the harness host
+TC-AUTH TC-AUTH-062 sign-in through a blocked agent TC-AUTH-062 [not built yet: the signed-out comparison (a), the approval posted from an earlier page (c), the code and refresh token from before the block (e) and the unblock page's new host (f) are not automated here; TC-AUTH-054 (h) runs the refusal, access_denied and the reset]
 TC-AUTH admin page clauses of earlier cases TC-AUTH-011 admin revoke: after dave revokes alice's sessions on the admin page the next request in ctx(alice, claude) is refused (REQ-SEC-013, 016)
 TC-AUTH admin page clauses of earlier cases TC-AUTH-013 admin page: dave sees the new agent on the admin page, with the status new (REQ-AUTHZ-012)
 TC-AUTH admin page clauses of earlier cases TC-AUTH-030 (c), (g) account comparison and audit: dave's re-enable leaves erin's factors, roles and groups as they were and creates no account, and is in the audit log; the re-enable with no session or with erin's own session is refused (REQ-SEC-062 items 1 and 4)
