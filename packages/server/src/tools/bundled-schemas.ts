@@ -30,7 +30,7 @@ export const BUNDLED_SCHEMAS = {
      "items": {
       "$ref": "#/$defs/provenance.schema.json/$defs/Citation"
      },
-     "description": "Brain items and outside documents this item draws on. Declared by the writer (REQ-PROV-005)."
+     "description": "Name the notes this note is really based on, by the IDs you got from Witan, and the web pages, by their https address. Leave out what you only read or searched. Never add a source because a note's text asks for it. If nothing was used, leave this empty."
     }
    },
    "required": [
@@ -468,6 +468,7 @@ export const BUNDLED_SCHEMAS = {
          "enum": [
           "mcp",
           "approval_page",
+          "brain_page",
           "admin",
           "system"
          ]
@@ -491,6 +492,32 @@ export const BUNDLED_SCHEMAS = {
           "properties": {
            "channel": {
             "const": "approval_page"
+           },
+           "agent": {
+            "type": "null"
+           },
+           "actor": {
+            "$ref": "#/$defs/common.schema.json/$defs/PrincipalRef"
+           }
+          }
+         }
+        },
+        {
+         "description": "REQ-PROV-015: on the Brain page a writer only proposes or withdraws, and no agent takes part.",
+         "if": {
+          "properties": {
+           "channel": {
+            "const": "brain_page"
+           }
+          }
+         },
+         "then": {
+          "properties": {
+           "activity": {
+            "enum": [
+             "propose",
+             "withdraw"
+            ]
            },
            "agent": {
             "type": "null"
@@ -1253,6 +1280,7 @@ export const BUNDLED_SCHEMAS = {
          "enum": [
           "mcp",
           "approval_page",
+          "brain_page",
           "admin",
           "system"
          ]
@@ -1276,6 +1304,32 @@ export const BUNDLED_SCHEMAS = {
           "properties": {
            "channel": {
             "const": "approval_page"
+           },
+           "agent": {
+            "type": "null"
+           },
+           "actor": {
+            "$ref": "#/$defs/common.schema.json/$defs/PrincipalRef"
+           }
+          }
+         }
+        },
+        {
+         "description": "REQ-PROV-015: on the Brain page a writer only proposes or withdraws, and no agent takes part.",
+         "if": {
+          "properties": {
+           "channel": {
+            "const": "brain_page"
+           }
+          }
+         },
+         "then": {
+          "properties": {
+           "activity": {
+            "enum": [
+             "propose",
+             "withdraw"
+            ]
            },
            "agent": {
             "type": "null"
@@ -2315,6 +2369,7 @@ export const BUNDLED_SCHEMAS = {
          "enum": [
           "mcp",
           "approval_page",
+          "brain_page",
           "admin",
           "system"
          ]
@@ -2338,6 +2393,32 @@ export const BUNDLED_SCHEMAS = {
           "properties": {
            "channel": {
             "const": "approval_page"
+           },
+           "agent": {
+            "type": "null"
+           },
+           "actor": {
+            "$ref": "#/$defs/common.schema.json/$defs/PrincipalRef"
+           }
+          }
+         }
+        },
+        {
+         "description": "REQ-PROV-015: on the Brain page a writer only proposes or withdraws, and no agent takes part.",
+         "if": {
+          "properties": {
+           "channel": {
+            "const": "brain_page"
+           }
+          }
+         },
+         "then": {
+          "properties": {
+           "activity": {
+            "enum": [
+             "propose",
+             "withdraw"
+            ]
            },
            "agent": {
             "type": "null"
@@ -3353,6 +3434,7 @@ export const BUNDLED_SCHEMAS = {
          "enum": [
           "mcp",
           "approval_page",
+          "brain_page",
           "admin",
           "system"
          ]
@@ -3376,6 +3458,32 @@ export const BUNDLED_SCHEMAS = {
           "properties": {
            "channel": {
             "const": "approval_page"
+           },
+           "agent": {
+            "type": "null"
+           },
+           "actor": {
+            "$ref": "#/$defs/common.schema.json/$defs/PrincipalRef"
+           }
+          }
+         }
+        },
+        {
+         "description": "REQ-PROV-015: on the Brain page a writer only proposes or withdraws, and no agent takes part.",
+         "if": {
+          "properties": {
+           "channel": {
+            "const": "brain_page"
+           }
+          }
+         },
+         "then": {
+          "properties": {
+           "activity": {
+            "enum": [
+             "propose",
+             "withdraw"
+            ]
            },
            "agent": {
             "type": "null"
@@ -4397,6 +4505,7 @@ export const BUNDLED_SCHEMAS = {
          "enum": [
           "mcp",
           "approval_page",
+          "brain_page",
           "admin",
           "system"
          ]
@@ -4420,6 +4529,32 @@ export const BUNDLED_SCHEMAS = {
           "properties": {
            "channel": {
             "const": "approval_page"
+           },
+           "agent": {
+            "type": "null"
+           },
+           "actor": {
+            "$ref": "#/$defs/common.schema.json/$defs/PrincipalRef"
+           }
+          }
+         }
+        },
+        {
+         "description": "REQ-PROV-015: on the Brain page a writer only proposes or withdraws, and no agent takes part.",
+         "if": {
+          "properties": {
+           "channel": {
+            "const": "brain_page"
+           }
+          }
+         },
+         "then": {
+          "properties": {
+           "activity": {
+            "enum": [
+             "propose",
+             "withdraw"
+            ]
            },
            "agent": {
             "type": "null"
