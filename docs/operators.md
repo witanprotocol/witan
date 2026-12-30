@@ -127,64 +127,91 @@ Recovery codes are shown once, when a holder binds the first second factor. Keep
 
 `witan backup` is the backup of a Witan deployment. It writes two files, first the item store and then the keyring, and seals each one to a public key while it is being written, so nothing is on disk in the open. It leaves out the search index and the read log; the server makes both again. **A copy of the whole database volume is not a backup**: it holds the words of every live item and the read log in plain form, both stores in one file, and nothing deletes it in time. Such a copy has one use, as the way back during an upgrade (see "Upgrading from one alpha to the next"). The same goes for a snapshot of the disk or the virtual machine that holds the volume.
 
-**Three things you need to get a brain back, kept in three places:**
+It runs in its own compose service, `backup`, which is not part of `up`: each run starts a container, does one thing and ends. Only that service can write to the backup folder. The server cannot, so whoever takes over the server cannot delete or replace the backups in it.
+
+**Four things you need to get a brain back.** Keep the first three in three places:
 
 | What | Where | Without it |
 |---|---|---|
 | The backup files | off this host | the data is lost |
 | The key file `witan-kek` | an offline copy, apart from the backup files | nobody can read the loaded data; the key file is **not** in the backup |
 | The private key of the backup | off this host, apart from the backup files | the backup files cannot be opened |
+| Your settings, `deploy/compose/.env` | with the key file: it holds passwords | you write it again, see below |
+
+If `deploy/compose/.env` is lost, write it again. `WITAN_PUBLIC_BASE_URL` (and `WITAN_HOSTNAME`) must be the same address as before, or every passkey stops working and agents must be connected again. The three passwords may be new ones. Also note which compose files and project name you start with, your ports, proxy settings (`WITAN_BIND`, `WITAN_PROXY_*`, `WITAN_TRUSTED_PROXIES`) and the backup settings.
 
 ### Setting it up
 
+The settings go in `deploy/compose/.env`:
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `WITAN_BACKUP_RECIPIENT` | none | The public key (`age1...`, one key) that every backup is sealed to. Without it `witan backup` refuses to run; it also refuses a private key. |
+| `WITAN_ERASURE_BOUND_DAYS` | `30` | How many days a keyring backup may exist, from 1 to 90 (see the next section). |
+| `WITAN_BACKUPS_DIR` | `./backups` | The folder for the files, relative to `deploy/compose`. One folder per deployment: a run deletes unfinished and expired files by their names, those of another deployment included. |
+
 1. On a machine that is not the server, make a key pair with [`age`](https://age-encryption.org) 1.3 or newer: `age-keygen -pq -o witan-backup.key`. The file is the private key; keep it off the server. The command prints the public key, which starts with `age1`.
-2. Put the public key in `deploy/compose/.env`: `WITAN_BACKUP_RECIPIENT=age1...` (one key). The command refuses to run without it, and refuses a private key.
-3. Make the folder for the files. It is `deploy/compose/backups`, or the folder `WITAN_BACKUPS_DIR` names, and must not be on the database volume. On Linux the user of the server (uid 1000) must be able to write in it: `mkdir -p deploy/compose/backups && sudo chown 1000:1000 deploy/compose/backups && sudo chmod 700 deploy/compose/backups`.
-4. Start the stack again with your compose files, so that the server container has the key and the folder, and make the first backup: `docker compose -f deploy/compose/compose.yaml exec -T witan witan backup`.
-5. Run it every day from the scheduler of the host. The server does not schedule it. A line for `cron`, with your own path and project name:
+2. Put the public key in `deploy/compose/.env` as `WITAN_BACKUP_RECIPIENT`.
+3. Make the folder for the files. It must not be on the database volume. On Linux the user of the service (uid 1000) must be able to write in it: `mkdir -p deploy/compose/backups && sudo chown 1000:1000 deploy/compose/backups && sudo chmod 700 deploy/compose/backups`.
+4. Make the first backup, with your compose files and project name:
+
+   ```sh
+   docker compose -f deploy/compose/compose.yaml run --rm --no-deps -T backup
+   ```
+
+5. Run it every day from the scheduler of the host. The server does not schedule it. A line for `cron`, with your own path, compose files and project name:
 
    ```
-   15 3 * * * cd /srv/witan && COMPOSE_PROJECT_NAME=compose docker compose -f deploy/compose/compose.yaml exec -T witan witan backup
+   15 3 * * * cd /srv/witan && COMPOSE_PROJECT_NAME=compose docker compose -f deploy/compose/compose.yaml run --rm --no-deps -T backup
    ```
 
-   If the runs are further apart than a day, say so: `witan backup --every-hours 168` for once a week.
+   Keep `run` as it is and do not use `exec`: a run deletes old keyring files also while the server or the database is down. If the runs are further apart than a day, say so, for example once a week: `... run --rm --no-deps -T backup witan backup --every-hours 168`. The command warns when the last backup is older than that.
 
-6. Copy the new files off the host after each run, and watch the exit status. Anything but 0 needs you: the message says what failed, and a failure is never silent, the first one included. The files get their final names only when both are whole; a failed run leaves none of its own behind.
-7. **Test it.** Load a backup on another machine with your offline copy of the key file, as below, and read a note. Do this once now and again after each upgrade. A backup that was never loaded is a hope.
+6. Copy the new files off the host after each run, and watch the exit status. Anything but 0 needs you: the message says what failed. The files get their final names only when both are whole; a failed run leaves none of its own behind. Do not rename the files. Each run prints the SHA-256 of both files: keep that output somewhere else than the files, and you can tell later whether a file was changed, even by someone who has the key file.
+7. **Test it.** Load a backup on another machine with your offline copy of the key file, as below, and read a note. Do this once now and again after each upgrade. A backup that was never loaded is a hope. **Then take the test away again**: it is a full copy of the brain with its keyring, and it counts under the erasure bound. On that machine run `docker compose -f deploy/compose/compose.yaml down -v`, and delete the backup files, `deploy/compose/secrets/witan-kek` and the private key.
 
-The server keeps running during a backup.
+The server keeps running during a backup. Keep the clock of the host in sync: the ages of the files go by it.
+
+**A database of your own over TLS.** The tools of the backup trust the same certificate authorities as the server. If you name a private one with `NODE_EXTRA_CA_CERTS`, give the `backup` service that setting and the file too.
 
 ### How long a keyring backup may live (REQ-CRYPT-061)
 
 Witan erases by destroying a key. A backup of the keyring still holds that key, so an erased item is really gone only when the last keyring backup from before the erasure is gone. `WITAN_ERASURE_BOUND_DAYS` sets the longest life of a keyring backup: 30 days by default, 90 at most; the admin page shows it. `witan backup` deletes a keyring file that is past the bound, or would pass it before the next run. It does so first, even when the backup then fails. It goes by the start time in the file name, not by the date of the file, so do not rename the files: it cannot judge a renamed one, says so, and exits with an error. A bound you raise later does not apply to files made earlier.
 
 - **If backups keep failing, the last keyring file is still deleted at its bound.** From then on a lost database cannot be recovered. This is why every failure needs attention at once.
-- **Copies you moved off the host are yours to destroy.** The command sees only its own folder, and prints the date by which every copy of the keyring file must be gone. Give the other place a rule that deletes `witan-keyring-*` in time.
-- **Anything else that holds the keyring counts as a keyring backup** under the same bound: a database replica that is no longer in use, a write-ahead log archive, a `pg_dump` of your own, a copy or snapshot of the volume.
-- The files `witan-items-*` hold no key. The command never deletes them; remove old ones when you like. Without a keyring file that is not older, they open nothing.
+- **A clock that jumps ahead does the same.** The command cannot tell a wrong clock from missed runs, and keeping the file would break the date you gave for an erasure. When the newest keyring file is deleted long after its bound, it says "every keyring backup here was past its bound" and exits with an error, also when the new backup worked. Check the clock, then run it again.
+- **Copies you moved off the host are yours to destroy.** The command sees only its own folder, without the folders in it, and prints the date by which every copy of the keyring file must be gone. Give the other place a rule that deletes `witan-keyring-*` in time, by the clock of that place and not of this host. The command names a link or a copy under a changed name in its folder but does not delete it.
+- **Anything else that holds the keyring counts as a keyring backup** under the same bound: a database replica that is no longer in use, a write-ahead log archive, a `pg_dump` of your own, a copy or snapshot of the volume, a deployment a backup was loaded into as a test.
+- **When you retire a deployment, destroy its keyring files by hand.** Once the runs stop, nothing deletes them.
+- **The files `witan-items-*` are never deleted by the command, and they can fill the disk.** With a full folder every backup fails, and at the bound the last keyring file goes too. They hold no key, and one without a keyring file that is not older opens nothing, so delete those past the bound, for example every day after the backup: `sudo find deploy/compose/backups -name 'witan-items-*.age' -mtime +30 -delete`.
 
-Sealing to a public key hides what is in a file. **It does not prove who made it**: anyone who has the public key can make a file that opens. Protect the place where the files are kept, and load only files you know to be yours.
+**Who can make a file that loads.** The public key only hides what is in a file. Inside, every file carries a tag made with your key file, and `witan load` refuses a file without the right tag before anything reaches the database. There is no way to skip this check. So someone who can only write to the backup folder or to your copies cannot slip you a backup of their own. Two limits:
+
+- **It does not protect against someone who has the key file.** The running server has it. After the server or its host was taken over, load only a backup from before that: the later ones can hold what the attacker put into the live database, and loading a backup runs the SQL in it with the rights of the database owner.
+- **An old backup stays genuine.** Someone can put an old pair in place of the new one. `witan load` prints when both files were made, and refuses a file whose name says something else; check that the times are the ones you expect.
 
 ### Loading a backup
 
-Use the release that made the backup. The database must be new and empty, and the server must not have been started on it: a server that starts on an empty volume makes a new key. Read "After a restore" below first; it names one thing to do before the old deployment goes.
+Use the release that made the backup; `witan load` refuses another one and names the right one. The database must be new and empty, and the server must not have been started on it: a server that starts on an empty volume makes a new key. Read "After a restore" below first; it names one thing to do before the old deployment goes.
 
 1. Check out the release, put `deploy/compose/.env` in place, and put the copy of the key file back as `deploy/compose/secrets/witan-kek`. On Linux: `sudo install -o 1000 -g 1000 -m 0400 <the copy> deploy/compose/secrets/witan-kek`.
-2. Put the two files of one run in the backup folder.
+2. Put the two files of one run in the backup folder, under their own names. On Linux they must belong to the user of the service: `sudo chown -R 1000:1000 deploy/compose/backups`.
 3. Start **only the database**: `docker compose -f deploy/compose/compose.yaml up -d --wait db`.
 4. Load. The private key goes in on standard input and is not stored:
 
    ```sh
-   docker compose -f deploy/compose/compose.yaml run --rm --no-deps -T witan witan load \
+   docker compose -f deploy/compose/compose.yaml run --rm --no-deps -T backup witan load \
      --items /backups/witan-items-<...>.age --keyring /backups/witan-keyring-<...>.age < witan-backup.key
    ```
 
-   It reads both files to the end and checks them before it changes anything. It refuses a keyring backup that is older than the item store backup, files of two deployments, and a database that is not empty. Then it loads both and runs `witan restore` with the right time by itself.
+   It reads both files to the end and checks them before it changes anything. It refuses a file this deployment did not make, a keyring backup that is older than the item store backup, files of two deployments, and a database that is not empty. Then it loads both, checks that the keyring has the data key of every note version, and runs `witan restore` with the right time by itself.
 5. Go on with "After a restore" below, and start the server when it says so.
 
 **If only the item store is lost and the keyring database is still there, keep the live keyring**: give `--keep-keyring` instead of `--keyring <file>`. The live keyring knows every erasure since the backup; an older one from a file would bring the erased keys back.
 
-If a load is stopped from outside half way (a power cut), start again with a new empty volume.
+**If it says that note versions have no data key**, the backup is loaded but `witan restore` has not run, and the exit status is 1. The number is right when that many were erased after the backup, which happens with `--keep-keyring`; then finish with the `witan restore` command it prints. Otherwise the keyring is older than the item store and those notes cannot be read: do not go on, and start again with files that fit.
+
+**If a load fails or is stopped half way**, the message says what is in the database. After a power cut, run the same load again: it removes what the stopped one left of the keyring, and if it says that the item store database is not empty, start again with a new, empty volume.
 
 A later release adds a copy of the erasure log to the backup folder, under a name that starts with `witan-erasure-log`. Copy the whole folder off the host, not a fixed list of names, and that file goes with it.
 
