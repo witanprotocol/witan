@@ -174,7 +174,9 @@ export function createPdp(deps: { db: Db; directory: Directory; orgId: string; o
         if (props.status === "private") return scope.kind === "private" && scope.ownerHandle === handle;
         if (props.status === "pending") return (scope.kind === "private" && scope.ownerHandle === handle) || (await stewardMayRead(handle, f, id, props));
         if (props.status === "published") return memberOf(scope, f);
-        return false; // superseded, withheld, erased: nobody in 2a
+        // A replaced version is read by whoever could read it before: its owner for a private draft, the members for a shared version.
+        if (props.status === "superseded") return scope.kind === "private" ? scope.ownerHandle === handle : memberOf(scope, f);
+        return false; // withheld, erased: nobody
       case "write_private":
         return scope.kind === "private" && scope.ownerHandle === handle;
       case "propose":

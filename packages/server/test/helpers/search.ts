@@ -136,7 +136,7 @@ export async function startSearchEnv(dbOpts: { hostPort?: number } = {}): Promis
         ...(o.target ? { targetScopeId: o.target.id, targetScopeKind: o.target.kind } : {}),
         ...(o.supersedes ? { supersedes: o.supersedes } : {}),
         ...(o.agent !== undefined ? { agent: o.agent } : {}),
-        ...(status === "private" || status === "pending" ? {} : { versionNumber: 1 }),
+        ...(o.kind === "private" ? {} : { versionNumber: 1 }),
       });
       const text = indexTextOf({ title: o.title, content: o.content });
       await index(k.db.pool, s.id, text, (await embedder.embed([text]))[0] ?? []);

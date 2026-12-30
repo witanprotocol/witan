@@ -106,6 +106,7 @@ export interface VersionMeta {
   trustLevel: "unreviewed" | "reviewed";
   versionNumber: number | null;
   supersedes: string | null;
+  supersededAt: Date | null;
   approverHandle: string | null;
   approvedAt: Date | null;
   createdAt: Date;
@@ -127,6 +128,7 @@ interface MetaRow {
   trust_level: VersionMeta["trustLevel"];
   version_number: number | null;
   supersedes: string | null;
+  superseded_at: Date | null;
   approver_handle: string | null;
   approved_at: Date | null;
   created_at: Date;
@@ -137,7 +139,7 @@ export async function loadVersionMeta(db: Db, ids: readonly string[]): Promise<V
   if (ids.length === 0) return [];
   const { rows } = await db.query<MetaRow>(
     `select id, org_id, scope_id, scope_kind, status, target_scope_id, target_scope_kind, writer_handle, agent_client_id, agent_level, agent_name,
-            agent_written, trust_level, version_number, supersedes, approver_handle, approved_at, created_at
+            agent_written, trust_level, version_number, supersedes, superseded_at, approver_handle, approved_at, created_at
        from item_versions where id = any($1::text[])`,
     [[...ids]],
   );
@@ -157,10 +159,18 @@ export async function loadVersionMeta(db: Db, ids: readonly string[]): Promise<V
     trustLevel: r.trust_level,
     versionNumber: r.version_number,
     supersedes: r.supersedes,
+    supersededAt: r.superseded_at,
     approverHandle: r.approver_handle,
     approvedAt: r.approved_at,
     createdAt: r.created_at,
   }));
+}
+
+/** A version that names another as its predecessor, with what decides whether it replaced it (REQ-ITEM-021). */
+export interface Successor {
+  id: string;
+  status: string;
+  scopeId: string;
 }
 
 /** What a result's provenance and links are built from, per version: declared item citations in order, observed sources, and successors. */
@@ -168,7 +178,7 @@ export interface VersionLinks {
   declared: Array<{ position: number; citedVersionId: string }>;
   /** Direct `observed` rows only: never a `chain` or `request` row (REQ-PROV-007), never `declared` (those are `sources`), and never read through the write-time source-rows function (I-T5-1). */
   observed: string[];
-  successors: string[];
+  successors: Successor[];
 }
 
 export async function loadVersionLinks(db: Db, ids: readonly string[]): Promise<Map<string, VersionLinks>> {
@@ -186,8 +196,8 @@ export async function loadVersionLinks(db: Db, ids: readonly string[]): Promise<
     [list],
   );
   for (const r of seen.rows) out.get(r.version_id)?.observed.push(r.source_version_id);
-  const next = await db.query<{ id: string; supersedes: string }>("select id, supersedes from item_versions where supersedes = any($1::text[]) order by id", [list]);
-  for (const r of next.rows) out.get(r.supersedes)?.successors.push(r.id);
+  const next = await db.query<{ id: string; supersedes: string; status: string; scope_id: string }>("select id, supersedes, status, scope_id from item_versions where supersedes = any($1::text[]) order by id", [list]);
+  for (const r of next.rows) out.get(r.supersedes)?.successors.push({ id: r.id, status: r.status, scopeId: r.scope_id });
   return out;
 }
 

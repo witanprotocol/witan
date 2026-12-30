@@ -146,11 +146,11 @@ export async function checkVersionForPage(c: PageCtx, v: VersionRef, purpose: Pa
 }
 
 /**
- * May this human read a source of a proposal on the declassification page? The user evaluation alone (no agent takes part in a page): a published version
- * of a scope the human is a member of. A source that is removed, or of a scope they cannot read, gets no permit and the page shows it as removed.
+ * May this human read a source of a proposal on the declassification page? The user evaluation alone (no agent takes part in a page): a published or
+ * superseded version of a scope the human is a member of. A source that is removed, or of a scope they cannot read, gets no permit and the page shows it as removed.
  */
 export async function checkSourceForPage(c: PageCtx, v: VersionRef): Promise<PagePermit | null> {
-  if (v.status !== "published") return null;
+  if (v.status !== "published" && v.status !== "superseded") return null;
   const context = requestContextOf(c);
   try {
     const resp = await guarded(c, () =>

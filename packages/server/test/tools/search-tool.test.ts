@@ -53,11 +53,13 @@ describe("brain_search (REQ-TOOL-201, 202, 007, 009; REQ-RET-001 to 013)", () =>
   });
 
   describe("REQ-RET-001: filtering before ranking", () => {
-    it("never returns what the caller may not read: another group's item, another person's private note, a pending proposal, a withheld item", async () => {
+    it("never returns what the caller may not read: another group's item, another person's private note, a pending proposal, a withheld item, a replaced version they may still open", async () => {
       await e.put({ scope: e.w.scopes.fin, kind: "group", writer: e.w.carol, title: "Finance budget", content: "budget secrets" });
       await e.put({ scope: e.w.scopes.priv.carol, kind: "private", writer: e.w.carol, title: "Carol note", content: "budget note" });
       await e.put({ scope: e.w.scopes.priv.carol, kind: "private", status: "pending", writer: e.w.carol, title: "Carol proposal", content: "budget proposal", target: { id: e.w.scopes.org, kind: "org" } });
       await e.put({ scope: e.w.scopes.org, kind: "org", status: "withheld", writer: e.w.carol, title: "Withheld budget", content: "budget withheld" });
+      await e.put({ scope: e.w.scopes.org, kind: "org", status: "superseded", writer: e.w.carol, title: "Old budget", content: "budget of last year" });
+      await e.put({ scope: e.w.scopes.priv.bob, kind: "private", status: "superseded", writer: e.w.bob, title: "Old draft", content: "budget draft" });
       const open = await org("Public budget", "budget for everyone");
       const r = page(await search({ query: "budget" }, e.w.bob));
       expect(r.results.map((x) => x.id)).toEqual([open]);

@@ -69,6 +69,7 @@ export async function brainRemember(d: ToolDeps, token: TokenContext, args: unkn
           versionNumber: null,
           supersedes: null,
           approverHandle: null,
+          supersededAt: null,
           approvedAt: null,
           createdAt: w.createdAt,
         };

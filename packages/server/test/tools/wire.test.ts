@@ -9,7 +9,7 @@ import { toWireItem, type WireInput } from "../../src/tools/wire.js";
 const meta = (over: Partial<VersionMeta> = {}): VersionMeta => ({
   id: "iv_main", orgId: "org_1", scopeId: "sc_priv", scopeKind: "private", status: "private", targetScopeId: null, targetScopeKind: null, writerHandle: "ph_alice",
   agentClientId: "ag-all", agentLevel: "A3", agentName: "Test agent", agentWritten: true, trustLevel: "unreviewed", versionNumber: null, supersedes: null, approverHandle: null,
-  approvedAt: null, createdAt: new Date("2026-12-03T10:00:00Z"), ...over,
+  supersededAt: null, approvedAt: null, createdAt: new Date("2026-12-03T10:00:00Z"), ...over,
 });
 const body = (over: Partial<ItemBody> = {}): ItemBody => ({ title: "Title", content: "Content", label: null, external: [], ...over });
 const input = (over: Partial<WireInput> = {}): WireInput => ({
@@ -76,11 +76,26 @@ describe("toWireItem: the one WireItem producer", () => {
   });
 
   it("REQ-ITEM-021: supersedes and superseded_by appear only for versions the caller may see", () => {
-    const m = meta({ supersedes: "iv_old" });
-    expect(wire({ meta: m, successors: ["iv_new"], visible: new Set(["iv_old", "iv_new"]) })).toMatchObject({ supersedes: "iv_old", superseded_by: "iv_new" });
-    const hidden = wire({ meta: m, successors: ["iv_new"], visible: new Set() });
+    const m = meta({ status: "superseded", supersedes: "iv_old", supersededAt: new Date("2026-12-04T10:00:00Z") });
+    const next = { id: "iv_new", status: "private", scopeId: "sc_priv" };
+    const shown = wire({ meta: m, successors: [next], visible: new Set(["iv_old", "iv_new"]) });
+    expect(shown).toMatchObject({ supersedes: "iv_old", superseded_by: "iv_new", provenance: { superseded_at: "2026-12-04T10:00:00.000Z" } });
+    expect(validOutput("brain_get", { item: shown })).toBe(true);
+    const hidden = wire({ meta: m, successors: [next], visible: new Set() });
     expect("supersedes" in hidden).toBe(false);
     expect("superseded_by" in hidden).toBe(false);
+  });
+
+  it("REQ-ITEM-021: a shared version names only the correction that was published in its scope, and only once it was replaced", () => {
+    const fin = { scopeId: "sc_fin", scopeKind: "group" as const, trustLevel: "reviewed" as const, versionNumber: 1, approverHandle: "ph_carol", approvedAt: new Date("2026-12-02T09:00:00Z") };
+    const waiting = [{ id: "iv_a", status: "pending", scopeId: "sc_priv" }, { id: "iv_b", status: "private", scopeId: "sc_priv" }];
+    const visible = new Set(["iv_a", "iv_b", "iv_c"]);
+    expect("superseded_by" in wire({ meta: meta({ ...fin, status: "published" }), successors: waiting, visible })).toBe(false);
+    const old = meta({ ...fin, status: "superseded" });
+    expect("superseded_by" in wire({ meta: old, successors: waiting, visible })).toBe(false);
+    for (const status of ["published", "superseded"]) {
+      expect(wire({ meta: old, successors: [...waiting, { id: "iv_c", status, scopeId: "sc_fin" }], visible }).superseded_by).toBe("iv_c");
+    }
   });
 
   it("REQ-ITEM-012, 013: a pending version names its target scope to everyone who can see it, its writer and the stewards who may read it, and to no one else", () => {

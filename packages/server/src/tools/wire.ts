@@ -5,7 +5,7 @@
 // enforcement point). It has no database, no keys and no way to open anything, and its `body` is an `ItemBody`, which the branded text that only
 // the search projection rebuild handles cannot be passed as.
 import type { ItemBody } from "../items/sealing.js";
-import type { VersionMeta } from "../items/store.js";
+import type { Successor, VersionMeta } from "../items/store.js";
 
 export interface WirePrincipal {
   id: string;
@@ -40,6 +40,7 @@ export interface WireItem {
     approved_at?: string;
     /** REQ-WRT-014 item 3: present, and `true`, only when the approver is the writer. Derived here, never stored. */
     self_approved?: true;
+    superseded_at?: string;
     sources: WireCitation[];
     observed_sources?: Array<{ type: "item"; item_id: string }>;
   };
@@ -62,7 +63,7 @@ export interface WireInput {
   /** The version's recorded observed sources (direct rows; never a chain row). */
   observed: readonly string[];
   /** Versions that name this one as their predecessor. */
-  successors: readonly string[];
+  successors: readonly Successor[];
   /** The deployment's labels, for the rank of the version's label (REQ-ITEM-031). */
   labels: ReadonlyArray<{ name: string; rank: number }>;
 }
@@ -83,6 +84,14 @@ function scopeRef(id: string, kind: "private" | "group" | "org", names: WireInpu
   const name = names.get(id);
   return name === undefined ? null : { id, type: kind, name };
 }
+
+/**
+ * Did this successor replace the version (REQ-ITEM-021)? Only a version that is `superseded` was replaced. In a group or org scope the replacement is the
+ * correction that was published there: one that waits, was rejected or was withdrawn is named to nobody, its writer included. A private draft has one
+ * successor, the version that replaced it when it was written, and it stays that one wherever it goes.
+ */
+const replacedBy = (m: VersionMeta, s: Successor): boolean =>
+  m.status === "superseded" && (m.scopeKind === "private" || (s.scopeId === m.scopeId && (s.status === "published" || s.status === "superseded")));
 
 /**
  * The wire form of one permitted, opened version, or `null` when the version cannot be shown: its status is not a wire status, or the name of a
@@ -124,7 +133,7 @@ export function toWireItem(i: WireInput): WireItem | null {
 
   const rank = i.body.label === null ? undefined : i.labels.find((l) => l.name === i.body.label)?.rank;
   const label = i.body.label === null ? undefined : { name: i.body.label, ...(rank !== undefined ? { rank } : {}) };
-  const successor = i.successors.find((id) => i.visible.has(id));
+  const successor = i.successors.find((s) => replacedBy(m, s) && i.visible.has(s.id))?.id;
   const agent =
     m.agentClientId !== null && m.agentLevel !== null
       ? { client_id: m.agentClientId, ...(m.agentName !== null ? { name: m.agentName } : {}), assurance: m.agentLevel as "A1" | "A2" | "A3" | "A4" }
@@ -157,6 +166,7 @@ export function toWireItem(i: WireInput): WireItem | null {
             ...(m.approverHandle === m.writerHandle ? { self_approved: true as const } : {}),
           }
         : {}),
+      ...(m.supersededAt !== null ? { superseded_at: m.supersededAt.toISOString() } : {}),
       sources,
       ...(observed.length > 0 ? { observed_sources: observed } : {}),
     },
@@ -164,6 +174,6 @@ export function toWireItem(i: WireInput): WireItem | null {
 }
 
 /** Every version a wire item links to: its declared citations, observed sources, predecessor and successors. The tool checks all of them in one pass. */
-export function linkedVersionIds(meta: VersionMeta, links: { declared: ReadonlyArray<{ citedVersionId: string }>; observed: readonly string[]; successors: readonly string[] }): string[] {
-  return [...new Set([...links.declared.map((d) => d.citedVersionId), ...links.observed, ...links.successors, ...(meta.supersedes !== null ? [meta.supersedes] : [])])];
+export function linkedVersionIds(meta: VersionMeta, links: { declared: ReadonlyArray<{ citedVersionId: string }>; observed: readonly string[]; successors: readonly Successor[] }): string[] {
+  return [...new Set([...links.declared.map((d) => d.citedVersionId), ...links.observed, ...links.successors.filter((s) => replacedBy(meta, s)).map((s) => s.id), ...(meta.supersedes !== null ? [meta.supersedes] : [])])];
 }
