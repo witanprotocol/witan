@@ -70,7 +70,16 @@ You need Docker with Compose, and Git. The first build downloads images and the 
 
 4. **Sign in and add a second factor.** Open `http://localhost:3000/signin` in Chrome, Edge or Firefox (Safari may refuse the sign-in cookies on plain `http://localhost`; see [`docs/operators.md`](docs/operators.md)). Sign in as the admin, bind an authenticator app or a passkey at `/account/factors`, and save the recovery codes shown once. From Home, "Administration" opens `/admin`.
 
-5. **Connect an agent over MCP.** Point an MCP client that supports remote servers with OAuth at `http://localhost:3000/mcp`. For Claude Code that is, for example, `claude mcp add --transport http witan http://localhost:3000/mcp`. The client opens the server's sign-in page; sign in and choose "Approve". The server has no open client registration. At alpha.1 the OAuth flow that Claude Code uses, with its published client metadata document, was tested end to end and needs no `witan setup client`, as long as the server container can reach claude.ai over HTTPS (the interactive step of the `claude` command itself was not tested). A client that publishes no such document needs `witan setup client` first (see [`docs/audit-log.md`](docs/audit-log.md)).
+5. **Connect an agent over MCP.** Point an MCP client that supports remote servers with OAuth at `http://localhost:3000/mcp`. The client opens the server's sign-in page; sign in and choose "Approve". For Claude Code that takes two commands, run in the same folder:
+
+   ```sh
+   claude mcp add --transport http witan http://localhost:3000/mcp
+   claude mcp login witan
+   ```
+
+   The first only adds the server: until you log in, Claude Code shows it as needing authentication. The second opens the sign-in page in your browser; sign in there and choose "Approve". Over SSH or without a browser, use `claude mcp login --no-browser witan`: it prints the address to open, and you paste the redirect URL back.
+
+   The server has no open client registration. At alpha.1 the OAuth flow that Claude Code uses, with its published client metadata document, was tested end to end and needs no `witan setup client`, as long as the server container can reach claude.ai over HTTPS (the interactive step of the `claude` command itself was not tested). A client that publishes no such document needs `witan setup client` first (see [`docs/audit-log.md`](docs/audit-log.md)).
 
 6. **Approve the agent.** A newly connected agent starts as `new` and can use only that person's private notes. To give it more, open `/admin/agents` as admin, find it under "New", and choose "Approve and set access". For Claude Code, choose "Choose scopes and actions": the shared-scopes preset is not available to an agent that connects from localhost. A note an agent writes with `brain_remember` stays private to the person. An agent can propose a note to a scope it was granted with `brain_propose`; a steward of that scope confirms it under "Waiting for approval" on Home (`/approvals`), a page the agent cannot use. Admins are stewards of the organisation scope. The alpha does not require a second person: a steward can confirm their own proposal.
 
