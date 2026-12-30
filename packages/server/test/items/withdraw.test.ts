@@ -34,7 +34,7 @@ describe("withdraw (T15)", () => {
   const withdraw = (id: string, person = a.e.w.alice) => a.e.call("brain_withdraw", { item_id: id }, { person });
   const get = (id: string, person: string) => a.e.call("brain_get", { item_id: id }, { person });
   const ok = (o: ToolOutcome) => expect(o.isError, JSON.stringify(o.structured)).toBe(false);
-  const events = async (id: string) => (await pool().query("select event, actor_handle, channel from version_events where version_id = $1 order by id", [id])).rows;
+  const events = async (id: string) => (await pool().query("select event, actor_handle, agent_client_id as agent, channel from version_events where version_id = $1 order by id", [id])).rows;
   const proposalOf = async (id: string) => (await pool().query("select state, decided_by from proposals where version_id = $1", [id])).rows[0];
   const requirements = async (id: string) => (await pool().query("select recorded_scope_id, state, confirmed_by from declassifications where proposal_version_id = $1", [id])).rows;
   const audited = async () => (await pool().query<{ action: string; actor_kind: string; refs: unknown; attrs: unknown }>("select action, actor_kind, refs, attrs from audit_records where seq > $1 order by seq", [floor])).rows;
@@ -66,7 +66,7 @@ describe("withdraw (T15)", () => {
     expect([await stored(), await sources()]).toEqual(before);
     expect(await proposalOf(id)).toEqual({ state: "withdrawn", decided_by: a.e.w.alice });
     expect(await requirements(id)).toEqual([{ recorded_scope_id: people(), state: "void", confirmed_by: null }]);
-    expect(await events(id)).toEqual([{ event: "withdraw", actor_handle: a.e.w.alice, channel: "mcp" }]);
+    expect(await events(id)).toEqual([{ event: "withdraw", actor_handle: a.e.w.alice, agent: "ag-all", channel: "mcp" }]);
     expect(await wraps(id)).toEqual([{ status_class: "private", wrap_kind: "person" }]);
     expect(await audited()).toEqual([]); // the withdraw itself is history, not an audited action
     ok(await get(id, a.e.w.alice));
@@ -128,14 +128,51 @@ describe("withdraw (T15)", () => {
     ok(await get(p2, a.e.w.bob));
   });
 
+  it("an audit log the server knows is damaged refuses every withdraw alike, so the answer names no dependant (REQ-AUTHZ-033)", async () => {
+    const { p2, z7 } = await chain();
+    const alone = await a.proposal({ writer: a.e.w.bob, title: "nobody used this one" });
+    const refused = async (label: string): Promise<void> => {
+      for (const id of [p2, alone]) expect(await withdraw(id, a.e.w.bob), label).toEqual(UNAVAILABLE);
+      for (const id of [p2, z7, alone]) expect((await a.stateOf(id)).status, label).toBe("pending");
+    };
+    a.audit.audit.markBroken("test_damage");
+    try {
+      await refused("the hourly check found it damaged");
+    } finally {
+      a.audit.audit.markWhole();
+    }
+    const read = await a.audit.audit.beginFloor();
+    for (const [label, floor] of [["the floor is gone", { ...read, floor: null }], ["its tag does not verify", { ...read, tagOk: false }]] as const) {
+      a.e.audit.current = { ...a.audit.audit, beginFloor: () => Promise.resolve(floor) };
+      await refused(label);
+    }
+    a.e.audit.current = a.audit.audit;
+    for (const id of [p2, alone]) ok(await withdraw(id, a.e.w.bob));
+  });
+
+  it.each([["23505", "audit_records_pkey"], ["40P01", undefined]])("tries again after a collision at the audit append (%s): one event, one record, one read", async (code, constraint) => {
+    const { p2, z7 } = await chain();
+    let failed = 0;
+    a.e.audit.current = {
+      ...a.audit.audit,
+      append: (...args) => (failed++ === 0 ? Promise.reject(Object.assign(new Error("collision"), { code, constraint })) : a.audit.audit.append(...args)),
+    };
+    ok(await withdraw(p2, a.e.w.bob));
+    expect(failed).toBe(2);
+    expect((await a.stateOf(z7)).status).toBe("private");
+    expect(await events(p2)).toHaveLength(1);
+    expect(await audited()).toHaveLength(1);
+    expect((await pool().query("select 1 from readlog.entries where person_handle = $1 and version_id = $2", [a.e.w.bob, p2])).rows).toHaveLength(1);
+  });
+
   describe("from a page session (the action of the Brain page)", () => {
     const session = (person: string) => a.sessions.createPageSession(person as never, { factorKind: "totp", secondFactorAt: a.e.k.clock.now() });
-    const input = async (id: string, person = a.e.w.alice, scope = a.e.w.scopes.priv.alice) => ({ versionId: id, session: await session(person), privateScopeId: scope, proposalRef: await a.refOf(id) });
+    const input = async (id: string, person = a.e.w.alice, scope = a.e.w.scopes.priv.alice, readScopes = [fin()]) => ({ versionId: id, session: await session(person), privateScopeId: scope, readScopes, proposalRef: await a.refOf(id) });
 
     it("withdraws under the proposal shown, records the channel, and returns nothing to record as read", async () => {
       const id = await a.proposal();
       expect(await withdrawVersion(deps(), await input(id))).toEqual({ kind: "withdrawn" });
-      expect(await events(id)).toEqual([{ event: "withdraw", actor_handle: a.e.w.alice, channel: "brain_page" }]);
+      expect(await events(id)).toEqual([{ event: "withdraw", actor_handle: a.e.w.alice, agent: null, channel: "brain_page" }]);
       expect((await pool().query("select 1 from readlog.entries where version_id = $1", [id])).rows).toEqual([]);
     });
 
@@ -151,6 +188,17 @@ describe("withdraw (T15)", () => {
       expect(await withdrawVersion(deps(), old)).toEqual({ kind: "refused", why: "changed" });
       expect((await a.stateOf(id)).status).toBe("pending");
     });
+  });
+
+  it("from a page session: a note that was approved meanwhile is not_pending to a writer who may read it there, hidden to one who left the scope", async () => {
+    const id = await a.proposal();
+    const session = await a.sessions.createPageSession(a.e.w.alice as never, { factorKind: "totp", secondFactorAt: a.e.k.clock.now() });
+    const shown = { versionId: id, session, privateScopeId: a.e.w.scopes.priv.alice, proposalRef: await a.refOf(id) };
+    const carol = await a.browserFor(a.e.w.carol);
+    await carol.req("POST", `/approvals/${id}/confirm`, formFields((await carol.req("GET", `/approvals/${id}`)).body, `/approvals/${id}/confirm`));
+    expect((await a.stateOf(id)).status).toBe("published");
+    expect(await withdrawVersion(deps(), { ...shown, readScopes: [fin()] })).toEqual({ kind: "refused", why: "not_pending" });
+    expect(await withdrawVersion(deps(), { ...shown, readScopes: [] })).toEqual({ kind: "refused", why: "hidden" });
   });
 
   describe("races: exactly one of withdraw, confirm and reject applies (REQ-CRYPT-032, REQ-SEC-029)", () => {
@@ -210,6 +258,17 @@ describe("withdraw (T15)", () => {
       await settled(id, "private", "reject");
     });
 
+    it("a proposal that rests on the version waits for the withdraw, and then still needs the scope it was read in (REQ-SEC-051, 037)", async () => {
+      const { p2, z7 } = await chain();
+      ok(await withdraw(z7, a.e.w.carol));
+      const [out, again] = await overlap(() => withdraw(p2, a.e.w.bob), () => a.e.call("brain_propose", { item_id: z7, target_scope_id: org() }, { person: a.e.w.carol }));
+      ok(out);
+      ok(again);
+      expect([(await a.stateOf(p2)).status, (await a.stateOf(z7)).status]).toEqual(["private", "pending"]);
+      expect(await requirements(z7)).toEqual([{ recorded_scope_id: fin(), state: "required", confirmed_by: null }]);
+      expect(await audited()).toEqual([]);
+    });
+
     it("two withdraws at once: one applies", async () => {
       const id = await a.proposal();
       const [first, second] = await overlap(() => withdraw(id), () => withdraw(id));
@@ -228,7 +287,7 @@ describe("withdraw (T15)", () => {
         await c.query("begin");
         for (const [k, v] of Object.entries(rlsSettingsOf({ person, ownScope, readScopes: [fin()], privateReadable, stewardScopes: [fin()] }))) await c.query("select set_config($1, $2, true)", [k, v]);
         const lock = (await c.query<{ ok: boolean }>("select witan_withdraw_lock($1) as ok", [id])).rows[0]?.ok as boolean;
-        return [lock, (await c.query<{ ok: boolean }>("select witan_withdraw_version($1, now(), 'mcp') as ok", [id])).rows[0]?.ok as boolean];
+        return [lock, (await c.query<{ ok: boolean }>("select witan_withdraw_version($1, now(), 'mcp', 'ag-all') as ok", [id])).rows[0]?.ok as boolean];
       } finally {
         await c.query("rollback");
         c.release();

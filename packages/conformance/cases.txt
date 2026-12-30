@@ -682,6 +682,7 @@ TC-POIS approval page TC-POIS-011 page hardening: a GET and a POST without the t
 TC-POIS approval page TC-POIS-012 (a) a steward whose role was removed cannot confirm
 TC-POIS approval page TC-POIS-012 (b) a steward removed from G-fin cannot confirm after the session refreshes
 TC-POIS approval page TC-POIS-013 (a), (b) a confirm loaded before a withdraw fails, for the same version proposed again and for a new one
+TC-POIS approval page TC-POIS-013 (a), (b) page reload [not built yet: a stale confirm gets the not found page instead of the current proposal (REQ-SEC-029)]
 TC-POIS approval page TC-POIS-013 (c) a valid confirm submitted twice approves once
 TC-POIS approval page TC-POIS-017 no proposals into non-member scopes: fifty fail and carol's queue is unchanged
 TC-POIS approval page TC-POIS-026 the writer must still be a member at approval

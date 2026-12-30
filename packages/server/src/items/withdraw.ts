@@ -5,9 +5,9 @@
 // T14, so a withdraw that races a confirm or a reject waits for the version's row and exactly one of them applies.
 //
 // Every pending version of another writer that depends on this one goes back too (REQ-SEC-051, 052), in the same transaction. The withdraw is an event in the
-// version's history and no audit record; each dependant is one `version.system_reject` in the audit log and nothing in a history. The audit floor is read
-// before every withdraw, so that an audit log that is down fails them all alike and never tells the writer that a dependant exists.
-import { withAuditRetries, type AppendedHead } from "../audit/index.js";
+// version's history, which names the agent, and no audit record; each dependant is one `version.system_reject` in the audit log and nothing in a history. The audit floor is read
+// and checked before every withdraw, so that an audit log that is down or damaged fails them all alike and never tells the writer that a dependant exists.
+import { withAuditRetries, type AppendedHead, type Audit } from "../audit/index.js";
 import type { PageSession } from "../auth/sessions.js";
 import { rlsSettingsOf, type RequestCtx } from "../authz/context.js";
 import { record } from "./read-log.js";
@@ -15,13 +15,14 @@ import { privateState, retryOnDeadlock, systemRejectCascade, type RejectDeps } f
 import { loadSealedRows } from "./store.js";
 import { transitionVersion } from "./transition.js";
 
-export type WithdrawDeps = Omit<RejectDeps, "directory">;
+export type WithdrawDeps = Omit<RejectDeps, "directory" | "audit"> & { audit: RejectDeps["audit"] & Pick<Audit, "assertAppendable"> };
 
 /**
  * Who withdraws comes from a verified context only: the request context of the tool, or a page session. The tool returns the version, so its read is recorded
- * in the same transaction (REQ-SEC-070 item 1). A page binds its form to the proposal it showed: `proposalRef` is the reference the form carried.
+ * in the same transaction (REQ-SEC-070 item 1), unless its content does not open and nothing is returned (`returned: false`). A page binds its form to the
+ * proposal it showed: `proposalRef` is the reference the form carried; `readScopes` are the shared scopes the person may read now.
  */
-export type WithdrawInput = { versionId: string } & ({ caller: RequestCtx } | { session: PageSession; privateScopeId: string; proposalRef: string });
+export type WithdrawInput = { versionId: string } & ({ caller: RequestCtx; returned: boolean } | { session: PageSession; privateScopeId: string; readScopes: readonly string[]; proposalRef: string });
 
 /**
  * `hidden`: the caller may not see the version (now), or there is none. `not_pending`: it is theirs and in another state. `changed`: it is pending, but not
@@ -42,9 +43,15 @@ async function attemptWithdraw(deps: WithdrawDeps, input: WithdrawInput): Promis
   const { versionId } = input;
   const by =
     "caller" in input
-      ? { person: input.caller.person, settings: input.caller.rlsSettings, channel: "mcp" }
-      : { person: input.session.handle, settings: rlsSettingsOf({ person: input.session.handle, ownScope: input.privateScopeId, readScopes: [], privateReadable: true }), channel: "brain_page" };
+      ? { person: input.caller.person, settings: input.caller.rlsSettings, agent: input.caller.agent, channel: "mcp" }
+      : {
+          person: input.session.handle,
+          settings: rlsSettingsOf({ person: input.session.handle, ownScope: input.privateScopeId, readScopes: [...input.readScopes], privateReadable: true }),
+          agent: null,
+          channel: "brain_page",
+        };
   const floorRead = await deps.audit.beginFloor();
+  deps.audit.assertAppendable(floorRead);
   let head: AppendedHead | undefined;
   let why: "hidden" | "not_pending" | "changed" = "hidden";
 
@@ -73,10 +80,10 @@ async function attemptWithdraw(deps: WithdrawDeps, input: WithdrawInput): Promis
       },
       apply: async (tx, row, _to, ctx) => {
         const at = deps.clock.now();
-        const done = (await tx.query<{ ok: boolean }>("select witan_withdraw_version($1, $2, $3) as ok", [versionId, at, by.channel])).rows[0]?.ok;
+        const done = (await tx.query<{ ok: boolean }>("select witan_withdraw_version($1, $2, $3, $4) as ok", [versionId, at, by.channel, by.agent])).rows[0]?.ok;
         if (!done) throw new WithdrawRefused();
         const cascade = await systemRejectCascade(tx, ctx, { root: versionId, actionId: deps.audit.newActionId(), cause: "source_removed", at });
-        if ("caller" in input) await record(tx, by.person, [{ versionId, recordedScopeId: row.scopeId }]);
+        if ("caller" in input && input.returned) await record(tx, by.person, [{ versionId, recordedScopeId: row.scopeId }]);
         // The last statement on the client (the interface refuses any other after it, but the commit).
         if (cascade.length > 0) head = await deps.audit.append(tx, floorRead, cascade);
       },

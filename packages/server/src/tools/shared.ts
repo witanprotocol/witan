@@ -33,7 +33,7 @@ export interface ToolDeps {
   /** The transition pool and bounds, for the tools that change a version's state (`brain_propose`, `brain_withdraw`). Absent: those answer `unavailable`. */
   transition?: Pick<TransitionDeps, "pool" | "bounds" | "step" | "monotonicMs" | "report">;
   /** The audit append path, for the tools whose action can leave a record (`brain_withdraw`). Absent: those answer `unavailable`. */
-  audit?: Pick<Audit, "beginFloor" | "append" | "afterCommit" | "newActionId">;
+  audit?: Pick<Audit, "beginFloor" | "assertAppendable" | "append" | "afterCommit" | "newActionId">;
   /** Called by a read between the rows of its versions and their wraps. Only the test entry passes one (TC-CRYPT-032 (g)). */
   readStep?: () => Promise<void>;
   /**

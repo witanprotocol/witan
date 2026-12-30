@@ -7,10 +7,13 @@
 //
 // As in `brain_propose`, the result is built on the request's transaction, which then ends; the change runs on its own connection (`withdrawVersion`), which
 // checks everything again against the locked row.
+//
+// A version whose content does not open can be taken back too (REQ-WRT-029 item 2), or it could still be published once its content is repaired. The answer
+// is `not_found` all the same, as every tool gives for it.
 import { failureClass } from "../authz/context.js";
 import { checkPrivateWrite, checkVersion } from "../authz/pep.js";
 import { KeyServiceUnavailable } from "../crypto/key-service.js";
-import { openVersions } from "../items/sealing.js";
+import { IntegrityFailure, openVersions } from "../items/sealing.js";
 import { loadSealedRows, loadVersionLinks, loadVersionMeta } from "../items/store.js";
 import { withdrawVersion } from "../items/withdraw.js";
 import type { TokenContext } from "../oauth/tokens.js";
@@ -28,7 +31,8 @@ export async function brainWithdraw(d: ToolDeps, token: TokenContext, args: unkn
   const ctx = await establish(d, token, {});
   if (ctx === "unavailable") return UNAVAILABLE;
   let permitted = false;
-  let item: WireItem;
+  /** Null: the content does not open. */
+  let item: WireItem | null = null;
   try {
     if (!d.transition || !d.audit) return UNAVAILABLE;
     if (!(await checkPrivateWrite(ctx))) return NOT_FOUND;
@@ -43,13 +47,15 @@ export async function brainWithdraw(d: ToolDeps, token: TokenContext, args: unkn
     const deps: ToolDeps = { ...d, ring: unavailableOnFailure(d.ring) };
     const opened = await openVersions([permit], { keys: d.keys, ring: deps.ring, loadRows: (ids) => loadSealedRows(ctx.client, ids), report: reporterOf(deps, ctx), unchanged: unchangedOf(deps) });
     const body = opened.opened.get(permit.id);
-    const meta = (await loadVersionMeta(ctx.client, [id]))[0];
-    const links = (await loadVersionLinks(ctx.client, [id])).get(id);
-    if (!body || !meta || !links) return NOT_FOUND;
-    // The version as it is once the withdraw commits: the same content, `private`, with no target.
-    const [shown] = await renderItems(ctx, deps, [{ meta: { ...meta, status: "private", targetScopeId: null, targetScopeKind: null }, body, links }]);
-    if (!shown) return NOT_FOUND;
-    item = shown;
+    if (body) {
+      const meta = (await loadVersionMeta(ctx.client, [id]))[0];
+      const links = (await loadVersionLinks(ctx.client, [id])).get(id);
+      if (!meta || !links) return NOT_FOUND;
+      // The version as it is once the withdraw commits: the same content, `private`, with no target.
+      const [shown] = await renderItems(ctx, deps, [{ meta: { ...meta, status: "private", targetScopeId: null, targetScopeKind: null }, body, links }]);
+      if (!shown) return NOT_FOUND;
+      item = shown;
+    }
   } catch (e) {
     if (permitted && !(e instanceof KeyServiceUnavailable) && !(e instanceof KeyringFailure)) return NOT_FOUND;
     d.log?.(`brain_withdraw unavailable before the transition: ${failureClass(e instanceof KeyringFailure ? e.why : e)}`);
@@ -60,11 +66,13 @@ export async function brainWithdraw(d: ToolDeps, token: TokenContext, args: unkn
   }
 
   try {
-    const r = await withdrawVersion({ keys: d.keys, ring: d.ring, transition: d.transition, clock: d.clock, audit: d.audit }, { versionId: id, caller: ctx });
+    const r = await withdrawVersion({ keys: d.keys, ring: d.ring, transition: d.transition, clock: d.clock, audit: d.audit }, { versionId: id, caller: ctx, returned: item !== null });
+    if (!item) return NOT_FOUND;
     if (r.kind === "withdrawn") return success({ item });
     // Decided or withdrawn since the checks above.
     return r.why === "hidden" ? NOT_FOUND : INVALID_STATE;
   } catch (e) {
+    if (!item && e instanceof IntegrityFailure) return NOT_FOUND; // its own key wrap is damaged too: nothing changed
     d.log?.(`brain_withdraw unavailable: ${failureClass(e)}`);
     return UNAVAILABLE;
   }

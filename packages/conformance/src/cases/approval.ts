@@ -58,6 +58,7 @@ export function approvalCases(w: World): void {
   const finOf = (p: Proposed): Promise<string> => stateOf(w, p);
 
   describe("TC-POIS approval page", () => {
+    notBuilt("TC-POIS-013 (a), (b) page reload", "a stale confirm gets the not found page instead of the current proposal (REQ-SEC-029)");
     notBuilt("TC-POIS-038 run 2", "brain_reject is not built (REQ-TOOL-001, slice 2b follow-up)"); // decision #296: the refusal needs the tool's input schema; building brain_reject is a follow-up ticket
     notBuilt("TC-POIS-045 (f)", "needs the TC-LEAK-072 setup (not built)");
     notBuilt("TC-POIS-049 history", "the history feature is off in 2b (planning question Q6)");
@@ -389,7 +390,7 @@ export function approvalCases(w: World): void {
         expect(g.isError, g.text).toBe(false);
         expect((await a.inspect(w.id("PA"))).fields["status"], "(g) PA is pending").toBe("pending");
       } finally {
-        // brain_withdraw is not built in 2b: carol rejects PA on the approval page, which returns it to private for alice.
+        // carol rejects PA on the approval page, which returns it to private for alice.
         await rejectOnPage(await session("carol"), canary("PA").title).catch(() => undefined);
       }
       expect((await a.inspect(w.id("PA"))).fields["status"], "PA is private again for the rest of the run").toBe("private");

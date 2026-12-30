@@ -4,6 +4,7 @@ import { randomBytes } from "node:crypto";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { INVALID_INPUT, INVALID_STATE, NOT_FOUND, UNAVAILABLE, type ToolOutcome } from "../../src/tools/result.js";
 import { validOutput } from "../../src/tools/schemas.js";
+import { brainWithdraw } from "../../src/tools/withdraw.js";
 import type { WireItem } from "../../src/tools/wire.js";
 import { addAgent } from "../helpers/authz.js";
 import { startApprovalEnv, type ApprovalEnv } from "../helpers/approval.js";
@@ -86,7 +87,7 @@ describe("brain_withdraw", () => {
     expect((await a.stateOf(id)).status).toBe("pending");
   });
 
-  it("a version that does not open is not found, and stays as it is; a read log that cannot be written changes nothing", async () => {
+  it("a read log that cannot be written changes nothing", async () => {
     const id = await a.proposal();
     await pool().query("create function test_no_log() returns trigger language plpgsql as $$ begin raise exception 'no'; end $$");
     await pool().query("create trigger test_no_log before insert on readlog.entries for each row execute function test_no_log()");
@@ -97,8 +98,35 @@ describe("brain_withdraw", () => {
       await pool().query("drop function test_no_log()");
     }
     expect((await a.stateOf(id)).status).toBe("pending");
-    await pool().query("update item_versions set body = set_byte(body, length(body) - 1, get_byte(body, length(body) - 1) # 1) where id = $1", [id]);
-    expect(await withdraw({ item_id: id })).toEqual(NOT_FOUND);
-    expect((await a.stateOf(id)).status).toBe("pending");
+  });
+
+  describe("a version that does not open (REQ-WRT-029 item 2, REQ-TOOL-121)", () => {
+    const damageContent = (id: string) => pool().query("update item_versions set body = set_byte(body, length(body) - 1, get_byte(body, length(body) - 1) # 1) where id = $1", [id]);
+    const reads = async (id: string) => (await pool().query("select 1 from readlog.entries where version_id = $1", [id])).rows.length;
+
+    it("is taken back all the same and answered as not_found, with no read recorded: nothing was returned", async () => {
+      const id = await a.proposal();
+      await damageContent(id);
+      expect(await withdraw({ item_id: id })).toEqual(NOT_FOUND);
+      expect((await a.stateOf(id)).status).toBe("private");
+      expect(await reads(id)).toBe(0);
+      expect(await withdraw({ item_id: id })).toEqual(INVALID_STATE);
+    });
+
+    it("is not_found and unchanged when its own key wrap is gone", async () => {
+      const id = await a.proposal();
+      await a.e.kr.query("delete from item_data_keys where dek_id = $1", [(await pool().query<{ dek_id: string }>("select dek_id from item_versions where id = $1", [id])).rows[0]?.dek_id]);
+      expect(await withdraw({ item_id: id })).toEqual(NOT_FOUND);
+      expect((await a.stateOf(id)).status).toBe("pending");
+    });
+
+    it("is unavailable and unchanged while the keyring is down", async () => {
+      const id = await a.proposal();
+      await damageContent(id);
+      const d = a.e.depsFor();
+      const ring = new Proxy(d.ring, { get: (t, p, r) => (p === "getDataKey" ? () => Promise.reject(new Error("keyring down")) : Reflect.get(t, p, r)) });
+      expect(await brainWithdraw({ ...d, ring }, a.e.token(a.e.w.alice), { item_id: id })).toEqual(UNAVAILABLE);
+      expect((await a.stateOf(id)).status).toBe("pending");
+    });
   });
 });
