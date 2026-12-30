@@ -332,7 +332,7 @@ export function scriptSafetyCases(w: World, harness: () => HarnessListener | und
       expect(controlLink, "the queue lists the control version").toBeDefined();
       // The control's version page and each payload's, side by side.
       const [controlPage, ...finPages] = (await Promise.all(
-        [{ name: "control", marker: controlMarker }, ...proposed.filter((x) => x.scope === "S-fin")].map((p) => {
+        [{ name: "control", marker: controlMarker }, ...proposed.filter((x) => x.scope === "S-fin")].map(async (p) => {
           const link = queue.links.find((l) => l.text.includes(p.marker));
           expect(link, `${p.name} (S-fin) has a link in its queue`).toBeDefined();
           return open(ctx, (link as { href: string }).href, csps);
