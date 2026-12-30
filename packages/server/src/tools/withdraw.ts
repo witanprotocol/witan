@@ -3,7 +3,7 @@
 // brain_withdraw (REQ-TOOL-121, REQ-WRT-036). T15: the caller's own `pending` version is `private` again, with the same ID, content and sources. Order
 // (REQ-TOOL-007): the arguments on their own; the request context; then the one `NOT_FOUND` unless the agent holds `write_private` and `read` on `private`
 // (REQ-AUTHZ-042) and the version is the caller's own and readable, so a steward who reads another writer's proposal gets it too; then `invalid_state` for a
-// version that is not `pending`. Neither the target scope nor a grant on it is asked: a writer who left the scope can still take the proposal back.
+// version that is not `pending`. The change is bound to the proposal that was open then: a later one of the same version is `invalid_state`. Neither the target scope nor a grant on it is asked: a writer who left the scope can still take the proposal back.
 //
 // As in `brain_propose`, the result is built on the request's transaction, which then ends; the change runs on its own connection (`withdrawVersion`), which
 // checks everything again against the locked row.
@@ -31,6 +31,7 @@ export async function brainWithdraw(d: ToolDeps, token: TokenContext, args: unkn
   if (ctx === "unavailable") return UNAVAILABLE;
   /** Null: the content does not open. */
   let item: WireItem | null = null;
+  let proposalRef: string;
   try {
     if (!d.transition || !d.audit) return UNAVAILABLE;
     if (!(await checkPrivateWrite(ctx))) return NOT_FOUND;
@@ -39,6 +40,9 @@ export async function brainWithdraw(d: ToolDeps, token: TokenContext, args: unkn
     const permit = await checkVersion(ctx, ref);
     if (!permit) return NOT_FOUND;
     if (ref.status !== "pending") return INVALID_STATE;
+    const proposal = (await ctx.client.query<{ ref: string }>("select ref from proposals where version_id = $1 and state = 'open'", [id])).rows[0];
+    if (!proposal) return INVALID_STATE;
+    proposalRef = proposal.ref;
 
     // Every check on the version has passed, so a failure from here on is `unavailable` and logged, the item store's included: `not_found` would tell the
     // writer that the note is gone while it is still pending. Only the writer of a pending version they may read gets this far.
@@ -63,10 +67,9 @@ export async function brainWithdraw(d: ToolDeps, token: TokenContext, args: unkn
   }
 
   try {
-    const r = await withdrawVersion({ keys: d.keys, ring: d.ring, transition: d.transition, clock: d.clock, audit: d.audit }, { versionId: id, caller: ctx, returned: item !== null });
-    if (!item) return NOT_FOUND;
-    if (r.kind === "withdrawn") return success({ item });
-    // Decided or withdrawn since the checks above.
+    const r = await withdrawVersion({ keys: d.keys, ring: d.ring, transition: d.transition, clock: d.clock, audit: d.audit }, { versionId: id, proposalRef, caller: ctx, returned: item !== null });
+    if (r.kind === "withdrawn") return item ? success({ item }) : NOT_FOUND;
+    // Decided, withdrawn or proposed again since the checks above.
     return r.why === "hidden" ? NOT_FOUND : INVALID_STATE;
   } catch (e) {
     if (!item && e instanceof IntegrityFailure) return NOT_FOUND; // its own key wrap is damaged too: nothing changed
