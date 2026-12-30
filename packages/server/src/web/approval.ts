@@ -21,7 +21,7 @@ import type { PagePermit, VersionRef } from "../authz/permit.js";
 import type { Clock } from "../clock.js";
 import type { Config } from "../config.js";
 import type { PersonHandle } from "../directory/types.js";
-import { approveVersion } from "../items/approve.js";
+import { approveVersion, writerMayPublish } from "../items/approve.js";
 import { rejectVersion } from "../items/reject.js";
 import { offeredTo } from "../items/declass.js";
 import { makeIntegrityReporter } from "../items/integrity.js";
@@ -459,6 +459,9 @@ ${requests.map((r) => html`<li><a href="${declassPath(r.id)}">Content of <bdi>${
     const external = body.external.map((c) => html`<li>${written(externalLink(c.uri))}${c.title ? html` <span class="muted">${written(show(c.title))}</span>` : ""}</li>`);
     const note = markerNote(markers);
     const blocked = agent === "blocked";
+    // A confirm the writer check would refuse is not offered. The sentence names no cause: the spec does not say a steward may learn it (#168).
+    const kind = (await q<{ kind: "group" | "org" | "private" }>("select kind from scopes where id = $1", [meta.targetScopeId])).rows[0]?.kind;
+    const held = kind === undefined || !(await writerMayPublish(ctx.client, tools.context.directory, { id: meta.targetScopeId ?? "", kind }, meta.writerHandle));
     const reset = agent === "new";
     const own = meta.writerHandle === ctx.person;
     // At A3 and A4 the queue's warning block opens the sheet, so it is met before the content and the buttons (the facts margin keeps its own rows).
@@ -479,14 +482,16 @@ ${label ? html`<dt>Label</dt><dd>${label}</dd>\n` : ""}<dt>Agent</dt>${agentLine
 ${warnTop ? html`${warnTop}\n` : ""}<h2>Content</h2>
 ${content}
 ${external.length > 0 ? html`<h2>External citations</h2>\n<ul class="links">\n${external}\n</ul>\n` : ""}${sources.length > 0 ? html`<h2>Sources you can read</h2>\n<ul class="links">\n${sources.map((s) => html`<li>${show(SOURCE_KINDS[s.kind] ?? s.kind)}: <span class="muted ref">${s.id}</span></li>`)}\n</ul>\n` : ""}${own ? html`<p role="note" class="self"><strong>${SELF_TEXT}</strong></p>\n` : ""}${
-      blocked
+      held
+        ? html`<p class="error" role="alert">This note cannot be confirmed as things stand. You can reject it, which returns it to its writer.</p>`
+        : blocked
         ? html`<p class="error" role="alert">The agent that wrote this is blocked, so it cannot be confirmed now. It can be confirmed again once the agent is unblocked.</p>`
         : reset
           ? html`<p class="warning" role="note"><strong>Warning.</strong> The agent that wrote this has not been approved since it was reset.</p>\n`
           : ""
     }<div class="decision">
 ${
-  blocked
+  held || blocked
     ? ""
     : html`<form method="post" action="${versionPath(meta.id)}/confirm">
 <input type="hidden" name="csrf" value="${csrf}">

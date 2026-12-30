@@ -28,7 +28,7 @@ describe("the approval page", () => {
     await pool().query("delete from proposals");
     await pool().query("update read_log_state set resume_at = null");
     await pool().query("update users set status = 'active' where person_id in (select id from persons where person_handle = any ($1))", [[a.e.w.alice, a.e.w.carol]]);
-    await pool().query("update agents set status = 'approved' where client_id = 'ag-all'");
+    await pool().query("update agents set status = 'approved', return_status = null where client_id = 'ag-all'");
     await pool().query("insert into group_members (group_id, person_id) select g.id, p.id from groups g, persons p where g.id = md5('G-fin')::uuid and p.person_handle = any ($1) on conflict do nothing", [[a.e.w.alice, a.e.w.carol]]);
     await pool().query("insert into scope_stewards (scope_id, person_id) select $1, id from persons where person_handle = $2 on conflict do nothing", [a.e.w.scopes.fin, a.e.w.carol]);
     carol = await a.browserFor(a.e.w.carol);
@@ -371,6 +371,22 @@ describe("the approval page", () => {
       res = await carol.req("GET", `/approvals/${id}`);
       expect(res.body).toContain(`/approvals/${id}/confirm`);
       expect(res.body).toMatch(/not been approved/);
+    });
+
+    it("a writer who fails the writer check of REQ-SEC-030: no confirm, a sentence that names no cause, and reject stays (#168)", async () => {
+      const writer = "(select id from persons where person_handle = $1)";
+      const damages = [`update users set status = 'disabled' where person_id = ${writer}`, `delete from group_members where person_id = ${writer}`];
+      for (const [i, damage] of damages.entries()) {
+        const id = await a.proposal({ agent: "ag-all" });
+        await pool().query(damage, [a.e.w.alice]);
+        // With the agent blocked too, the page promises nothing for after an unblock.
+        if (i === 1) await pool().query("update agents set status = 'blocked', return_status = 'approved' where client_id = 'ag-all'");
+        const res = await carol.req("GET", `/approvals/${id}`);
+        expect(res.body, damage).not.toContain(`/approvals/${id}/confirm`);
+        expect(res.body, damage).toContain(`/approvals/${id}/reject`);
+        expect(res.body, damage).toContain("This note cannot be confirmed as things stand. You can reject it, which returns it to its writer.");
+        expect(res.body, damage).not.toContain("once the agent is unblocked");
+      }
     });
 
     it("a read log fault gives no title or content, on the version page and on the queue (Kai PI12)", async () => {
