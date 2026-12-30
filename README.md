@@ -4,7 +4,7 @@
 
 An open protocol, shipped as an MCP extension, and a self-hostable reference server, for one shared company brain that AI agents read and write under the company's own access rules.
 
-> **Status: alpha (`v0.1.0-alpha.2`).** A first reference server exists and runs. It is for **evaluation only**. Do not put real company data in it. The default compose file listens on this machine only. Expect breaking changes, and do not expect upgrades from one alpha to the next to be supported. The spec is a v0.1 draft and not stable. Not everything in the design below is built yet: see [What works in this alpha](#what-works-in-this-alpha).
+> **Status: alpha (`v0.1.0-alpha.3`).** A first reference server exists and runs. It is for **evaluation only**. Do not put real company data in it. The default compose file listens on this machine only. Expect breaking changes, and do not expect upgrades from one alpha to the next to be supported. The spec is a v0.1 draft and not stable. Not everything in the design below is built yet: see [What works in this alpha](#what-works-in-this-alpha).
 
 ## Why
 
@@ -48,7 +48,7 @@ You need Docker with Compose, and Git. The first build downloads images and the 
 1. **Get the alpha.** Clone the repository at the release tag:
 
    ```sh
-   git clone --branch v0.1.0-alpha.2 https://github.com/witanprotocol/witan.git
+   git clone --branch v0.1.0-alpha.3 https://github.com/witanprotocol/witan.git
    cd witan
    ```
 
@@ -58,7 +58,7 @@ You need Docker with Compose, and Git. The first build downloads images and the 
    docker compose -f deploy/compose/compose.yaml up -d --build --wait
    ```
 
-   The server listens on `http://localhost:3000`, on this machine only. Until step 3 has run, its log says that setup is pending (`docker compose -f deploy/compose/compose.yaml logs witan`) and the sign-in page says so too. Opening it to the network with a real host name uses the optional second compose file `compose.caddy.yaml` (Caddy on ports 80 and 443, with `WITAN_BIND=0.0.0.0`), and the optional `tunnel` profile (Cloudflare Tunnel) is another way; both are your choice as operator, see "Opening it to the network" in [`docs/operators.md`](docs/operators.md). Do not do either with real data in an alpha. The pre-built image `ghcr.io/witanprotocol/witan:v0.1.0-alpha.2` is published with the release; this quickstart builds from source.
+   The server listens on `http://localhost:3000`, on this machine only. Until step 3 has run, its log says that setup is pending (`docker compose -f deploy/compose/compose.yaml logs witan`) and the sign-in page says so too. Opening it to the network with a real host name uses the optional second compose file `compose.caddy.yaml` (Caddy on ports 80 and 443, with `WITAN_BIND=0.0.0.0`), and the optional `tunnel` profile (Cloudflare Tunnel) is another way; both are your choice as operator, see "Opening it to the network" in [`docs/operators.md`](docs/operators.md). Do not do either with real data in an alpha. The pre-built image `ghcr.io/witanprotocol/witan:v0.1.0-alpha.3` is published with the release; this quickstart builds from source.
 
 3. **Create the first admin.** The password is read from standard input, at least 15 characters. Replace the name and the password:
 
@@ -70,7 +70,16 @@ You need Docker with Compose, and Git. The first build downloads images and the 
 
 4. **Sign in and add a second factor.** Open `http://localhost:3000/signin` in Chrome, Edge or Firefox (Safari may refuse the sign-in cookies on plain `http://localhost`; see [`docs/operators.md`](docs/operators.md)). Sign in as the admin, bind an authenticator app or a passkey at `/account/factors`, and save the recovery codes shown once. From Home, "Administration" opens `/admin`.
 
-5. **Connect an agent over MCP.** Point an MCP client that supports remote servers with OAuth at `http://localhost:3000/mcp`. For Claude Code that is, for example, `claude mcp add --transport http witan http://localhost:3000/mcp`. The client opens the server's sign-in page; sign in and choose "Approve". The server has no open client registration. At alpha.1 the OAuth flow that Claude Code uses, with its published client metadata document, was tested end to end and needs no `witan setup client`, as long as the server container can reach claude.ai over HTTPS (the interactive step of the `claude` command itself was not tested). A client that publishes no such document needs `witan setup client` first (see [`docs/audit-log.md`](docs/audit-log.md)).
+5. **Connect an agent over MCP.** Point an MCP client that supports remote servers with OAuth at `http://localhost:3000/mcp`. The client opens the server's sign-in page; sign in and choose "Approve". For Claude Code that takes two commands, run in the same folder:
+
+   ```sh
+   claude mcp add --transport http witan http://localhost:3000/mcp
+   claude mcp login witan
+   ```
+
+   The first command adds the server for this folder only; put `--scope user` after `add` to use Witan in every folder. Until you log in, Claude Code shows it as needing authentication. The second command opens the sign-in page in your browser; sign in there and choose "Approve". Without a browser on this machine, use `claude mcp login --no-browser witan`: it prints the address to open, and you paste the redirect URL back. Over SSH, first forward the port from your own computer (`ssh -L 3000:localhost:3000 <server>`), because the address is on `localhost`.
+
+   The server has no open client registration. At alpha.1 the OAuth flow that Claude Code uses, with its published client metadata document, was tested end to end and needs no `witan setup client`, as long as the server container can reach claude.ai over HTTPS (the interactive step of the `claude` command itself was not tested). A client that publishes no such document needs `witan setup client` first (see [`docs/audit-log.md`](docs/audit-log.md)).
 
 6. **Approve the agent.** A newly connected agent starts as `new` and can use only that person's private notes. To give it more, open `/admin/agents` as admin, find it under "New", and choose "Approve and set access". For Claude Code, choose "Choose scopes and actions": the shared-scopes preset is not available to an agent that connects from localhost. A note an agent writes with `brain_remember` stays private to the person. An agent can propose a note to a scope it was granted with `brain_propose`; a steward of that scope confirms it under "Waiting for approval" on Home (`/approvals`), a page the agent cannot use. Admins are stewards of the organisation scope. The alpha does not require a second person: a steward can confirm their own proposal.
 
