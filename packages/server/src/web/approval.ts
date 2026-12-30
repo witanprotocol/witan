@@ -80,7 +80,7 @@ export const warningFor = (level: string | null, written: string | null = level)
   return stem === null ? null : `warning${level === written || written === null ? "" : ` (level now ${level})`}: ${stem}`;
 };
 /** The warning at the level that is the worse of two (A4, a level that is neither A1 nor A2, then A3, A2, A1); the other when one is unknown. */
-const worseLevel = (written: string | null, now: string | null | undefined): string | null => {
+export const worseLevel = (written: string | null, now: string | null | undefined): string | null => {
   const rank = (l: string | null | undefined): number => (l === null || l === undefined ? 0 : l === "A1" ? 1 : l === "A2" ? 2 : l === "A3" ? 3 : 4);
   return rank(now) > rank(written) ? (now ?? null) : written;
 };

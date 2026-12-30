@@ -12,6 +12,8 @@ const FILES: Record<string, { type: string; file: string }> = {
   "icon.svg": { type: "image/svg+xml; charset=utf-8", file: "icon.svg" },
   "webauthn.js": { type: "text/javascript; charset=utf-8", file: "webauthn.js" },
   "passkey-register.js": { type: "text/javascript; charset=utf-8", file: "passkey-register.js" },
+  // The Brain pages.
+  "brain.css": { type: "text/css; charset=utf-8", file: "brain.css" },
   // The admin page (slice 3): its stylesheet and the kept-heads reader of the log check (REQ-ADM-061).
   "admin.css": { type: "text/css; charset=utf-8", file: "admin.css" },
   "admin-heads.js": { type: "text/javascript; charset=utf-8", file: "admin-heads.js" },

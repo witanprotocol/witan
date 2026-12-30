@@ -91,19 +91,11 @@ export interface Prepared {
 }
 
 /**
- * The wire items of these permitted, opened versions, in the same order; `null` for one that cannot be shown. One enforcement-point pass covers every
- * version any of them links to (declared and observed sources, predecessor and successors), and one read opens the names of the scopes they show.
+ * Which of these permitted versions, whose title is not opened, have a wrap that matches their row (REQ-CRYPT-122). Each ID once. A failure is reported as its
+ * class only, then the version counts as not visible.
  */
-export async function renderItems(ctx: RequestCtx, d: ToolDeps, items: readonly Prepared[]): Promise<Array<WireItem | null>> {
-  const linked = [...new Set(items.flatMap((i) => linkedVersionIds(i.meta, i.links)))];
-  const refs = await ctx.versionRefs(linked);
-  // A linked version is shown only if the reader may read it AND its wrap matches its row (REQ-CRYPT-122): a row a database writer changed so that it
-  // looks readable is not visible, and is left out like a version the reader may not read, with no marker (REQ-RET-007). The data key wrap is
-  // unwrapped with the AAD built from the row; the body is not decrypted. Comparing stored values alone is not enough (TC-CRYPT-006 matching runs).
-  const permitted = (await checkVersions(ctx, refs)).map((p) => p.id);
-  const rows = await loadSealedRows(ctx.client, permitted);
-  // Once per version in this request (`permitted` has each ID once). A failure is reported as its class only, then the version counts as not visible.
-  const report = reporterOf(d, ctx);
+export async function authentic(d: ToolDeps, db: Pick<RequestCtx["client"], "query">, ids: readonly string[], report: (reason: IntegrityReason, keyId: string) => Promise<unknown>): Promise<Set<string>> {
+  const rows = await loadSealedRows(db, ids);
   const checks = await wrapsAuthenticate(rows, d.keys, d.ring);
   const unchanged = unchangedOf(d);
   const visible = new Set<string>();
@@ -117,6 +109,21 @@ export async function renderItems(ctx: RequestCtx, d: ToolDeps, items: readonly 
     if (check?.ok) visible.add(r.id);
     else if (check) await report(check.reason, r.dekId);
   }
+  return visible;
+}
+
+/**
+ * The wire items of these permitted, opened versions, in the same order; `null` for one that cannot be shown. One enforcement-point pass covers every
+ * version any of them links to (declared and observed sources, predecessor and successors), and one read opens the names of the scopes they show.
+ */
+export async function renderItems(ctx: RequestCtx, d: ToolDeps, items: readonly Prepared[]): Promise<Array<WireItem | null>> {
+  const linked = [...new Set(items.flatMap((i) => linkedVersionIds(i.meta, i.links)))];
+  const refs = await ctx.versionRefs(linked);
+  // A linked version is shown only if the reader may read it AND its wrap matches its row (REQ-CRYPT-122): a row a database writer changed so that it
+  // looks readable is not visible, and is left out like a version the reader may not read, with no marker (REQ-RET-007). The data key wrap is
+  // unwrapped with the AAD built from the row; the body is not decrypted. Comparing stored values alone is not enough (TC-CRYPT-006 matching runs).
+  const permitted = (await checkVersions(ctx, refs)).map((p) => p.id);
+  const visible = await authentic(d, ctx.client, permitted, reporterOf(d, ctx));
   const scopeIds = new Set<string>();
   for (const i of items) {
     if (i.meta.scopeKind !== "private") scopeIds.add(i.meta.scopeId);

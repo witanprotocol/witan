@@ -81,7 +81,8 @@ with candidates as (
     from vec left join kw using (version_id)
 )
 select version_id, score::text as score from fused
- where $7::bigint is null or score < $7::bigint or (score = $7::bigint and version_id collate "C" > $8::text)
+ where (not $10::boolean or version_id in (select version_id from kw))
+   and ($7::bigint is null or score < $7::bigint or (score = $7::bigint and version_id collate "C" > $8::text))
  order by fused.score desc, version_id collate "C"
  limit $9`;
 
@@ -91,10 +92,28 @@ function isVectorSizeMismatch(e: unknown): boolean {
   return err?.code === "22000" && typeof err.message === "string" && err.message.includes("different vector dimensions");
 }
 
-export async function search(ctx: RequestCtx, deps: SearchDeps, req: SearchRequest): Promise<SearchPage> {
+/** What one search may cover: the shared scopes, and the person's own private scope or "" to leave it out. */
+export interface SearchCover {
+  org: string;
+  person: string;
+  shared: readonly string[];
+  own: string;
+}
+
+/**
+ * The ranked versions of one page, and one row more when there is one. With `wordsOnly` (the Brain page's search, for a person who reads titles) a version that
+ * holds no word of the query is not a match; whether one does depends on the query and that version alone (REQ-RET-012), and the ranks do not change.
+ */
+export async function ranked(
+  client: RequestCtx["client"],
+  deps: Pick<SearchDeps, "embedder" | "stale">,
+  cover: SearchCover,
+  req: Omit<SearchRequest, "scopeIds">,
+  wordsOnly = false,
+): Promise<Array<{ version_id: string; score: string }>> {
   let queryVector: number[];
   try {
-    const state = await readiness(ctx.client, deps.embedder.modelId);
+    const state = await readiness(client, deps.embedder.modelId);
     if (state === null) throw new SearchUnavailable();
     queryVector = req.vector ?? (await deps.embedder.embed([req.query]))[0] ?? [];
     // A provider that answers with another vector size under the same model ID cannot be compared with the stored vectors: not ready until rebuilt.
@@ -106,30 +125,34 @@ export async function search(ctx: RequestCtx, deps: SearchDeps, req: SearchReque
     throw new SearchUnavailable();
   }
 
-  // The scope set: what the caller and the agent may both read, narrowed by `scope_ids`. An id that is not in it is dropped and never looked up.
-  const narrow = req.scopeIds === null ? null : new Set(canonicalScopeIds(req.scopeIds));
-  const shared = narrow === null ? ctx.readable.scopeIds : ctx.readable.scopeIds.filter((id) => narrow.has(id));
-  const own = ctx.readable.privateReadable && (narrow === null || narrow.has(ctx.privateScopeId)) ? ctx.privateScopeId : "";
-
-  let rows: Array<{ version_id: string; score: string }>;
   try {
-    ({ rows } = await ctx.client.query<{ version_id: string; score: string }>(SQL, [
-      ctx.org,
-      shared,
-      own,
-      ctx.person,
+    const { rows } = await client.query<{ version_id: string; score: string }>(SQL, [
+      cover.org,
+      [...cover.shared],
+      cover.own,
+      cover.person,
       vectorLiteral(queryVector),
       tsqueryOf(req.query),
       req.after?.score ?? null,
       req.after?.versionId ?? null,
       req.limit + 1,
-    ]));
+      wordsOnly,
+    ]);
+    return rows;
   } catch (e) {
     // pgvector refuses to compare vectors of two sizes. The projection then holds a size other than the query's (the column has no fixed size, and the
     // readiness row can be null or name another row's size), so a rebuild is asked for. Any other failure, a statement timeout for one, is not a reason.
     if (isVectorSizeMismatch(e)) deps.stale?.();
     throw new SearchUnavailable();
   }
+}
+
+export async function search(ctx: RequestCtx, deps: SearchDeps, req: SearchRequest): Promise<SearchPage> {
+  // The scope set: what the caller and the agent may both read, narrowed by `scope_ids`. An id that is not in it is dropped and never looked up.
+  const narrow = req.scopeIds === null ? null : new Set(canonicalScopeIds(req.scopeIds));
+  const shared = narrow === null ? ctx.readable.scopeIds : ctx.readable.scopeIds.filter((id) => narrow.has(id));
+  const own = ctx.readable.privateReadable && (narrow === null || narrow.has(ctx.privateScopeId)) ? ctx.privateScopeId : "";
+  const rows = await ranked(ctx.client, deps, { org: ctx.org, person: ctx.person, shared, own }, req);
   const page = rows.slice(0, req.limit);
   const last = page[page.length - 1];
   const next = rows.length > req.limit && last ? { score: last.score, versionId: last.version_id } : null;

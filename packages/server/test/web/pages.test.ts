@@ -83,7 +83,7 @@ describe("human pages", () => {
         expect(res.headers["content-security-policy"], where).toBe(CSP);
         expect(res.headers["x-frame-options"], where).toBe("DENY");
         expect(res.headers["referrer-policy"], where).toBe("no-referrer");
-        expect(res.headers["cache-control"], where).toBe("no-store");
+        expect(res.headers["cache-control"], where).toBe(p.privateCache ? "private, no-store" : "no-store");
         expect(res.headers["x-content-type-options"], where).toBe("nosniff");
         expect(res.body.replace(`<script src="${assetUrl("webauthn.js")}" defer></script>`, ''), where).not.toMatch(/<script|<style|\sstyle=|\son[a-z]+=/i);
       }

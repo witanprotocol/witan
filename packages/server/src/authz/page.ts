@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
 // The read path of the human pages (REQ-AUTHZ-002 table, REQ-SEC-037, REQ-SEC-052, REQ-SEC-070 item 5). A page asks about the human only: no agent is
-// involved and none can be, because the page actions are evaluated for the user subject alone. Two purposes: `approve` (a steward of the target scope
-// reads a ready proposal) and `declassify` (a qualifying steward of a recorded scope reads the proposal while a requirement for that scope is open).
+// involved and none can be, because the page actions are evaluated for the user subject alone. Three purposes: `approve` (a steward of the target scope
+// reads a ready proposal), `declassify` (a qualifying steward of a recorded scope reads the proposal while a requirement for that scope is open) and
+// `brain` (a person reads what is shared with them and what they wrote, `web/brain.ts`).
 // The answer is a `PagePermit`, a second brand that only this module makes; `openVersions` accepts it, no tool function does.
 //
 // A page response that carries a title or content of a version records every such version in the read log, on the page's own transaction, and commits
@@ -28,6 +29,8 @@ export interface PageCtx extends PepContext {
   client: PoolClient;
   /** The scopes this person stewards now, from live facts (not narrowed by any agent). */
   stewardScopes: string[];
+  /** The shared scopes this person may read now: their groups' scopes and the org scope. */
+  readScopes: string[];
   /** As on `RequestCtx`: the read audit record is written by `commit` and by `abort`. */
   audit: ReadAudit;
   commit(shown: ShownVersions): Promise<void>;
@@ -38,8 +41,11 @@ export interface PageCtx extends PepContext {
  * Opens a page request for a signed-in human: live facts (a disabled person is rejected), the key service serving, one REPEATABLE READ transaction
  * with `witan.steward_scopes` set from the live steward rows and `witan.declass_scope` set to `declassScope` only when the caller has already checked
  * the REQ-SEC-037 qualification for it. The agent field is empty and is never evaluated. `sessionId` is the record ID of the page session.
+ *
+ * `brain` is for the Brain pages: the person's own private notes are readable too. `"notes"`, for every page that shows a title, leaves the steward setting out,
+ * so the database itself hides another person's pending version from it; `"home"` keeps it, to count what waits.
  */
-export async function establishPageContext(deps: ContextDeps, handle: PersonHandle, sessionId: string, opts: { declassScope?: string } = {}): Promise<PageCtx> {
+export async function establishPageContext(deps: ContextDeps, handle: PersonHandle, sessionId: string, opts: { declassScope?: string; brain?: "home" | "notes" } = {}): Promise<PageCtx> {
   const { pool, directory, keys, clock } = deps;
   let orgId: string;
   let privateScopeId: string;
@@ -105,11 +111,11 @@ export async function establishPageContext(deps: ContextDeps, handle: PersonHand
       person: handle,
       ownScope: privateScopeId,
       readScopes,
-      privateReadable: false,
-      stewardScopes,
+      privateReadable: opts.brain !== undefined,
+      stewardScopes: opts.brain === "notes" ? [] : stewardScopes,
       ...(opts.declassScope !== undefined ? { declassScope: opts.declassScope } : {}),
     });
-    return { ...ctx, client, stewardScopes, audit, commit: (shown) => finish("commit", shown), abort: () => finish("rollback") };
+    return { ...ctx, client, stewardScopes, readScopes, audit, commit: (shown) => finish("commit", shown), abort: () => finish("rollback") };
   } catch (e) {
     await finish("rollback").catch(() => undefined);
     if (e instanceof ContextRejected || e instanceof ContextUnavailable) throw e;
@@ -151,7 +157,22 @@ export async function checkVersionForPage(c: PageCtx, v: VersionRef, purpose: Pa
  * of a scope the human is a member of. A source that is removed, or of a scope they cannot read, gets no permit and the page shows it as removed.
  */
 export async function checkSourceForPage(c: PageCtx, v: VersionRef): Promise<PagePermit | null> {
-  if (v.status !== "published") return null;
+  return v.status === "published" ? userMayRead(c, v, "declassify") : null;
+}
+
+/**
+ * Which of these versions may this person read on a Brain page (REQ-BRAIN-003)? The user evaluation alone, for the published versions and for the person's own
+ * private and pending ones; every other version is a deny before the decision point is asked, a pending version of someone else too, also for the person who may
+ * approve it (they read it on the approval page).
+ */
+export async function checkVersionsForBrain(c: PageCtx, vs: readonly VersionRef[]): Promise<PagePermit[]> {
+  const own = (v: VersionRef): boolean => (v.status === "private" || v.status === "pending") && v.writerHandle === c.person && v.scopeId === c.privateScopeId;
+  const permits = await Promise.all(vs.filter((v) => v.status === "published" || own(v)).map((v) => userMayRead(c, v, "brain")));
+  return permits.filter((p): p is PagePermit => p !== null);
+}
+
+/** The user evaluation of `read` for one version: a failure of the decision point is a deny. */
+async function userMayRead(c: PageCtx, v: VersionRef, purpose: PagePermit["purpose"]): Promise<PagePermit | null> {
   const context = requestContextOf(c);
   try {
     const resp = await guarded(c, () =>
@@ -161,7 +182,7 @@ export async function checkSourceForPage(c: PageCtx, v: VersionRef): Promise<Pag
       }),
     );
     const d = strictDecisions(resp, 1);
-    return d !== null && d[0] === true ? issuePagePermit(v, { personHandle: c.person, purpose: "declassify" }) : null;
+    return d !== null && d[0] === true ? issuePagePermit(v, { personHandle: c.person, purpose }) : null;
   } catch {
     return null;
   }
@@ -187,6 +208,20 @@ export async function commitPageReads(c: PageCtx, versions: readonly VersionRef[
   const reads = versions.map((v): ReadEntry => ({ versionId: v.id, recordedScopeId: recordedScope(v, c.person) })).filter((e) => !requested.has(pair(e)));
   await record(c.client, c.person, [...reads, ...requests]);
   await c.commit({ ids: versions.map((v) => v.id), as });
+}
+
+/**
+ * The same for a Brain page (REQ-BRAIN-012, 013): `content` are the versions it shows in full or in part, recorded as read; `titles` those it shows by title alone,
+ * recorded as listed (REQ-SEC-084). The one place where the Brain pages record. A page never shows another person's pending version, so no request is opened here.
+ */
+export async function commitBrainReads(c: PageCtx, shown: { content?: readonly VersionRef[]; titles?: readonly VersionRef[] }): Promise<void> {
+  const { content = [], titles = [] } = shown;
+  const entry = (kind: "read" | "listed") => (v: VersionRef): ReadEntry => ({ versionId: v.id, recordedScopeId: recordedScope(v, c.person), kind });
+  await record(c.client, c.person, [...content.map(entry("read")), ...titles.map(entry("listed"))]);
+  await c.commit([
+    { ids: content.map((v) => v.id), as: "content" },
+    { ids: titles.map((v) => v.id), as: "title" },
+  ]);
 }
 
 /** The proposals among these that are not ready for the stewards of their target: a declassification is still open. One definition (migration 0041). */

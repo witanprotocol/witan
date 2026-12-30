@@ -53,12 +53,13 @@ export class Browser {
   cookieHeader(): string {
     return [...this.jar].map(([k, v]) => `${k}=${v}`).join("; ");
   }
-  async req(method: "GET" | "POST", url: string, form?: Record<string, string>): Promise<LightMyRequestResponse> {
+  /** `headers` stand for what a browser adds by itself (for example `sec-fetch-site`). */
+  async req(method: "GET" | "POST", url: string, form?: Record<string, string>, headers: Record<string, string> = {}): Promise<LightMyRequestResponse> {
     const res = await this.getApp().inject({
       method,
       url,
       remoteAddress: this.remoteAddress,
-      headers: { cookie: this.cookieHeader(), ...(form ? { "content-type": "application/x-www-form-urlencoded" } : {}) },
+      headers: { cookie: this.cookieHeader(), ...(form ? { "content-type": "application/x-www-form-urlencoded" } : {}), ...headers },
       ...(form ? { payload: new URLSearchParams({ csrf: this.csrf, ...form }).toString() } : {}),
     });
     return this.absorb(res);

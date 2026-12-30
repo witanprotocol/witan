@@ -477,6 +477,8 @@ export function registerSignin(app: FastifyInstance, deps: SigninDeps): void {
     if (!session) {
       return sendHtml(reply, 200, page("Home", html`<h1 class="brand">${mark()}<span>Witan</span></h1><p><a href="/signin">Sign in</a></p>`, { brand: "none" }));
     }
+    // The start of a server that has the Brain pages is the Brain page (REQ-BRAIN-004); the list below is for one that has none.
+    if (reply.server.shellSource?.brain) return reply.code(303).header("location", "/brain").send();
     const csrf = issueCsrf(reply);
     // The band (name, who sees which place, Sign out) is the same one every signed-in page wears, so it comes from the same place and carries this page's token.
     const shell = await shellFor(reply, session.handle, undefined, csrf);

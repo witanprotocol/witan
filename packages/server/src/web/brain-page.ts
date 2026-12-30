@@ -1,0 +1,182 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Witan Authors
+// What every Brain page shares (spec/brain-page.md): the checks before a request may name anything, the page request of the person alone, and how a page is sent.
+import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
+import type { AccountRecordStore } from "../accounts/store.js";
+import { SESSION_COOKIE, type PageSession, type Sessions } from "../auth/sessions.js";
+import { ContextRejected, ContextUnavailable } from "../authz/context.js";
+import { establishPageContext, type PageCtx } from "../authz/page.js";
+import type { Clock } from "../clock.js";
+import type { PersonHandle } from "../directory/types.js";
+import { makeIntegrityReporter } from "../items/integrity.js";
+import { openScopeNames } from "../items/sealing.js";
+import type { ToolDeps } from "../tools/shared.js";
+import { html, showText, type Html } from "./html.js";
+import { forbiddenPage, notFoundPage, page, sendHtml } from "./layout.js";
+import { pageOpener, type PageOpener } from "./page-open.js";
+import { humanRoute } from "./pages.js";
+import { PersonRate } from "./person-rate.js";
+import { shellFor } from "./shell.js";
+import { csrfOk, issueCsrf } from "./signin.js";
+
+export interface BrainDeps {
+  sessions: Sessions;
+  accounts: Pick<AccountRecordStore, "openRecord">;
+  clock: Clock;
+  tools: ToolDeps;
+  log?: (m: string) => void;
+}
+
+/** `home` shows numbers only. `list` is a list, a search or a further page of links; `note` is the address of one version. */
+export type BrainKind = "home" | "list" | "note";
+
+/** What a page shows once the request's own connection is back in the pool. */
+export interface BrainView {
+  title: string;
+  body: (csrf: string) => Html;
+  status?: number;
+}
+
+export interface BrainRequest {
+  ctx: PageCtx;
+  session: PageSession;
+  /** Work for after the page's connection went back: the records of integrity failures. */
+  laters: Array<() => Promise<void>>;
+}
+
+/** A page the browser asked for on its own (`Sec-Purpose`, and `Purpose` of older browsers): nobody meant to read it (REQ-BRAIN-009 item 1). */
+const isPreload = (req: FastifyRequest): boolean =>
+  [req.headers["sec-purpose"], req.headers["purpose"]].flat().some((v) => v !== undefined && /(?:^|[\s,;])prefetch(?:$|[\s,;])/i.test(v));
+
+/** Whether the person opened this address from a page of this server or from the browser itself (REQ-BRAIN-009 item 2). */
+const isOwnNavigation = (req: FastifyRequest): boolean => req.headers["sec-fetch-site"] === "same-origin" || req.headers["sec-fetch-site"] === "none";
+
+export class BrainPages {
+  readonly open: PageOpener;
+  readonly report: ReturnType<typeof makeIntegrityReporter>;
+  readonly #rate: PersonRate;
+
+  constructor(readonly deps: BrainDeps) {
+    this.report = makeIntegrityReporter({ pool: deps.tools.context.pool, ring: deps.tools.ring, clock: deps.clock });
+    this.open = pageOpener(deps.tools, this.report);
+    this.#rate = new PersonRate(deps.clock);
+  }
+
+  /** Registers one Brain page. Every one goes through `#serve`, and every answer says `private, no-store`. */
+  route(app: FastifyInstance, method: "GET" | "POST", path: string, kind: BrainKind, view: (r: BrainRequest, req: FastifyRequest) => Promise<BrainView | null>): void {
+    humanRoute(app, { method, path, session: "page", privateCache: true }, async (req, reply) => this.#serve(req, reply, kind, (r) => view(r, req)));
+  }
+
+  /**
+   * Answers one request: the checks that do not depend on what it names, then `view` with the person's own page request. `view` returns null for what the person
+   * may not see, whatever the reason: one answer, the same as for a random ID (REQ-BRAIN-010). Any failure is the one "unavailable" page.
+   */
+  async #serve(req: FastifyRequest, reply: FastifyReply, kind: BrainKind, view: (r: BrainRequest) => Promise<BrainView | null>): Promise<FastifyReply> {
+    if (kind !== "home" && isPreload(req)) return sendHtml(reply, 403, page("Not opened", html`<h1>Not opened</h1><p>Your browser asked for this page before you did. Open it yourself to see it.</p>`));
+    if (kind === "list" && req.method === "GET" && !isOwnNavigation(req)) return reply.code(303).header("location", "/brain").send();
+    const session = await this.deps.sessions.getPageSession(req.cookies[SESSION_COOKIE] ?? "");
+    if (!session) return reply.code(303).header("location", `/signin?return_to=${encodeURIComponent(req.method === "GET" ? req.url : "/brain")}`).send();
+    if (req.method === "POST" && !csrfOk(req)) return forbiddenPage(reply);
+    if (kind !== "home" && !this.#rate.take(session.handle)) {
+      reply.header("retry-after", "10");
+      return this.#send(reply, session, {
+        title: "Too many pages",
+        status: 429,
+        body: () => html`<h1>Too many pages at once</h1><p>You opened many pages in a short time. Wait a few seconds, then try again.</p><p><a href="/brain">Back to Brain</a></p>`,
+      });
+    }
+    const laters: Array<() => Promise<void>> = [];
+    let ctx: PageCtx | undefined;
+    try {
+      ctx = await establishPageContext(this.deps.tools.context, session.handle, session.id, { brain: kind === "home" ? "home" : "notes" });
+      const shown = await view({ ctx, session, laters });
+      // The band takes connections of its own: the page's connection goes back to the pool first.
+      await ctx.abort();
+      return shown === null ? notFoundPage(reply) : await this.#send(reply, session, shown);
+    } catch (e) {
+      if (e instanceof ContextRejected) return notFoundPage(reply);
+      this.deps.log?.(`brain page unavailable: ${e instanceof ContextUnavailable ? "context" : e instanceof Error ? e.constructor.name : "unexpected"}`);
+      return sendHtml(reply, 503, page("Unavailable", html`<h1>Unavailable</h1><p>Try again in a few minutes.</p><p><a href="/brain">Back to Brain</a></p>`));
+    } finally {
+      await ctx?.abort().catch(() => undefined);
+      for (const later of laters) await later().catch(() => undefined);
+    }
+  }
+
+  async #send(reply: FastifyReply, session: PageSession, v: BrainView): Promise<FastifyReply> {
+    const csrf = issueCsrf(reply);
+    const shell = await shellFor(reply, session.handle, "brain", csrf);
+    return sendHtml(reply, v.status ?? 200, page(v.title, v.body(csrf), { shell, brainSheet: true }));
+  }
+
+  /** The names these people signed up with, from their own sealed records. Call it after the page's own transaction has ended. */
+  async peopleNames(handles: Iterable<string>): Promise<Map<string, string>> {
+    const out = new Map<string, string>();
+    for (const h of new Set(handles)) {
+      const o = await this.deps.accounts.openRecord(h as PersonHandle);
+      out.set(h, o.kind === "ok" ? o.record.name : "unknown");
+    }
+    return out;
+  }
+}
+
+// --- Places -----------------------------------------------------------------------------------------------------------------------------------
+
+/** A shared scope the person is a member of, by name. */
+export interface Place {
+  id: string;
+  name: string;
+  isOrg: boolean;
+}
+
+/** The person's places: the groups by name, then the org. */
+export async function placesOf(b: BrainPages, ctx: PageCtx): Promise<Place[]> {
+  const info = await ctx.scopeInfo(ctx.readScopes);
+  const names = await openScopeNames(b.deps.tools.keys, ctx.client, ctx.readScopes);
+  const order = new Intl.Collator("en");
+  return ctx.readScopes
+    .map((id): Place => ({ id, name: names.get(id) ?? "A place whose name does not open", isOrg: info.get(id)?.kind === "org" }))
+    .sort((x, y) => Number(x.isOrg) - Number(y.isOrg) || order.compare(x.name, y.name) || (x.id < y.id ? -1 : 1));
+}
+
+export const placePath = (scopeId: string): string => `/brain/scopes/${scopeId}`;
+export const wrotePath = (scopeId: string): string => `/brain/wrote/${scopeId}`;
+export const notePath = (versionId: string): string => `/brain/notes/${versionId}`;
+
+/** A name or title as a page shows it, bidi isolated. */
+export const nameOf = (s: string): Html => html`<bdi>${showText(s).html}</bdi>`;
+/** Who can read a place, as the start of a sentence. */
+export const readersOf = (p: Place): Html => (p.isOrg ? html`Everyone at ${nameOf(p.name)}` : html`Everyone in ${nameOf(p.name)}`);
+
+// --- Shared markup ----------------------------------------------------------------------------------------------------------------------------
+
+const icon = (paths: Html, cls = "i"): Html => html`<svg class="${cls}" viewBox="0 0 24 24" aria-hidden="true">${paths}</svg>`;
+export const ICONS = {
+  go: icon(html`<path d="m9 5 7 7-7 7"/>`, "i go"),
+  search: icon(html`<circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/>`),
+  waiting: icon(html`<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>`),
+  only: icon(html`<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>`),
+  returned: icon(html`<path d="M9 14 4 9l5-5M4 9h10a6 6 0 0 1 0 12h-3"/>`),
+  external: icon(html`<path d="M14 4h6v6M20 4l-9 9M18 14v6H4V6h6"/>`),
+  warning: icon(html`<path d="M12 4 2.5 20h19ZM12 10v4M12 17v.01"/>`),
+};
+
+/** One row of a list of places: its name, a number and who can read it. */
+export const partRow = (href: string, name: Html, n: number, about: Html, strong = false): Html =>
+  html`<li><a href="${href}"><strong>${name}</strong> <span class="num${strong ? " strong" : ""}"><b>${n}</b></span> <span class="about-part">${about}</span>${ICONS.go}</a></li>`;
+
+/** The places beside a list, with the current one marked. */
+export function placesNav(places: readonly Place[], current: string | null): Html {
+  const entry = (href: string, name: Html): Html => html`<li><a href="${href}"${href === current ? html` aria-current="page"` : ""}>${name}</a></li>`;
+  return html`<nav class="places" aria-label="Parts of the brain"><ul>${entry("/brain/mine", html`Mine`)}${places.map((p) => entry(placePath(p.id), nameOf(p.name)))}</ul></nav>`;
+}
+
+export const backTo = (href: string, name: Html | string): Html => html`<p class="back"><a href="${href}">Back to ${name}</a></p>`;
+
+/** The search text travels in the body of a form only (REQ-BRAIN-007). With `places`, one of them can be chosen to look in. */
+export function searchForm(csrf: string, o: { q?: string; scope?: string; places?: readonly Place[] } = {}): Html {
+  const option = (value: string, label: Html | string): Html => html`<option value="${value}"${value === (o.scope ?? "") ? html` selected` : ""}>${label}</option>`;
+  return html`<form class="search" role="search" action="/brain/search" method="post"><input type="hidden" name="csrf" value="${csrf}"><div class="field"><label for="q">Search the notes you can see</label><input type="search" id="q" name="q" value="${o.q ?? ""}" maxlength="1000" autocomplete="off" required></div><button type="submit" class="find">${ICONS.search}<span>Search</span></button>${
+    o.places ? html`<div class="field in"><label for="in">Look in</label><select id="in" name="scope">${option("", "Everything you can see")}${option("mine", "Mine")}${o.places.map((p) => option(p.id, showText(p.name).html))}</select></div>` : ""
+  }</form>`;
+}
