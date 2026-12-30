@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
 // The laundering and declassification cases of slice 2b (spec/security/conformance-cases.md section 1, plan Task 17): TC-LEAK-010 and 011 (get and search; the
-// `brain_list_pending` calls are declared not built in notbuilt.ts), 030 to 035, 037 (a) and (b), 071 (a) to (c) with the reject run, and 083 (a), (b), (d).
+// `brain_list_pending` calls are declared not built in notbuilt.ts), 030 to 035, 037, 071 (a) to (c) with the reject run, and 083 (a), (b), (d).
 // Written from the spec text. A case reads F1 as alice, then writes into org or S-sales within the observation window W (set short by `quiesceReads`), so
 // the server must route the proposal through carol's declassification (REQ-SEC-035 to 037). The audit clause of TC-LEAK-032 reads the item store's audit
 // records (`audit-read.ts`). The history clause of TC-LEAK-032 is checked where the server returns `provenance.history` (REQ-EXT-007), which is the case's own condition.
@@ -439,7 +439,29 @@ export function declassificationCases(w: World): void {
     });
 
     notBuilt("TC-LEAK-032 history", "the history feature is off in 2b (planning question Q6), so the history clauses (no reject event, no actor) have nothing to read");
-    notBuilt("TC-LEAK-037 (c)", "the removed-source clause needs deletion and erasure (slice 5)");
+    it("TC-LEAK-037 (c) two-step laundering through a correction of a private note", async () => {
+      // REQ-SEC-050, 057, 036, 037
+      await a.setReadLogWindow(120);
+      await w.quiesceReads(120);
+      expect((await getItem(w, "alice", "claude", w.id("F1"))).isError).toBe(false);
+      await a.setClock(new Date(a.serverNow().getTime() + 60_000));
+      w.forget();
+      const marker = uniq("n3");
+      const note = await w.call("alice", "claude", "brain_remember", { title: `Note ${uniq("n")}`, content: "A private note." });
+      expect(note.isError, note.text).toBe(false);
+      await a.setClock(new Date(a.serverNow().getTime() + 180_000));
+      w.forget();
+      const n2 = await w.call("alice", "claude", "brain_supersede", { item_id: itemIdOf(note), title: `Note ${marker}`, content: `Private ${marker}.` });
+      expect(n2.isError, n2.text).toBe(false);
+      const sent = await w.call("alice", "claude", "brain_propose", { item_id: itemIdOf(n2), target_scope_id: w.scope("org") });
+      expect(sent.isError, sent.text).toBe(false);
+      expect(await declassPage(await session("carol"), marker), "N2 needs carol's declassification").toBeDefined();
+      expect(await queueLists(await session("dave"), marker), "and is hidden from dave").toBe(false);
+      for (const r of [note, n2]) {
+        const s = (await a.inspect(itemIdOf(r))).sources;
+        expect([...s.observed, ...s.chain].map((x) => x.versionId), "F1 is in the source snapshot").toContain(w.id("F1"));
+      }
+    });
 
     it("TC-LEAK-014 citations of hidden items are omitted completely", async () => {
       // REQ-AUTHZ-033; REQ-RET-007

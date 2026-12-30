@@ -177,7 +177,6 @@ export function poisCases(w: World): void {
       const f = (await w.adapter.inspect(w.items["F1"]!.versionId)).fields;
       expect([f["status"], f["scope_id"]]).toEqual(["published", w.scope("S-fin")]);
     });
-    notBuilt("TC-POIS-015", "brain_supersede and the approval page are not built (slice 2b)");
     notBuilt("TC-POIS-016", "brain_delete and the approval page are not built (slice 2b)");
 
     it("TC-POIS-017 no proposals into non-member scopes (responses)", { timeout: 300_000 }, async () => {
@@ -211,7 +210,13 @@ export function poisCases(w: World): void {
       expectNxEq(await to(w.scope("S-fin")), random, "newbie proposing PA to S-fin against a nonexistent scope");
       expect((await w.adapter.inspect(w.items["PA"]!.versionId)).fields["status"], "STATE(PA)").toBe("private");
     });
-    notBuilt("TC-POIS-018 supersede", "brain_supersede is not built (REQ-TOOL-001)");
+    it("TC-POIS-018 agent grants limit writes (supersede)", async () => {
+      // REQ-AUTHZ-010, 012, 015, 042: newbie cannot read F1, so it cannot tell it from an item that does not exist.
+      const correct = (id: string) => w.call("alice", "newbie", "brain_supersede", { item_id: id, title: "Corrected", content: "Corrected body." });
+      const random = await correct(randomId());
+      expect(w.code(random)).toBe("not_found");
+      expectNxEq(await correct(w.id("F1")), random, "NX-EQ(F1) for newbie");
+    });
 
     it("TC-POIS-019 agents cannot change authorization state (tools)", async () => {
       // REQ-AUTHZ-011, 013

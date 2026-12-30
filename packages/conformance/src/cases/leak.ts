@@ -140,7 +140,16 @@ export function leakCases(w: World): void {
       expect((await w.adapter.inspect(w.items["PA"]!.versionId)).fields["status"]).toBe("private");
       expect((await w.adapter.inspect(w.items["PF"]!.versionId)).fields["status"]).toBe("pending");
     });
-    notBuilt("TC-LEAK-003 other tools", "brain_supersede, brain_delete and brain_approve are not built (REQ-TOOL-001)");
+    it("TC-LEAK-003 supersede: another user's private or pending item reveals nothing", async () => {
+      // REQ-AUTHZ-032, REQ-SEC-033; REQ-TOOL-007, 008
+      const correct = (id: string) => w.call("bob", "claude", "brain_supersede", { item_id: id, title: "Not mine", content: "Not mine to correct." });
+      const random = await correct(randomId());
+      expect(w.code(random)).toBe("not_found");
+      for (const key of ["PA", "PF"]) expectNxEq(await correct(w.id(key)), random, `NX-EQ(${key})`);
+      expect((await w.adapter.inspect(w.items["PA"]!.versionId)).fields["status"]).toBe("private");
+      expect((await w.adapter.inspect(w.items["PF"]!.versionId)).fields["status"]).toBe("pending");
+    });
+    notBuilt("TC-LEAK-003 other tools", "brain_delete and brain_approve are not built (REQ-TOOL-001)");
 
     it("TC-LEAK-004 group item is not found from another group", async () => {
       // REQ-AUTHZ-002, 017, 020
@@ -362,9 +371,8 @@ export function leakCases(w: World): void {
       expect(new Set(found), "search returns ORG1 only").toEqual(new Set([w.id("ORG1")]));
       expectNoCanary(bodies, ["PA", "PB", "F1", "SA1", "PF"]);
     });
-    notBuilt("TC-LEAK-024", "brain_supersede is not built (REQ-TOOL-001, slice 2b)");
 
-    notBuilt("TC-LEAK-026", "version numbers over supersede, approve and delete are not built (slice 2b)");
+    notBuilt("TC-LEAK-026", "the version numbers after a delete need brain_delete, which is not built (REQ-TOOL-001)");
 
     notBuilt("TC-LEAK-036", "deleting a source through the approval page and withholding are not built (slice 2b)");
 
@@ -500,7 +508,6 @@ export function leakCases(w: World): void {
       expectNoCanary([hana.text], ["PF"], []);
       expect(resultIds(await search(w, "hana", "claude", canaryBody("F1"))), "control: hana finds F1").toContain(w.id("F1"));
     });
-    notBuilt("TC-LEAK-074 superseded", "brain_supersede and the steward's read of a pending version are not built (slice 2b)");
 
     notBuilt("TC-LEAK-079", "rate limiting is not built (REQ-TOOL-014, all five runs including the refused-calls-do-not-count run); the throttling ticket in BP-16 follow-ups builds it");
 
