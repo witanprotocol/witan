@@ -105,7 +105,7 @@ describe("the MCP surface (REQ-TOOL-001 to 005, 013; REQ-EXT-002, 003)", () => {
   });
 
   it("REQ-TOOL-014: past the limit every call gets the one HTTP 429, whatever it names, and no tool runs; other people and other methods go on", async () => {
-    const strict = await e.http({ callsPerMinute: 3, writesPerMinute: 1, rejectsPerHour: 1 });
+    const strict = await e.http({ callsPerMinute: 3, callsPerDay: 100, writesPerMinute: 1, writesPerDay: 100, rejectsPerHour: 1 });
     const bearer = strict.bearer(e.w.alice);
     expect((await strict.call("brain_remember", { title: "t", content: "c" }, bearer)).status).toBe(200);
     expect((await strict.call("brain_get", { item_id: "iv_00000000000000000000000000" }, bearer)).result.structuredContent.error.code).toBe("not_found");

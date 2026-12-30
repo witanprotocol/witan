@@ -15,6 +15,9 @@ import { establish, openItems, type ToolDeps } from "./shared.js";
 
 type Relation = "writer" | "steward";
 
+/** The times one call looks for versions to fill its page. */
+const MAX_ROUNDS = 2;
+
 /** The next candidates after `after`, oldest first; the time as whole microseconds, so a position is exact. */
 async function candidates(ctx: RequestCtx, relation: Relation | null, scopeId: string | null, after: Position | null, limit: number): Promise<Position[]> {
   // A scope the caller cannot see matches nothing, also for a version the person once proposed to it.
@@ -53,28 +56,29 @@ export async function brainListPending(d: ToolDeps, token: TokenContext, given: 
   const ctx = await establish(d, token, {});
   if (ctx === "unavailable") return UNAVAILABLE;
   try {
-    // One version more than the page holds says whether there is a next page. A version that cannot be shown is passed over, so it neither shortens a page
-    // nor promises one: only then is there a second round.
-    const found: Array<{ position: Position; shown: Awaited<ReturnType<typeof openItems>>[number] }> = [];
-    for (let more = true; more && found.length <= limit; ) {
-      const batch = await candidates(ctx, binding.relation, binding.scopeId, after, limit + 1);
-      const positions = new Map(batch.map((p) => [p.versionId, p]));
-      const refs = new Map((await ctx.versionRefs([...positions.keys()])).map((r) => [r.id, r]));
+    // One candidate more than is opened says whether there is more. A version that cannot be shown is passed over, and a second round looks for others in
+    // its place; there is no third, so that a call opens a bounded number of versions however long the queue is. A page may then be short, or empty with a
+    // cursor (REQ-RET-002): the next one starts after the last version looked at.
+    const page: Awaited<ReturnType<typeof openItems>> = [];
+    let more = true;
+    for (let round = 0; more && round < MAX_ROUNDS && page.length < limit; round++) {
+      const wanted = limit - page.length;
+      const rows = await candidates(ctx, binding.relation, binding.scopeId, after, wanted + 1);
+      more = rows.length > wanted;
+      const batch = rows.slice(0, wanted);
+      const refs = new Map((await ctx.versionRefs(batch.map((p) => p.versionId))).map((r) => [r.id, r]));
       const permits = await checkVersions(ctx, batch.flatMap((p) => refs.get(p.versionId) ?? []));
-      for (const shown of await openItems(ctx, d, permits)) {
-        const position = positions.get(shown.permit.id);
-        if (position) found.push({ position, shown });
-      }
-      after = batch.at(-1) ?? null;
-      more = batch.length > limit;
+      // The query only gives what the caller may read: a refusal here is a failed decision or a fault, and the operator is told, as in a search.
+      const permitted = new Set(permits.map((p) => p.id));
+      for (const p of batch) if (!permitted.has(p.versionId)) d.alarm({ kind: "denied_after_filter", versionId: p.versionId });
+      page.push(...(await openItems(ctx, d, permits)));
+      after = batch.at(-1) ?? after;
     }
 
-    const page = found.slice(0, limit);
-    await record(ctx.client, ctx.person, page.map(({ shown }) => ({ versionId: shown.permit.id, recordedScopeId: recordedScope(shown.permit, ctx.person) })));
-    const last = page.at(-1);
-    const next_cursor = last && found.length > limit ? sealCursor(d.keys, d.clock, binding, last.position) : undefined;
+    await record(ctx.client, ctx.person, page.map(({ permit }) => ({ versionId: permit.id, recordedScopeId: recordedScope(permit, ctx.person) })));
+    const next_cursor = more && after ? sealCursor(d.keys, d.clock, binding, after) : undefined;
     await ctx.commit();
-    const items = page.map(({ shown }) => ({ item: shown.item, relation: shown.permit.writerHandle === ctx.person ? "writer" : "steward" }));
+    const items = page.map(({ permit, item }) => ({ item, relation: permit.writerHandle === ctx.person ? "writer" : "steward" }));
     return success({ items, ...(next_cursor !== undefined ? { next_cursor } : {}) });
   } catch {
     // The database, the key service, or a read log that cannot be written: nothing is returned.

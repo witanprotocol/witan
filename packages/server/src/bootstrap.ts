@@ -271,7 +271,7 @@ export async function createServer(
     embedder,
     labels: cfg.labels,
     ...(projection ? { rebuild: () => projection.ensure() } : {}),
-    alarm: (a) => log(`search: a version was filtered in and then denied (${a.kind}) ${a.versionId}`),
+    alarm: (a) => log(`tools: a version was filtered in and then denied (${a.kind}) ${a.versionId}`),
     log,
   };
   const guard = new Guard({ pool, clock, keys, throttle: extra.throttle ?? cfg.signin, audit, ...(extra.log ? { log: extra.log } : {}), ...(extra.guardStep ? { step: extra.guardStep } : {}) });

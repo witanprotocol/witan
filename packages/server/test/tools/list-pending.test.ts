@@ -176,6 +176,43 @@ describe("brain_list_pending", () => {
     });
   });
 
+  it("a call opens at most two pages of versions, however many it cannot show; the cursor goes on from there", async () => {
+    const made: string[] = [];
+    for (let i = 0; i < 5; i++) made.push(await a.proposal());
+    for (const [i, id] of made.entries()) await at(id, i);
+    const org = await a.proposal({ writer: w().carol, target: w().scopes.org, kind: "org" });
+    await at(org, 10);
+    const good = (await pool().query<{ sealed_name: Buffer }>("select sealed_name from scopes where id = $1", [w().scopes.fin])).rows[0]?.sealed_name;
+    await pool().query("update scopes set sealed_name = set_byte(sealed_name, 30, get_byte(sealed_name, 30) # 255) where id = $1", [w().scopes.fin]);
+    try {
+      const keys = vi.spyOn(a.e.ring, "getDataKey");
+      const first = read(await list(w().carol, { limit: 1 }));
+      expect(first.items).toEqual([]);
+      expect(first.next_cursor).toBeTypeOf("string");
+      expect(new Set(keys.mock.calls.map(([id]) => JSON.stringify(id))).size).toBe(2);
+      const seen: string[] = [];
+      let cursor = first.next_cursor;
+      for (let calls = 0; cursor !== undefined && calls < 5; calls++) {
+        const p = read(await list(w().carol, { limit: 1, cursor }));
+        seen.push(...p.items.map((i) => i.item.id));
+        cursor = p.next_cursor;
+      }
+      expect(cursor).toBeUndefined();
+      expect(seen).toEqual([org]);
+      expect((await readsOf(w().carol)).map((r) => r.version_id)).toEqual([org]);
+    } finally {
+      await pool().query("update scopes set sealed_name = $2 where id = $1", [w().scopes.fin, good]);
+    }
+  });
+
+  it("access decisions that fail hide the versions and tell the operator, as in a search", async () => {
+    const id = await a.proposal();
+    a.e.alarms.length = 0;
+    const r = await list(w().carol, {}, "ag-all", (p) => ({ ...p, evaluations: () => Promise.reject(new Error("down")) }));
+    expect(r.structured).toEqual({ items: [] });
+    expect(a.e.alarms).toEqual([{ kind: "denied_after_filter", versionId: id }]);
+  });
+
   it("refuses unknown arguments, and returns nothing when the key service, the read log or the decision point fails", async () => {
     for (const args of [{ limit: 0 }, { limit: 51 }, { relation: "both" }, { scope_id: "" }, { cursor: "" }, { reason: "x" }, null]) expect(await a.e.call("brain_list_pending", args, { person: w().carol })).toBe(INVALID_INPUT);
     await a.proposal();

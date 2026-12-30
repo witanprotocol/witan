@@ -33,19 +33,30 @@ The optional tunnel profile connects from another address that is not trusted, s
 
 ## The limit on tool calls (REQ-TOOL-014)
 
-The server limits how many tool calls an agent can make, so that an agent caught in a loop cannot fill the disk or empty a steward's queue. Three limits apply to one person through one agent. The same person through all their agents together gets twice each number.
+The server limits how many tool calls an agent can make, which slows down an agent caught in a loop or misled by a note. It does not stop one: at the default numbers one person can still store up to 2000 notes or changes a day, which is about 0.03 GB of plain text, and the records of up to 10000 calls. Keep watching the disk. An agent of a steward can still return 5 proposals an hour to their writers. Five limits apply to one person through one agent. The same person through all their agents together gets twice each number.
 
 | Setting | Default | Meaning |
 |---|---|---|
 | `WITAN_TOOL_CALLS_PER_MINUTE` | `60` | Calls of any tool in one minute. |
+| `WITAN_TOOL_CALLS_PER_DAY` | `5000` | The same, in 24 hours. |
 | `WITAN_TOOL_WRITES_PER_MINUTE` | `20` | Of those, calls of tools that change something, such as `brain_remember`, `brain_propose` and `brain_reject`. |
-| `WITAN_TOOL_REJECTS_PER_HOUR` | `20` | Of those, calls of `brain_reject` in one hour. A steward with a longer queue goes on at `/approvals`, which this limit does not touch. |
+| `WITAN_TOOL_WRITES_PER_DAY` | `1000` | The same, in 24 hours. |
+| `WITAN_TOOL_REJECTS_PER_HOUR` | `5` | Of those, calls of `brain_reject` in one hour. A steward with a longer queue goes on at `/approvals`, which this limit does not touch. |
 
-Each value is a whole number from 1 to 10000, set in `deploy/compose/.env` and read at the start; the limit cannot be turned off. A minute or hour begins with the first call that is let through, and when it ends the full number is allowed again, so up to twice the number can fall close together around that moment. Every call that is let through counts the same, whatever it names and whatever it returns. A refused call counts nowhere, so an agent that keeps trying does not make the wait longer.
+Each value is a whole number from 1 to 10000 (100000 for the two day limits), set in `deploy/compose/.env` and read at the start; the limit cannot be turned off. A minute, hour or day begins with the first call that is let through, and when it ends the full number is allowed again, so up to twice the number can fall close together around that moment. Every call that is let through counts the same, whatever it names and whatever it returns. A refused call counts nowhere, so an agent that keeps trying does not make the wait longer.
 
-A refused call gets HTTP status 429 with a `Retry-After` header in seconds. The answer is the same whatever the call named. No limit is shared between people, so nobody can see from it that others are busy.
+A refused call gets HTTP status 429 with a `Retry-After` header in seconds. The answer is the same whatever the call named. No limit is shared between people, so nobody can see from it that others are busy. An agent can notice that the same person's other agents are.
 
-The counts are kept in memory and written to the database every five seconds and at shutdown. A restart keeps them; a crash forgets at most the last five seconds. Two servers on one database count apart. Requests without a valid token are refused with 401 and count on no limit here; put a limit for them at the proxy.
+An older client can send several calls in one request. They are let through together or not at all, so a request with more calls than the limit never gets through, whatever `Retry-After` says. One request holds at most 10 messages of any kind.
+
+The counts are kept in memory and written to the database every five seconds and at shutdown. A restart keeps them; a crash forgets at most the last five seconds. Two servers on one database count apart and write over each other's counts, so a person can use more than the limit, and a restart can give part of it back.
+
+Two agents that use up their numbers use up everything their person has, also for the person's other agents. The pages still work. Blocking an agent stops it at once but does not give the used calls back. To give them back before the time is over:
+
+- For one limit, set a higher value and restart the server. What was used still counts, against the new value.
+- For everybody at once, clear the counts. Stop the server first, because it writes its counts again when it stops: `docker compose -f deploy/compose/compose.yaml stop witan`, then `docker compose -f deploy/compose/compose.yaml exec db psql -U witan -d witan -c "delete from tool_call_counts"`, then start the server again.
+
+ Requests without a valid token are refused with 401 and count on no limit here; put a limit for them at the proxy.
 
 ## Opening it to the network
 

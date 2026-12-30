@@ -25,7 +25,7 @@ export interface LimitsDeps {
 }
 
 /** The tool call limits of the test build: out of the way of every case but the one that lowers them (TC-LEAK-079). */
-export const testToolLimits = (): ToolLimits => ({ callsPerMinute: 1_000_000, writesPerMinute: 1_000_000, rejectsPerHour: 1_000_000 });
+export const testToolLimits = (): ToolLimits => ({ callsPerMinute: 1_000_000, callsPerDay: 1_000_000, writesPerMinute: 1_000_000, writesPerDay: 1_000_000, rejectsPerHour: 1_000_000 });
 
 /** The answer. `N` is 1: a wait applies from the first failure on one account (the schedule's first entry). The factor counter shares the schedule. */
 export function limitsOf(d: LimitsDeps) {
