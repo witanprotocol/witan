@@ -16,7 +16,9 @@ import { buildApp } from "../../src/http/app.js";
 import { InvalidToken, type TokenContext, type TokenService } from "../../src/oauth/tokens.js";
 import { ready } from "../../src/search/projection.js";
 import { brainGet } from "../../src/tools/get.js";
+import { brainListScopes } from "../../src/tools/list-scopes.js";
 import { brainPropose } from "../../src/tools/propose.js";
+import { brainReject } from "../../src/tools/reject.js";
 import { brainRemember } from "../../src/tools/remember.js";
 import type { ToolOutcome } from "../../src/tools/result.js";
 import { brainSearch } from "../../src/tools/search.js";
@@ -38,6 +40,8 @@ const RUN: Record<ToolName, (d: ToolDeps, t: TokenContext, args: unknown) => Pro
   brain_get: brainGet,
   brain_propose: brainPropose,
   brain_withdraw: brainWithdraw,
+  brain_list_scopes: brainListScopes,
+  brain_reject: brainReject,
 };
 
 export interface Who {
@@ -70,7 +74,7 @@ export interface ToolEnv extends SearchEnv {
   changeQueries: string[];
   /** Called at the named points of a version transition (propose, approve, reject). Default: nothing. */
   transitionStep: { current: ((name: TransitionStep) => void | Promise<void>) | undefined };
-  /** The audit append path of the tools that may write a record (`brain_withdraw`); set by the environments that start one. */
+  /** The audit append path of the tools that may write a record (`brain_withdraw`, `brain_reject`); set by the environments that start one. */
   audit: { current: ToolDeps["audit"] };
   depsFor(wrapPdp?: (pdp: Pdp) => Pdp, wrapRing?: Who["wrapRing"]): ToolDeps;
   token(person: string, agent?: string): TokenContext;

@@ -33,7 +33,7 @@ The optional tunnel profile connects from another address that is not trusted, s
 
 ## Opening it to the network
 
-The default compose stack is the database, the key-file step and the server, and the server's port is published on this machine only (`127.0.0.1:3000`). It starts no proxy, uses no ports 80 and 443 and fixes no subnet. Nobody else on the network can reach the sign-in page or `/mcp`. Opening it is your choice, and it is the point where the exposure of a new server starts, so set a real host name and a strong admin password first.
+The default compose stack is the database, the key-file step and the server, and the server's port is published on this machine only (`127.0.0.1:3000`). It starts no proxy, uses no ports 80 and 443 and fixes no subnet. Nobody else on the network can reach the sign-in page or `/mcp`. Opening it is your choice, and it is the point where the exposure of a new server starts, so set a real host name and a strong admin password first. While the public address is `localhost` or another loopback address, the pages for creating an account and for showing a setup code warn that the address works only on this computer, so no colleague can reach it. Passkeys are tied to the host name, so choose it before people add one.
 
 The way to open it is the Caddy file, which adds Caddy on ports 80 and 443 (also on this machine only until you say otherwise). Caddy is defined only in `compose.caddy.yaml`, so the base file alone cannot start it.
 

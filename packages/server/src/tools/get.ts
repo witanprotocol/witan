@@ -16,7 +16,7 @@ import { validInput } from "./schemas.js";
 import { establish, renderItems, reporterOf, rowsOf, unchangedOf, type ToolDeps } from "./shared.js";
 import { WIRE_STATUSES } from "./wire.js";
 
-/** A keyring call that failed. Only the class matters: `brainGet` and `brainWithdraw` answer `unavailable` for it. */
+/** A keyring call that failed. Only the class matters: `brainGet`, `brainWithdraw` and `brainReject` answer `unavailable` for it. */
 export class KeyringFailure extends Error {
   constructor(readonly why: unknown) {
     super("");

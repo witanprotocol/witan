@@ -79,6 +79,31 @@ describe("audit log (wireframe 19)", () => {
     expect(t).not.toMatch(/erin[^.]*wrote/);
   });
 
+  it("a version the server returned has a sentence of its own, with its scope, under the server's name (#171)", async () => {
+    const act = (action: string, actorKind: "person" | "system", refs: AuditRefView[], cause?: string): ActionView => ({
+      action, actorKind, ...(actorKind === "person" ? { actor: ref(H.sam, "sam") } : {}), attrs: cause ? { cause: [cause] } : {}, refs,
+    });
+    const inSales: AuditRefView = { type: "version", role: "returned", scope: scope("S1", "Sales") };
+    const target = (id: string, name: string): AuditRefView => ({ type: "scope", role: "target", scope: scope(id, name) });
+    const reject = act("version.reject", "person", [inSales, target("S1", "Sales")]);
+    const a = await auditApp(
+      pageOf([
+        entry({ actions: [reject, act("version.system_reject", "system", [inSales, target("S2", "Finance")], "source_removed")] }),
+        entry({ actions: [reject, act("version.system_reject", "system", [inSales, { ...inSales, scope: scope("S1", "Sales") }, target("S2", "Finance"), target("S1", "Sales")], "source_removed")] }),
+        entry({ actions: [act("version.system_reject", "system", [inSales, target("S2", "Finance")], "rollback")] }),
+        entry({ hasHidden: true, actions: [reject, act("version.system_reject", "system", [target("S2", "Finance")], "source_removed")] }),
+      ]),
+    );
+    const t = textOf((await a.get("/admin/audit", "admin")).body);
+    expect(t).not.toContain("did:");
+    expect(t).toContain("sam, Witan rejected a version in Sales.");
+    expect(t).toContain("Witan returned a waiting version in Finance to its writer, because one of its sources is no longer available.");
+    expect(t).toContain("Witan returned waiting versions in the scopes Finance and Sales to their writers, because a source of each is no longer available.");
+    expect(t).toContain("UTC Witan Witan returned a waiting version in Finance to its writer, because of a rollback.");
+    expect(t).toContain("Witan returned versions or scopes you cannot see, because a source is no longer available.");
+    expect(t).not.toMatch(/cannot see[^.]*(Finance|waiting version)/);
+  });
+
   it("a scope action reads as a sentence whether the scope is named or not (Ivy)", async () => {
     const sam = ref(H.sam, "sam");
     const a = await auditApp(

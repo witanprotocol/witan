@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
-// What the three tools share: their dependencies, the request context step (REQ-TOOL-009, 013), and the rendering of permitted, opened versions as
+// What the tools share: their dependencies, the request context step (REQ-TOOL-009, 013), and the rendering of permitted, opened versions as
 // wire items. Rendering is where REQ-RET-007 happens: every version a result links to is checked by the enforcement point in one pass, and a link
 // to a version the caller may not see is dropped without a trace.
 import type { Pool } from "pg";
@@ -30,9 +30,9 @@ export interface ToolDeps {
   labels: Config["labels"];
   /** An enforcement-point deny on a version the search had already filtered in: an invariant violation, raised for the operator (never to the caller). */
   alarm: (a: SearchAlarm) => void;
-  /** The transition pool and bounds, for the tools that change a version's state (`brain_propose`, `brain_withdraw`). Absent: those answer `unavailable`. */
+  /** The transition pool and bounds, for the tools that change a version's state (`brain_propose`, `brain_withdraw`, `brain_reject`). Absent: those answer `unavailable`. */
   transition?: Pick<TransitionDeps, "pool" | "bounds" | "step" | "monotonicMs" | "report">;
-  /** The audit append path, for the tools whose action can leave a record (`brain_withdraw`). Absent: those answer `unavailable`. */
+  /** The audit append path, for the tools whose action can leave a record (`brain_withdraw`, `brain_reject`). Absent: those answer `unavailable`. */
   audit?: Pick<Audit, "beginFloor" | "assertAppendable" | "append" | "afterCommit" | "newActionId">;
   /** Called by a read between the rows of its versions and their wraps. Only the test entry passes one (TC-CRYPT-032 (g)). */
   readStep?: () => Promise<void>;

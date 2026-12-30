@@ -6,11 +6,12 @@
 import type { FastifyInstance, FastifyReply } from "fastify";
 import type { AccountDetail, AccountSummary, FormToken, GroupId, PersonHandle, ScopeId, SetupCodeIssued } from "../../admin/api.js";
 import { CREATE_FORM_REF } from "../../admin/accounts-create.js";
+import { isLoopbackHostname } from "../../config.js";
 import { html, type Html } from "../html.js";
 import { notFoundPage, forbiddenPage } from "../layout.js";
 import { whenText } from "../time.js";
 import { actions, cancelLink, choice, dataTable, errorSummary, factsList, field, focusBox, hidden, link, pager, postForm, reference, setupCode, statusChip, textControl, type Column } from "./components.js";
-import { ACCOUNTS, COMMON, PAGER, STALE, WARNING, fieldError } from "./copy.js";
+import { ACCOUNTS, AGENTS, COMMON, PAGER, STALE, WARNING, fieldError } from "./copy.js";
 import type { AdminDeps } from "./index.js";
 import { P } from "./paths.js";
 import { adminRoute, type AdminCtx, type PageExtra } from "./route.js";
@@ -85,6 +86,12 @@ const pageNumber = (q: unknown): number => {
 
 // ---- The one-time setup code page -------------------------------------------------------------------------------------------------------------------
 
+/** The warning of #155: an address of this computer only is no address to send a colleague to. */
+function localOnly(ctx: AdminCtx): Html {
+  const url = ctx.deps.cfg.publicBaseUrl;
+  return isLoopbackHostname(url.hostname) ? html`<div class="warning"><strong>${AGENTS.warningLead}</strong> ${ACCOUNTS.localOnly(url.origin)}</div>` : html``;
+}
+
 /** The response to the POST that made the code: shown once, never through a redirect, no done line (REQ-ADM-014; REQ-CRYPT-111 item 6 headers come from `sendHtml`). */
 export function setupCodePage(ctx: AdminCtx, name: string, issued: SetupCodeIssued, again: boolean): Promise<FastifyReply> {
   const address = new URL("/setup-account", ctx.deps.cfg.publicBaseUrl).toString();
@@ -93,7 +100,7 @@ export function setupCodePage(ctx: AdminCtx, name: string, issued: SetupCodeIssu
     h1: again ? ACCOUNTS.newCodeH1(name) : ACCOUNTS.codeH1(name),
     section: SECTION,
     narrow: true,
-    body: html`${again ? html`<p>${ACCOUNTS.earlierStopped}</p>` : ""}${setupCode(issued.code)}<p>${ACCOUNTS.giveCode(name)}</p><p>${ACCOUNTS.worksOnce(whenText(new Date(issued.expires)))}</p><p>${ACCOUNTS.goesTo(name, address)}</p><p>${ACCOUNTS.onlyOnce}</p><p class="muted">${ACCOUNTS.print}</p>${actions(link(P.account(issued.handle), ACCOUNTS.handedOver))}`,
+    body: html`${again ? html`<p>${ACCOUNTS.earlierStopped}</p>` : ""}${localOnly(ctx)}${setupCode(issued.code)}<p>${ACCOUNTS.giveCode(name)}</p><p>${ACCOUNTS.worksOnce(whenText(new Date(issued.expires)))}</p><p>${ACCOUNTS.goesTo(name, address)}</p><p>${ACCOUNTS.onlyOnce}</p><p class="muted">${ACCOUNTS.print}</p>${actions(link(P.account(issued.handle), ACCOUNTS.handedOver))}`,
   });
 }
 
@@ -118,7 +125,7 @@ async function createPage(ctx: AdminCtx, extra: PageExtra = {}) {
     narrow: true,
     line,
     ...(extra.status ? { status: extra.status } : {}),
-    body: html`${extra.box ? focusBox(extra.box === STALE.used ? html`${STALE.created.before}<a href="${P.accounts}">${STALE.created.link}</a>${STALE.created.after}` : extra.box) : ""}${nameError ? errorSummary([{ id: "name", text: nameError }]) : ""}${postForm({
+    body: html`${extra.box ? focusBox(extra.box === STALE.used ? html`${STALE.created.before}<a href="${P.accounts}">${STALE.created.link}</a>${STALE.created.after}` : extra.box) : ""}${localOnly(ctx)}${nameError ? errorSummary([{ id: "name", text: nameError }]) : ""}${postForm({
       action: `${P.accountNew}`,
       csrf: ctx.csrf,
       ...(token ? { token } : {}),

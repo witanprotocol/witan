@@ -180,21 +180,27 @@ export async function readableScopes(c: PepContext): Promise<ReadableScopes> {
   return { scopeIds: scopeIds.sort(), privateReadable };
 }
 
+const propsOf = (v: VersionRef): EvaluationRequest["resource"]["properties"] => ({
+  scope: v.scopeId,
+  status: v.status,
+  writer: v.writerHandle,
+  ...(v.targetScopeId !== null ? { target_scope: v.targetScopeId } : {}),
+});
+
 /** The user and agent evaluations for reading one version, or null (deny). */
 export async function checkVersion(c: PepContext, v: VersionRef): Promise<Permit | null> {
-  const props = {
-    scope: v.scopeId,
-    status: v.status,
-    writer: v.writerHandle,
-    ...(v.targetScopeId !== null ? { target_scope: v.targetScopeId } : {}),
-  };
-  return (await bothPermit(c, pair(c, "read", v.id, props))) ? issuePermit(v, { personHandle: c.person, agentClientId: c.agent }) : null;
+  return (await bothPermit(c, pair(c, "read", v.id, propsOf(v)))) ? issuePermit(v, { personHandle: c.person, agentClientId: c.agent }) : null;
 }
 
 /** Batched `checkVersion`. A version is in the result only when it was permitted; the order of the input is kept. */
 export async function checkVersions(c: PepContext, vs: readonly VersionRef[]): Promise<Permit[]> {
   const out = await Promise.all(vs.map((v) => checkVersion(c, v)));
   return out.filter((p): p is Permit => p !== null);
+}
+
+/** May this caller, as a steward, reject this version through this agent (REQ-TOOL-701, REQ-AUTHZ-042)? The caller of this checks `read` as well. */
+export async function checkReject(c: PepContext, v: VersionRef): Promise<boolean> {
+  return bothPermit(c, pair(c, "reject", v.id, propsOf(v)));
 }
 
 /** REQ-TOOL-007: may this caller and agent write into the caller's own private scope (the agent holds `write_private` on `private`)? */
