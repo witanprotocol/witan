@@ -134,11 +134,12 @@ export function crypt040Cases(a: ServerAdapter, w: World): void {
 
     it("TC-CRYPT-040 (d) the key service not serving: the server does not serve, and the keyring gains no entry", { timeout: 900_000 }, async () => {
       await a.resetTo("seeded");
-      const before = await entryDump();
+      // Compared by value and handle: the start may add a column to the entries (a migration) before it refuses.
+      const before = await lookupEntries(a);
       const r = await a.startWith({ keyFile: "removed" });
       expect(r.listening, "the server does not serve").toBe(false);
       logs.push(r.output);
-      expect(await entryDump(), "the keyring gained no entry").toBe(before);
+      expect(await lookupEntries(a), "the keyring gained no entry").toEqual(before);
       // Control: the refusal is of the step and not of the storage: with the key service back the server starts, completes the step, and frank signs in at passkey sign-in.
       await started("(d) with the key service back");
       await frankSignsIn("(d) with the key service back");
