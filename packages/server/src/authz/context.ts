@@ -166,7 +166,9 @@ export async function endRequest(client: PoolClient, sql: "commit" | "rollback",
   }
   let unsound: Error | undefined;
   try {
-    await client.query(end);
+    const { command } = await client.query(end);
+    // PostgreSQL answers the commit of a transaction in which a statement failed with a rollback and no error: the record would be gone.
+    if (end === "commit" && command !== "COMMIT") throw new Error("the commit was answered with a rollback");
   } catch (e) {
     // The commit or rollback did not finish: the connection may still be inside the transaction, so it is destroyed instead of returned.
     unsound = e instanceof Error ? e : new Error("query failed");

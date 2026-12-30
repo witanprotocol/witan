@@ -146,14 +146,17 @@ describe("the read audit", () => {
       expect(await records()).toMatchObject([{ person: a.e.w.bob, versions: [{ id, shown: "none" }] }]);
     });
 
-    it("a commit that fails leaves a record that says nothing was shown", async () => {
+    it.each([
+      ["fails", () => Promise.reject(new Error("gone"))],
+      ["is answered with a rollback", (query: (sql: string) => unknown) => query("rollback")],
+    ])("a commit that %s leaves a record that says nothing was shown", async (_how, commit) => {
       const id = await org();
       const written: Array<ReadRecord & { inTransaction: boolean }> = [];
       const deps = a.e.depsFor();
       const failing = { query: deps.context.pool.query.bind(deps.context.pool), connect: async () => {
         const c = await deps.context.pool.connect();
         const query = c.query.bind(c) as (...x: unknown[]) => unknown;
-        return new Proxy(c, { get: (t, p) => (p === "query" ? (sql: unknown, ...rest: unknown[]) => (sql === "commit" ? Promise.reject(new Error("gone")) : query(sql, ...rest)) : p === "release" ? t.release.bind(t) : Reflect.get(t, p)) });
+        return new Proxy(c, { get: (t, p) => (p === "query" ? (sql: unknown, ...rest: unknown[]) => (sql === "commit" ? commit(query) : query(sql, ...rest)) : p === "release" ? t.release.bind(t) : Reflect.get(t, p)) });
       } } as unknown as typeof deps.context.pool;
       const o = await brainGet({ ...deps, context: { ...deps.context, pool: failing, readAudit: { write: async (r, db) => void written.push({ inTransaction: db !== undefined, ...r }) } } }, a.e.token(a.e.w.bob), { item_id: id });
       expect(o).toBe(UNAVAILABLE);
