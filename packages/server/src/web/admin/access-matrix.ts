@@ -3,7 +3,7 @@
 // The access matrix of an agent (plan Task 18; REQ-ADM-042, REQ-AUTHZ-044; Uma 14.1): one table, a row for each place an agent can be given access and a column for each
 // action. Each cell is a select named by its visible word and its row ("Read in Sales"); a cell that cannot apply says "Does not apply" in words. The rows are not
 // wrapped in a group role. The cell names are `c__<row>.<action>`, one value each, so the form never repeats a field (Kai I6).
-import { GRANT_ACTIONS, type AgentDetail, type GrantAction, type GrantCell, type GrantSelector, type GrantSetting } from "../../admin/api.js";
+import { GRANT_ACTIONS, type AgentDetail, type GrantAction, type GrantCell, type GrantSelector, type GrantSetting, type SharedWidening } from "../../admin/api.js";
 import { sameSelector, startingEffect } from "../../admin/prefill.js";
 import { html, type Html } from "../html.js";
 import { dataTable, selectControl, type Column } from "./components.js";
@@ -95,8 +95,17 @@ export function parseCells(d: AgentDetail, fields: Record<string, string>): Gran
 
 /** "Read in Sales" for a cell, as used by the "Allow again" and "Deny again" choices, the note on cells denied before, and the access summary. */
 export function cellText(d: AgentDetail, c: GrantCell): string {
-  const row = rowsOf(d).find((r) => sameSelector(r.selector, c.selector));
-  return AGENTS.cellLabel(AGENTS.actions[c.action], row?.label ?? COMMON.unknown);
+  return AGENTS.cellLabel(AGENTS.actions[c.action], rowLabel(d, c));
+}
+
+const rowLabel = (d: AgentDetail, c: GrantCell): string => rowsOf(d).find((r) => sameSelector(r.selector, c.selector))?.label ?? COMMON.unknown;
+
+/** What a save opens on shared scopes, in the words and the order of the table: each new allow, then each deny it removes. */
+export function sharedWideningText(d: AgentDetail, w: SharedWidening): string[] {
+  const rows = rowsOf(d).map((r) => r.key);
+  const place = (c: GrantCell): number => rows.indexOf(rowKey(c.selector)) * GRANT_ACTIONS.length + GRANT_ACTIONS.indexOf(c.action);
+  const sorted = (cells: readonly GrantCell[]): GrantCell[] => [...cells].sort((x, y) => place(x) - place(y));
+  return [...sorted(w.allowed).map((c) => cellText(d, c)), ...sorted(w.noLongerDenied).map((c) => AGENTS.noLongerDenied(AGENTS.actions[c.action], rowLabel(d, c)))];
 }
 
 /** The access of an agent in words: what it may and may not do, or that it uses only private notes. */

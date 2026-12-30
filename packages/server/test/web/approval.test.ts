@@ -737,6 +737,11 @@ describe("the approval page", () => {
       expect(entry(v1)).toContain(SELF);
       expect(entry(v2)).toContain(SELF);
       expect(entry(v3)).not.toContain(SELF);
+      // The server's own fact comes before everything about the agent, the name it chose included (REQ-PRIN-013 item 4, #121).
+      for (const id of [v1, v2]) {
+        expect(entry(id), id).toContain('class="item-agent"');
+        expect(entry(id).indexOf(SELF), id).toBeLessThan(entry(id).indexOf('class="item-agent"'));
+      }
       for (const [id, own] of [[v1, true], [v2, true], [v3, false]] as const) {
         const page = (await carol.req("GET", `/approvals/${id}`)).body;
         if (own) expect(page.indexOf(SELF), id).toBeGreaterThan(-1);
