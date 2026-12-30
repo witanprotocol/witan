@@ -81,6 +81,7 @@ The server MUST NOT return `invalid_state`, or any other error or message that d
 2. The server MUST answer a limited call with HTTP status 429 (RFC 6585 section 4) and a `Retry-After` header (RFC 9110 section 10.2.3). It MUST decide that a call is limited after the access token is verified, and before step 1 of `REQ-TOOL-007` and before it looks up any named item or scope.
 3. The answer to a limited call MUST carry no item data and no JSON-RPC result, and MUST be the same whatever the call names, apart from `Retry-After` and other timing values. The `Retry-After` value MUST depend only on the inputs item 1 allows.
 4. The server MUST document its limits, including that a refused call does not count against them. An admin MAY change them.
+5. Deletes. Because an erase cannot be undone, the server MUST keep a limit of its own on `brain_delete`, besides its other limits: by default at most 10 calls an hour for one human through one agent, and at most 20 calls an hour for one human through all agents together. It counts calls, as item 1 states, so a call that returns only a confirmation link counts too. The approval page and the admin page are not bound by it.
 
 ### Error codes
 
@@ -794,7 +795,7 @@ Lists `pending` versions the caller wrote (`relation: "writer"`) or whose target
 
 Input: `relation`, `scope_id`, `limit`, `cursor` (optional). Output: `{ "items": [{ "item", "relation" }], "next_cursor"? }`.
 
-**REQ-TOOL-501.** The server MUST list exactly the `pending` versions that are visible to the caller in the requested relation. A `scope_id` the caller cannot see MUST give the same empty result as a scope with no pending items.
+**REQ-TOOL-501.** The server MUST list exactly the `pending` versions that are visible to the caller in the requested relation. A `scope_id` the caller cannot see MUST give the same empty result as a scope with no pending items. A visible version that cannot be shown, for example because its content fails to open, MAY be left out. A page MAY then be short, or empty with a `next_cursor`; a client goes on until there is no `next_cursor`.
 
 **REQ-TOOL-502.** A version the caller both wrote and stewards MUST be listed once, with `relation: "writer"`.
 
