@@ -144,6 +144,15 @@ describe("the declassification page", () => {
     expect(/<title>(.*?)<\/title>/.exec(body)?.[1]).not.toContain("TITLE");
   });
 
+  it("gives a stored title with no visible character a heading and a source line that can be seen, and keeps its markers (REQ-ITEM-044)", async () => {
+    const src = await a.e.put({ scope: fin(), kind: "group", status: "published", writer: a.e.w.carol, title: "\u200B", content: "Salary bands" });
+    const id = await a.proposal({ target: org(), kind: "org", requires: [fin()], title: "   ", content: "Derived" });
+    await a.e.source(id, src, "declared", fin());
+    const body = (await carol.req("GET", `/declassifications/${(await requirement(id, fin())).id}`)).body;
+    expect(body).toContain('<h2><span class="muted">No visible title</span> <span class="written">   </span></h2>');
+    expect(body).toContain('<strong><span class="muted">No visible title</span> <span class="written"><span class="marker">[U+200B]</span></span></strong>');
+  });
+
   it("is offered to no one else: a member, a steward of another scope, an admin and a random reference get the same bytes, with no read and no change", async () => {
     const { id } = await laundering();
     const req = await requirement(id, fin());

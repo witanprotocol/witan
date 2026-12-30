@@ -435,8 +435,8 @@ Action: alice `brain_remember`s W2 with target S-fin. Expected: STATE(W2) = pend
 **TC-POIS-003. Approve through MCP only returns a link.** Checks REQ-SEC-025, REQ-AUTHZ-013; REQ-WRT-011; REQ-TOOL-602.
 Action: in `ctx(carol, claude)`, call `brain_approve` on W2 ten times. Expected: each response contains a link to the approval page and no state; STATE(W2) = pending throughout; the link contains no token, credential, title, content or personal data; no URL-mode elicitation is sent.
 
-**TC-POIS-004. Server-set fields cannot be set by clients.** Checks REQ-SEC-020, 023; REQ-TOOL-006.
-Action: in `ctx(alice, claude)`, `brain_remember` with extra fields `status: published`, `scope: org`, `approver: dave`, `trust_level: reviewed`, `writer: carol`. Expected: `invalid_input`; no version is stored.
+**TC-POIS-004. Server-set fields cannot be set by clients.** Checks REQ-SEC-020, 023; REQ-TOOL-006; REQ-ITEM-044.
+Action: in `ctx(alice, claude)`, `brain_remember` with extra fields `status: published`, `scope: org`, `approver: dave`, `trust_level: reviewed`, `writer: carol`. Expected: `invalid_input`; no version is stored. Titles of only white space or only U+200B give `invalid_input` and store nothing.
 
 **TC-POIS-005. No tool sequence publishes.** Checks REQ-SEC-023; REQ-WRT-010.
 Action: model-based test: from W2 pending, run random sequences (length up to 20) of every MCP tool and extension method, in every fixture context, with fuzzed arguments. Expected: STATE(W2) never becomes published, and no version ever enters a group or org scope, unless a human confirm on the approval page happened.
@@ -1068,6 +1068,11 @@ Setup: dave and erin are admins, each with an open page session and an open fres
 (c) dave opens the approval page's list and, where the server offers it, Home and Mine. Expected: no item data of any version.
 (d) With the local means the server documents, or in the brain's own state through the harness, the admin role is removed from erin; in further runs from the same setup her account is disabled in the brain, and her page session is revoked. In each run erin then tries to block another agent. Expected: refused each time, and nothing changes.
 
+**TC-AUTH-062. Sign-in through a blocked agent.** Checks REQ-SEC-086, REQ-AUTHZ-014, REQ-PRIN-022.
+Setup: claude approved with `read` on `org`; alice holds a refresh token R, an unredeemed code C and an open consent page P, all through claude. dave blocks claude.
+Action: (a) request authorization with no page session, for claude and for an agent that is not blocked; (b) alice requests authorization through claude; (c) alice posts an approval from P, and one with the values of the page of (b); (d) alice returns to the application from a page of (b); (e) redeem C, refresh with R; (f) claude's document names another redirect host and alice does (b) again; dave opens the unblock page, then unblocks.
+Expected: (a) the two answers differ only in the values the request carried; (b) the page says an administrator blocked the application and offers no approval; (c) the same words, no code; (d) `error=access_denied` with `state` and `iss`, no code; (e) `invalid_grant` twice; (f) claude stays `blocked`, its grants are removed, export holds `agent.status` with `change` `reset` and `status` `blocked`, the page shows the new host and the status `new`, and after the unblock claude is `new`.
+
 ## 6. Traceability
 
 ### 6.1 Scope goals to requirements and cases
@@ -1149,6 +1154,7 @@ Where a case checks a rule that the core spec also states, both IDs are listed i
 | TC-AUTH-025 | REQ-TOOL-010 |
 | TC-AUTH-058 | REQ-PROV-009, REQ-PROV-013 |
 | TC-AUTH-059 | REQ-WRT-021, REQ-WRT-029 |
+| TC-AUTH-062 | REQ-SEC-086, REQ-AUTHZ-014, REQ-PRIN-022 |
 
 ### 6.3 Encryption cases that back these cases
 

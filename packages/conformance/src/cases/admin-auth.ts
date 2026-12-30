@@ -879,10 +879,17 @@ export function adminAuthCases(w: World): void {
       // The spec's claude holds allow `read` on `org` and no allow `propose` there; the fixture's also holds `propose`, so adding it back would change
       // nothing. Take it away first (a narrowing), so the later save is a widening. The finally restores the fixture's grants.
       expect(outcomeOf((await adm.setAccess(await S.fresh("dave"), claude, { "org:propose": "unset" })).out), "setup: claude holds no allow propose on org").toBe("ok");
+      w.forget();
+      const held = await w.token("alice", "claude");
       expect(outcomeOf((await adm.block(await S.fresh("dave"), claude)).out), "dave blocks claude").toBe("ok");
       try {
         w.forget();
-        expect((await w.callWith(await w.token("alice", "claude").catch(() => "x"), "brain_search", { query: "x" })).http, "ctx(alice, claude) is refused").not.toBe(200);
+        expect((await w.callWith(held, "brain_search", { query: "x" })).http, "ctx(alice, claude) is refused").not.toBe(200);
+        const cookie = await a.login("alice");
+        expect((await a.codeIssued(cookie, w.client("claude"))).issued, "a sign-in during the block gives no code").toBe(false);
+        const step = await a.authorize(cookie, w.client("claude"));
+        const back = (await a.approve(step.cookie, step.res, "deny")).headers.get("location") ?? "";
+        expect(back, "and returns access_denied to the client").toContain("error=access_denied");
         expect(outcomeOf((await adm.setAccess(await S.fresh("dave"), claude, { "org:propose": "allow" })).out), "adding allow propose on org is refused").not.toBe("ok");
         expect(outcomeOf((await adm.setAccess(await S.notFresh("dave"), claude, { "org:read": "unset" })).out), "removing allow read on org (not fresh) is applied").toBe("ok");
         const page = await (await S.fresh("dave")).get(ADMIN_PATH.agentAction(claude, "unblock"));
@@ -893,10 +900,27 @@ export function adminAuthCases(w: World): void {
         const un = (await S.records(m, "agent.status"))[0];
         expect(un?.attrs["change"], "agent.status change unblock").toBe("unblock");
         expect(un?.attrs["status"], "status approved").toBe("approved");
+
+        // The last run: the document names another redirect origin while claude is blocked, and the server fetches it (REQ-PRIN-022).
+        expect(outcomeOf((await adm.block(await S.fresh("dave"), claude)).out), "dave blocks claude again").toBe("ok");
+        const reset = await S.mark();
+        w.serveClientDocument("claude", { redirectUris: [w.client("claude").redirectUri, `https://other${uniq("")}.example.test/cb`] });
+        await D.jump(48 * 3600 * 1000);
+        await a.authorize(await a.login("alice"), w.client("claude"));
+        await a.resetTime();
+        w.forget();
+        expect(await statusOf("claude"), "claude stays blocked").toBe("blocked");
+        expect((await a.sql("item", `select count(*) from agent_grants where client_id = ${quote(w.client("claude").clientId)}`)).trim(), "its grants are removed").toBe("0");
+        const rs = (await S.records(reset, "agent.status")).find((r) => r.attrs["change"] === "reset");
+        expect(rs?.attrs, "agent.status change reset").toMatchObject({ status: "blocked", cause: "metadata_changed" });
+        expect(outcomeOf((await adm.unblock(await S.fresh("dave"), claude)).out), "dave, fresh, unblocks claude again").toBe("ok");
+        expect(await statusOf("claude"), "its status is new").toBe("new");
       } finally {
-        // Later suites read through claude: it must not stay blocked, and its allow read on org (the fixture's) comes back.
+        // Later suites read through claude: it must not stay blocked, and its own document and the fixture's grants come back.
+        w.serveClientDocument("claude", { redirectUris: [w.client("claude").redirectUri] });
         await adm.unblock(await S.fresh("dave"), claude).catch(() => undefined);
-        await restoreClaude();
+        if ((await statusOf("claude")) === "approved") await restoreClaude();
+        else await reapproveClaude();
       }
     }, 900_000);
 

@@ -23,6 +23,7 @@ import { makeIntegrityReporter } from "../src/items/integrity.js";
 import { transitionVersion } from "../src/items/transition.js";
 import { SoftAuthenticator } from "./helpers/authenticator.js";
 import { passkeySignin, NO_WAIT, PASSWORD, startFactorWorld, type FactorWorld } from "./helpers/factors.js";
+import { createOAuthStore, type OAuthError } from "../src/oauth/refresh.js";
 import { firstLocks, lockedTable, outOfOrder, traced } from "./helpers/lock-trace.js";
 import { startToolEnv, type ToolEnv } from "./helpers/tools.js";
 import { proposeSpec } from "./helpers/transitions.js";
@@ -363,6 +364,34 @@ describe("slice 3 admin actions: the org row, the form, then accounts, groups, s
   });
   afterAll(async () => {
     await w.stop();
+  });
+
+  // REQ-SEC-086: the sign-in behind a code holds its agent's entry, then its page session (`agents` before `page_sessions` in the order). Its one
+  // statement runs outside a traced connection, so the order is read from what it holds while it waits.
+  it("starting a session family waits on a block of its agent, holding no page session yet, and then starts none", async () => {
+    const host = `${uniq("block")}.example`;
+    const clientId = `https://${host}/client.json`;
+    await recordRedemption(w.k.db.app, w.k.keys.currentOrgId, { clientId, name: "c", redirectUris: [`https://${host}/cb`], host, source: "cimd", tokenEndpointAuthMethod: "none" });
+    const handle = await w.mkUser(uniq("sf"));
+    const page = await w.sessions.createPageSession(handle, { factorKind: "totp", secondFactorAt: w.clock.now() });
+    const block = await w.k.db.app.connect();
+    try {
+      await block.query("begin");
+      await block.query("update agents set status = 'blocked', return_status = 'new' where client_id = $1", [clientId]);
+      let settled = false;
+      const family = createOAuthStore(w.k.db.app, w.clock)
+        .startFamily(handle, clientId, { expiresAt: new Date(w.clock.now().getTime() + 60_000), authMethod: "none", pageSessionId: page.id })
+        .then(() => "a family", (e: unknown) => (e as OAuthError).code)
+        .finally(() => (settled = true));
+      for (let i = 0; i < 500 && !settled && !(await w.k.db.pool.query("select 1 from pg_stat_activity where wait_event_type = 'Lock' and datname = current_database()")).rowCount; i++) await new Promise((r) => setTimeout(r, 10));
+      expect(settled, "it waits for the block").toBe(false);
+      expect((await w.k.db.pool.query("select 1 from page_sessions where id = $1 for update nowait", [page.id])).rowCount).toBe(1);
+      await block.query("commit");
+      expect(await family).toBe("invalid_grant");
+    } finally {
+      await block.query("rollback").catch(() => undefined);
+      block.release();
+    }
   });
 
   it("account, group, scope, steward and agent actions never take a lock out of the order", async () => {

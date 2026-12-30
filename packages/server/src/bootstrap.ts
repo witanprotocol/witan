@@ -253,6 +253,7 @@ export async function createServer(
   const readAudit = createReadAuditSink({ pool, ring, keys, clock, onFailure: (e) => log(`read audit: a record could not be written: ${e instanceof PeriodKeyUnusable ? "period_key" : failureClass(e)}`) });
   const tools: ToolDeps = {
     changePool,
+    audit,
     transition: { pool: transitionPool, bounds: cfg.transition, report: makeIntegrityReporter({ pool, ring, clock }), ...(extra.transitionStep ? { step: extra.transitionStep } : {}) },
     context: {
       pool,

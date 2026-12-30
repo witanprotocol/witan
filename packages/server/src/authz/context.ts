@@ -73,6 +73,8 @@ export interface RequestCtx extends PepContext {
   /** The request's transaction. The tool's own queries, including its read log and write inserts, run on it. */
   client: PoolClient;
   readable: ReadableScopes;
+  /** The scopes the person stewards now, narrowed to `readable`: what the agent may not read is not in it. */
+  stewardScopes: readonly string[];
   /** The settings this request's transaction runs under, for a transition that opens its own transaction as the same person. */
   rlsSettings: Readonly<Record<string, string>>;
   /** Notes every version the request decrypts; the opener takes it. */
@@ -164,7 +166,9 @@ export async function endRequest(client: PoolClient, sql: "commit" | "rollback",
   }
   let unsound: Error | undefined;
   try {
-    await client.query(end);
+    const { command } = await client.query(end);
+    // PostgreSQL answers the commit of a transaction in which a statement failed with a rollback and no error: the record would be gone.
+    if (end === "commit" && command !== "COMMIT") throw new Error("the commit was answered with a rollback");
   } catch (e) {
     // The commit or rollback did not finish: the connection may still be inside the transaction, so it is destroyed instead of returned.
     unsound = e instanceof Error ? e : new Error("query failed");
@@ -253,7 +257,7 @@ export async function establishContext(deps: ContextDeps, token: TokenContext, n
     const stewardScopes = (await stewardScopesOf(client, token.handle, orgId)).filter((id) => readableSet.has(id));
     const settings: RlsSettingsInput = { person: token.handle, ownScope: privateScopeId, readScopes: readable.scopeIds, privateReadable: readable.privateReadable, stewardScopes };
     await applyRlsSettings(client, settings);
-    return { ...ctx, client, readable, rlsSettings: rlsSettingsOf(settings), audit, commit: (shown) => finish("commit", shown), abort: () => finish("rollback"), afterRelease: (job) => void later.push(job) };
+    return { ...ctx, client, readable, stewardScopes, rlsSettings: rlsSettingsOf(settings), audit, commit: (shown) => finish("commit", shown), abort: () => finish("rollback"), afterRelease: (job) => void later.push(job) };
   } catch (e) {
     await finish("rollback").catch(() => undefined);
     throw e instanceof ContextRejected || e instanceof ContextUnavailable ? e : new ContextUnavailable(failureClass(e));
