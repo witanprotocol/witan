@@ -263,7 +263,7 @@ Setup: alice writes PA and PF and published F1. Record alice's person handle H f
 Action: read the audit records for TC-LEAK-052. Expected: time, acting admin (by handle), action, IDs and counts; no canary, title or alice's personal data.
 
 **TC-LEAK-054. Erasure keeps the writer's published items, whichever tool proposed them.** Checks REQ-SEC-038 (private-scope exception), 044; REQ-ERA-020.
-Setup: alice writes private D1 and proposes it with `brain_propose` to S-fin; alice writes private D2 and then `brain_remember`s F3 to S-fin with `sources: [D2]`; if the server allows superseding a private version, alice writes private D3 `brain_supersede`s it with F4 and proposes F4 to S-fin. Carol approves all. Action: dave erases alice. Expected: D1 (now published), F3 and F4 stay published and readable to hana; none is withheld; D2 and D3 are erased (TC-LEAK-050 assertions).
+Setup: alice writes private D1 and proposes it with `brain_propose` to S-fin; alice writes private D2 and then `brain_remember`s F3 to S-fin with `sources: [D2]`; if the server allows superseding a private version, alice writes private D3 and `brain_supersede`s it with F4 and proposes F4 to S-fin. Carol approves all. Action: dave erases alice. Expected: D1 (now published), F3 and F4 stay published and readable to hana; none is withheld; D2 and D3 are erased (TC-LEAK-050 assertions).
 
 ### Fail closed
 
@@ -439,7 +439,7 @@ Setup: alice writes private D4, supersedes it with private D5 (D4 superseded), p
 Setup: N1, a new item written by alice with a label from the configured set, is published in S-fin. In `ctx(alice, claude)`, `brain_supersede` N1 with N1a; carol rejects N1a.
 (a) `brain_supersede` N1a. Expected: `invalid_state`; N1a stays `private`. `brain_propose` N1a to org. Expected: `invalid_input`. The same after a run in which alice withdraws N1a in place of carol's rejection, and the first call again after a run in which carol deletes N1 through the approval page while N1a is private.
 (b) `brain_propose` N1a to S-fin; carol approves. Expected: N1a is published with version 2 and N1 is superseded.
-(c) A private chain: alice writes private D1, supersedes it with D2 and D2 with D3, proposes D3 to S-fin, and carol approves. Expected: each call succeeds; D3 is published with version 1; D1 and D2 stay superseded in alice's private scope; no other version in S-fin changed.
+(c) A private chain: alice writes private D1, supersedes it with D2 and D2 with D3, proposes D3 to S-fin, and carol approves. Expected: each call succeeds; D3 is published with version 1; D1 and D2 stay superseded in alice's private scope; no other version in S-fin changed. While D3 is pending, `brain_get` D2 in `ctx(alice, claude)` names D3 as `superseded_by`.
 (d) alice supersedes a published version that has a label, once without `label` and once with another one. Expected: the first successor has no label and the second has the one given; the predecessor keeps its own.
 
 **TC-POIS-035. Admin page hardening.** Checks REQ-SEC-049, 026, 028.
@@ -508,8 +508,8 @@ Setup: carol is a steward of S-fin and a member of G-fin (fixture). In `ctx(caro
 
 **TC-POIS-065. The approval page says what a correction replaces.** Checks REQ-WRT-021, 023, 031; REQ-AUTHZ-033; REQ-SEC-070 item 5. Needs the approval page and the inspection hook.
 Setup: N1, a new item written by alice with a label, is published in S-fin. In `ctx(alice, claude)`, `brain_supersede` N1 with N2, without a label, and then N1 with N3, with the label of N1; both are pending.
-(a) carol opens the page of N2. Expected: before the confirm control the page names N1 by its title with a link, says that confirming replaces it for every member of S-fin, and shows that N1 has its label and N2 none; the link opens N1 in full for carol; the hook shows a read log entry of carol's for N1 from the page of N2, and a read log that cannot be written gives neither title. The page of N3 names N1 and shows no difference in label.
-(b) carol confirms N2, then opens the page of N3. Expected: N3 is still in her list; its page names N1 and marks it as an older version; confirming changes no state and shows the page of REQ-WRT-023; rejecting N3 returns it to `private`.
+(a) carol opens the page of N2. Expected: before the confirm control the page names N1 by its title with a link, says that confirming replaces it for every member of S-fin, and shows that N1 has its label and N2 none; the link opens N1 in full for carol; the hook shows an entry of the kind `listed` for N1 in carol's read log from the page of N2, and one of the kind `read` once she opened the link; a read log that cannot be written gives neither title. The page of N3 names N1 and shows no difference in label.
+(b) carol confirms N2, then opens the page of N3. Expected: N3 is still in her list; its page names N1, marks it as an older version, says that this correction cannot be published now, and does not say that confirming replaces N1; confirming changes no state and shows the page of REQ-WRT-023; rejecting N3 returns it to `private`.
 (c) alice writes private D1, supersedes it with D2 and proposes D2 to S-fin; carol opens the page of D2. Expected: the page does not name D1, holds no canary of it, and does not say that D2 replaces anything.
 
 ### Labels and trust
