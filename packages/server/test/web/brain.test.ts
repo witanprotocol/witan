@@ -358,9 +358,12 @@ describe("the Brain pages", () => {
 
     it("from a note of a group: titles of the same place and of the whole company, places for the rest, and none of those is opened or recorded (TC-LEAK-108)", async () => {
       await member(w().alice, "G-hr");
-      let [org, fin, other1, other2, id] = ["", "", "", "", ""];
+      const org = await shared(w().scopes.org, "Org one");
+      const fin = await shared(w().scopes.fin, "Fin one");
+      const other1 = await shared(w().scopes.other, "People one");
+      const other2 = await shared(w().scopes.other, "People two");
+      const id = await shared(w().scopes.fin, "The note");
       try {
-        [org, fin, other1, other2, id] = [await shared(w().scopes.org, "Org one"), await shared(w().scopes.fin, "Fin one"), await shared(w().scopes.other, "People one"), await shared(w().scopes.other, "People two"), await shared(w().scopes.fin, "The note")] as const;
         const own1 = await mine("Alice keeps");
         await a.e.cite(id, [other1, org, other2, fin]);
         await a.e.cite(own1, [id]);
