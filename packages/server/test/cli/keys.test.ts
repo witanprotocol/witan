@@ -3,7 +3,7 @@
 // `witan keys rotate` and `witan keys revoke` on the built CLI (plan Task 12; REQ-SEC-067 items 1 and 3, REQ-ADM-071, REQ-AUD-021, #277 item 5): the actor is
 // the local operator with no operating system user, a reason from the list is required, the record commits before the keyring change, and every admin
 // is told at the next sign-in. The page path of the same service is covered in test/keys/signing-admin.test.ts.
-import { execFile, execFileSync } from "node:child_process";
+import { execFile, execFileSync, spawn } from "node:child_process";
 import { mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -44,16 +44,17 @@ describe("witan keys (built CLI)", () => {
     rmSync(BUILD_DIR, { recursive: true, force: true });
   });
 
+  const cliEnv = (): Record<string, string> => ({
+    PATH: process.env["PATH"] ?? "",
+    WITAN_PUBLIC_BASE_URL: "http://localhost:3000",
+    DATABASE_URL: k.db.cfg.databaseUrl,
+    WITAN_KEYRING_DATABASE_URL: k.db.cfg.keyringDatabaseUrl,
+    WITAN_APP_DB_PASSWORD: k.db.cfg.appDbPassword ?? "",
+    WITAN_INDEXER_DB_PASSWORD: k.db.cfg.indexerDbPassword ?? "",
+    WITAN_KEK_FILE: k.kf.path,
+  });
   const witan = async (args: string[]): Promise<{ code: number; out: string; err: string }> => {
-    const env = {
-      PATH: process.env["PATH"] ?? "",
-      WITAN_PUBLIC_BASE_URL: "http://localhost:3000",
-      DATABASE_URL: k.db.cfg.databaseUrl,
-      WITAN_KEYRING_DATABASE_URL: k.db.cfg.keyringDatabaseUrl,
-      WITAN_APP_DB_PASSWORD: k.db.cfg.appDbPassword ?? "",
-      WITAN_INDEXER_DB_PASSWORD: k.db.cfg.indexerDbPassword ?? "",
-      WITAN_KEK_FILE: k.kf.path,
-    };
+    const env = cliEnv();
     try {
       const r = await run(process.execPath, [join(BUILD_DIR, "cli", "witan.js"), "keys", ...args], { env, timeout: 60_000 });
       return { code: 0, out: r.stdout, err: r.stderr };
@@ -62,6 +63,18 @@ describe("witan keys (built CLI)", () => {
       return { code: f.code, out: f.stdout, err: f.stderr };
     }
   };
+  /** An operator who stops the command the moment its waiting line appears: what it had printed by then. */
+  const stoppedAtWait = (args: string[]): Promise<string> =>
+    new Promise((resolve, reject) => {
+      const child = spawn(process.execPath, [join(BUILD_DIR, "cli", "witan.js"), "keys", ...args], { env: cliEnv(), timeout: 60_000 });
+      let out = "";
+      child.stdout.on("data", (d: Buffer) => {
+        out += d.toString("utf8");
+        if (out.includes("Waiting ")) child.kill("SIGKILL");
+      });
+      child.on("error", reject);
+      child.on("close", () => (out.includes("Waiting ") ? resolve(out) : reject(new Error(`no waiting line: ${out}`))));
+    });
   const keys = async () => (await k.ring.signingKeyRows()).map((r) => ({ kid: r.kid, state: r.state }));
   const current = async () => (await keys()).find((r) => r.state === "current")?.kid as string;
   const lastRecord = async () =>
@@ -116,7 +129,7 @@ describe("witan keys (built CLI)", () => {
     expect(await signsWith(server)).toBe(now);
     expect(published(server)).toEqual(expect.arrayContaining([old, now]));
     server.stop?.();
-    expect(r.out).toMatch(/The new key is stored\. Waiting 11 seconds, until every running server uses it\.\n[^]*signing key rotated/);
+    expect(r.out).toMatch(/The new key is stored\.\nEvery admin is told at their next sign-in\.\nWaiting 11 seconds, until every running server uses it\.\n[^]*signing key rotated/);
     expect((await keys()).find((x) => x.kid === old)?.state).toBe("retired");
     // The command writes as the keyring owner: the retired key still takes its time from the database clock, verifies for 20 minutes, then is
     // destroyed (REQ-SEC-065 item 2, REQ-CRYPT-123 item 2; Cass B1).
@@ -149,7 +162,7 @@ describe("witan keys (built CLI)", () => {
     expect(published(server)).not.toContain(victim);
     expect(await signsWith(server)).toBe(await current());
     server.stop?.();
-    expect(r.out).toMatch(/The key is revoked in the key store\. Waiting 11 seconds, until no running server can still use it\.\n[^]*revoked as compromised and destroyed/);
+    expect(r.out).toMatch(/The key is revoked in the key store\.\n[^]*Waiting 11 seconds, until no running server can still use it\.\n[^]*revoked as compromised and destroyed/);
     expect(r.out).not.toContain("next re-read");
     // Agents get new tokens on their own; nobody signs in again (Remy R1-1, the page's copy of Quinn Q12).
     expect(r.out).toContain("It was the current key: a new key signs from now on. The access tokens it signed stop working; agents get new ones on their own, and nobody has to sign in again.");
@@ -160,6 +173,28 @@ describe("witan keys (built CLI)", () => {
     expect((await keys()).find((x) => x.kid === victim)?.state).toBe("destroyed");
     expect(await current()).not.toBe(victim);
     expect(await lastRecord()).toMatchObject({ action: "signing_key.revoke", attrs: { was_current: "true", private_part: "destroyed", reason: "key_exposed" } });
+  }, 60_000);
+
+  it("stopped at the waiting line, the admins are already told and the advice to check the host is printed", async () => {
+    const victim = await current();
+    const out = await stoppedAtWait(["revoke", victim, "--reason", "host_compromised"]);
+    const n = (await k.db.pool.query("select kind from notices where person_handle = $1 and key_id = $2", [adminHandle, victim])).rows;
+    expect(n).toEqual([{ kind: "signing_key_revoked" }]);
+    expect(out).toMatch(/revoked in the key store\.\nEvery admin is told at their next sign-in\.\nThe key may have been exposed\.[^\n]*\nWaiting 11 seconds/);
+  }, 60_000);
+
+  it("when the admins cannot be told, the command says so before it waits and still exits 0", async () => {
+    await k.db.pool.query("create function no_notice() returns trigger language plpgsql as $$ begin raise exception 'no notice'; end $$");
+    await k.db.pool.query("create trigger no_notice before insert on notices for each row execute function no_notice()");
+    try {
+      const r = await witan(["rotate", "--reason", "precaution"]);
+      expect(r.code).toBe(0);
+      expect(r.out).toMatch(/The new key is stored\.\nThe admins could not be told\. Tell them yourself\.\nWaiting 11 seconds[^]*signing key rotated/);
+      expect(r.out).not.toContain("Every admin is told");
+    } finally {
+      await k.db.pool.query("drop trigger no_notice on notices");
+      await k.db.pool.query("drop function no_notice");
+    }
   }, 60_000);
 
   it("revoke of a key not in the set is refused with exit 1 and writes no record", async () => {
