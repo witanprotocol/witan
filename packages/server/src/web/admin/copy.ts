@@ -369,6 +369,9 @@ export const ACCOUNTS = {
   groupChoice: (name: string, ref: string, n: number): string => `${name} (ref ${ref}, ${n} ${n === 1 ? "person" : "people"})`,
   startsAsMember: "Every new account starts as a member. After the person has set up the account, you can make them an administrator or a steward.",
   createButton: "Create account",
+  /** Shown where the public address is a loopback one, before a code is handed out (#155). */
+  localOnly: (origin: string): string =>
+    `${origin} works only on this computer, so a colleague cannot reach it. Before you invite colleagues, give Witan a web address: see "Opening it to the network" in docs/operators.md.`,
   // Setup code page
   codeH1: (name: string): string => `Setup code for ${name}`,
   newCodeH1: (name: string): string => `New setup code for ${name}`,
