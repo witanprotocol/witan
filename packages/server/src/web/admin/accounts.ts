@@ -136,7 +136,10 @@ async function createPage(ctx: AdminCtx, extra: PageExtra = {}) {
   const nameError = extra.errors?.name ? fieldError(extra.errors.name, "account") : undefined;
   const displayValue = ctx.form?.get("display_name") ?? kept?.display_name ?? "";
   const displayError = extra.errors?.display_name ? fieldError(extra.errors.display_name, "display") : undefined;
-  const errors = [...(nameError ? [{ id: "name", text: nameError }] : []), ...(displayError ? [{ id: "display_name", text: displayError }] : [])];
+  // A ticked group that was removed since, during a step-up too: said, and the others stay ticked (#186).
+  const gone = extra.errors?.group_name ?? (Object.keys(posted).some((id) => !groups.groups.some((g) => g.id === id)) ? "group_gone" : undefined);
+  const groupError = gone ? fieldError(gone, "group") : undefined;
+  const errors = [...(nameError ? [{ id: "name", text: nameError }] : []), ...(displayError ? [{ id: "display_name", text: displayError }] : []), ...(groupError ? [{ id: "groups", text: groupError }] : [])];
   const groupChoices = groups.groups.map((g) =>
     choice({ id: `g-${g.id}`, type: "checkbox", name: `g__${g.id}`, value: "1", label: ACCOUNTS.groupChoice(g.name ?? COMMON.unknown, g.shortRef, g.members), checked: posted[g.id] !== undefined }),
   );
@@ -150,7 +153,7 @@ async function createPage(ctx: AdminCtx, extra: PageExtra = {}) {
       action: `${P.accountNew}`,
       csrf: ctx.csrf,
       ...(token ? { token } : {}),
-      children: html`${field({ id: "name", label: ACCOUNTS.nameLabel, help: ACCOUNTS.nameHelp, ...(nameError ? { error: nameError } : {}), control: textControl("name", nameValue, html` autocomplete="off" autocapitalize="none" spellcheck="false"`) })}${field({ id: "display_name", label: ACCOUNTS.displayLabel, help: ACCOUNTS.displayCreateHelp, ...(displayError ? { error: displayError } : {}), control: textControl("display_name", displayValue, html` autocomplete="off" spellcheck="false"`) })}<fieldset><legend>${ACCOUNTS.groupsLegend}</legend>${groupChoices.length === 0 ? html`<p class="muted">${ACCOUNTS.noGroupsYet}</p>` : groupChoices}</fieldset><p class="muted">${ACCOUNTS.startsAsMember}</p>${actions(html`<button type="submit">${ACCOUNTS.createButton}</button>`, cancelLink(P.accounts, COMMON.cancel))}`,
+      children: html`${field({ id: "name", label: ACCOUNTS.nameLabel, help: ACCOUNTS.nameHelp, ...(nameError ? { error: nameError } : {}), control: textControl("name", nameValue, html` autocomplete="off" autocapitalize="none" spellcheck="false"`) })}${field({ id: "display_name", label: ACCOUNTS.displayLabel, help: ACCOUNTS.displayCreateHelp, ...(displayError ? { error: displayError } : {}), control: textControl("display_name", displayValue, html` autocomplete="off" spellcheck="false"`) })}<fieldset id="groups"${groupError ? html` class="invalid focus-target" tabindex="-1" aria-describedby="groups-error"` : ""}><legend>${ACCOUNTS.groupsLegend}</legend>${groupError ? html`<p class="field-error" id="groups-error"><span>${COMMON.errorLead}</span> ${groupError}</p>` : ""}${groupChoices.length === 0 ? html`<p class="muted">${ACCOUNTS.noGroupsYet}</p>` : groupChoices}</fieldset><p class="muted">${ACCOUNTS.startsAsMember}</p>${actions(html`<button type="submit">${ACCOUNTS.createButton}</button>`, cancelLink(P.accounts, COMMON.cancel))}`,
     })}`,
   });
 }

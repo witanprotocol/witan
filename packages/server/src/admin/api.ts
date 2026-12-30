@@ -99,6 +99,7 @@ export const FIELD_ERROR_KEYS = [
   "name_too_long",
   "name_taken",
   "group_name_taken",
+  "group_gone",
   "scope_name_taken",
   "name_reserved",
   "window_range",

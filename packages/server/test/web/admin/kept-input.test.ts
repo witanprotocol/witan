@@ -170,6 +170,36 @@ describe("every form that keeps input, on the real pages and services", () => {
   });
 });
 
+// Not in the table above: the form for a new account is about no object; only a ticked group can go away.
+describe("a new account and its ticked groups (#186)", () => {
+  it("a group removed during the step-up, or before a save, is said to be gone and the other one stays ticked; saving again makes the account", async () => {
+    const page = "/admin/accounts/new";
+    const GONE = "A group you ticked no longer exists. Check the groups that are still ticked, then save again.";
+    const [kept, first, second] = [await made("/admin/groups/new", uniq("G")), await made("/admin/groups/new", uniq("G")), await made("/admin/groups/new", uniq("G"))];
+    const entry = { name: uniq("new"), display_name: uniq("New ") };
+    const up = await send(slow, page, { ...entry, [`g__${kept}`]: "1", [`g__${first}`]: "1" });
+    const reopen = () => slow.get(`${page}?draft=${/draft=([^&]*)/.exec(String(up.headers["location"]))?.[1]}&stepped=1`, "admin");
+    expect(textOf((await reopen()).body)).not.toContain(GONE);
+    const opened = fields((await fast.get(page, "admin")).body, page);
+    await meanwhile(`/admin/groups/${first}/delete`, {});
+    const back = await reopen();
+    expect(textOf(back.body)).toContain(GONE);
+    expect(fields(back.body, page)).toMatchObject({ ...entry, [`g__${kept}`]: "1" });
+    expect(back.body).not.toContain(`g__${first}`);
+    await meanwhile(`/admin/groups/${second}/delete`, {});
+    const count = async () => (await w.k.db.pool.query("select count(*)::int as n from persons")).rows[0];
+    const before = await count();
+    const saved = await fast.post(page, { ...opened, ...entry, [`g__${kept}`]: "1", [`g__${second}`]: "1" }, "admin");
+    expect(saved.status).toBe(400);
+    expect(textOf(saved.body)).toContain(GONE);
+    expect(await count()).toEqual(before);
+    const again = await fast.post(page, fields(saved.body, page), "admin");
+    expect(textOf(again.body)).toContain(`Setup code for ${entry.name}`);
+    const groups = await w.k.db.pool.query("select m.group_id from group_members m join persons p on p.id = m.person_id where p.created_at = (select max(created_at) from persons)");
+    expect(groups.rows).toEqual([{ group_id: kept }]);
+  });
+});
+
 describe("a name another account already shows (REQ-PRIN-026 item 5)", () => {
   it("is asked about on both forms, with every entry carried or brought back, and then saved", async () => {
     const taken = uniq("Ann ");

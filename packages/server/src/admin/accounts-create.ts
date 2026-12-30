@@ -60,6 +60,8 @@ export async function createAccount(d: AccountAdminDeps, actor: AdminActor, toke
   const groups = [...new Set(input.groups)];
   if (groups.some((g) => !UUID.test(g))) return { kind: "stale", why: "changed" };
   if (!d.keys.serving()) return { kind: "unavailable" };
+  // The page keeps the ticks of the groups that still exist (#186).
+  const gone: AdminResult<never> = { kind: "invalid", fields: { group_name: "group_gone" }, input: { ...kept, groups } };
   const handle = newPersonHandle();
   const mac = d.keys.builtinNameMac(keyForm(checked.stored));
   let entry = false;
@@ -78,7 +80,7 @@ export async function createAccount(d: AccountAdminDeps, actor: AdminActor, toke
       } finally {
         c.release();
       }
-      if (n !== groups.length) return { kind: "stale", why: "changed" };
+      if (n !== groups.length) return gone;
     }
     if ((await d.ring.findLookupEntry(mac)) !== null) return { kind: "invalid", fields: { name: "name_taken" }, input: kept };
     // The warning too comes before any keyring write: the account is made only by the form that confirmed it.
@@ -105,7 +107,7 @@ export async function createAccount(d: AccountAdminDeps, actor: AdminActor, toke
       await ensurePrivateScope(db, d.keys.currentOrgId, handle);
       for (const g of groups) {
         // A group the form showed that is gone since: nothing is created.
-        if ((await db.query("select 1 from groups where id = $1", [g])).rowCount === 0) throw new AdminAbort({ kind: "stale", why: "changed" });
+        if ((await db.query("select 1 from groups where id = $1", [g])).rowCount === 0) throw new AdminAbort(gone);
         await db.query("insert into group_members (group_id, person_id) values ($1, $2)", [g, personId]);
       }
       const actionId = tx.newActionId();

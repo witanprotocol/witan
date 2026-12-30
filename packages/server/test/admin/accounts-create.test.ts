@@ -154,12 +154,15 @@ describe("account creation with a setup code", () => {
     expect(await entryOf(name)).toBeNull();
     const actor = await newActor();
     const token = await form(actor, "account.create", CREATE_FORM_REF);
-    expect((await createAccount(d, actor, token, { name, groups: [randomUUID() as GroupId] })).kind).toBe("stale");
+    const gone = [randomUUID() as GroupId];
+    // A group that is gone is a field error that keeps the entries (#186); an ID no form can show is not.
+    expect(await createAccount(d, actor, token, { name, groups: gone })).toEqual({ kind: "invalid", fields: { group_name: "group_gone" }, input: { name, groups: gone } });
+    expect(await createAccount(d, actor, token, { name, groups: ["x" as GroupId] })).toEqual({ kind: "stale", why: "changed" });
     expect(await entryOf(name)).toBeNull();
     expect(await persons()).toBe(before + 1);
     const ok = await createAccount(d, actor, await form(actor, "account.create", CREATE_FORM_REF), { name, groups: [] });
     expect(ok.kind).toBe("done");
-    // The token of the stale attempt rolled back with it; once used by a committed creation it is `used`.
+    // The token of the refused attempt rolled back with it; once used by a committed creation it is `used`.
     const once = await form(actor, "account.create", CREATE_FORM_REF);
     expect((await createAccount(d, actor, once, { name: uniq("Once"), groups: [] })).kind).toBe("done");
     expect(await createAccount(d, actor, once, { name: uniq("Twice"), groups: [] })).toEqual({ kind: "stale", why: "used" });
@@ -195,7 +198,7 @@ describe("account creation with a setup code", () => {
       expect(await createAccount(d, actor, forms.once, { name: uniq("Used"), groups: [] })).toEqual({ kind: "stale", why: "used" });
       expect((await createAccount(d, actor, forms.other, { name: uniq("Other"), groups: [] })).kind).toBe("forbidden");
       expect((await createAccount(d, demoted, forms.demoted, { name: uniq("Demoted"), groups: [] })).kind).toBe("not_admin");
-      expect(await createAccount(d, actor, forms.gone, { name: uniq("Gone"), groups: [gone] })).toEqual({ kind: "stale", why: "changed" });
+      expect(await createAccount(d, actor, forms.gone, { name: uniq("Gone"), groups: [gone] })).toMatchObject({ kind: "invalid", fields: { group_name: "group_gone" } });
       expect(await keys()).toBe(before);
     } finally {
       await ring.end();

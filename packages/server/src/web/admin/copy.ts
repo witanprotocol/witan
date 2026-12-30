@@ -195,6 +195,8 @@ export function fieldError(key: FieldErrorKey, kind: NameKind | "other" = "other
       return "This name is already taken. Names that differ only in capital letters count as the same name.";
     case "group_name_taken":
       return "A group with this name already exists. Names that differ only in capital letters count as the same name.";
+    case "group_gone":
+      return "A group you ticked no longer exists. Check the groups that are still ticked, then save again.";
     case "scope_name_taken":
       return "A scope with this name already exists. Names that differ only in capital letters count as the same name.";
     case "name_reserved":
