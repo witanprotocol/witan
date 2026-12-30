@@ -54,7 +54,7 @@ export interface PageExtra {
   box?: string;
   errors?: Partial<Record<FieldName, FieldErrorKey>>;
   kept?: KeptInput;
-  confirm?: { warning: WarningKey; token: FormToken };
+  confirm?: { warning: WarningKey; token: FormToken; draftKey: DraftKey };
   /** The line above the form after a step-up round trip. */
   line?: FormLine;
   status?: number;
@@ -102,8 +102,10 @@ export interface AdminCtx {
    * The draft a step-up kept for this form, its kind and object: the kept values, and the line to show (`stepped`, or `draft_expired` when `?draft=`
    * names none for this form). When the object changed since the draft was submitted, by what `token` (the one the page shows) is bound to, there are no
    * values and no line, only the box that says `subject` changed: every page shows it as its own (REQ-ADM-005 item 6). No form: the page takes no draft.
+   * On a POST shown again with a field error there is no draft, but the same check on the submitted form: when the object changed since, the box, and the
+   * submitted `token`, which the page shows instead of its new one, so that the next save is refused as stale (REQ-SEC-049).
    */
-  draft(form?: { kind: FormKind; objectRef: string; token: FormToken | undefined; subject: string }): Promise<{ kept?: KeptInput; line?: FormLine; box?: string }>;
+  draft(form?: { kind: FormKind; objectRef: string; token: FormToken | undefined; subject: string }): Promise<{ kept?: KeptInput; line?: FormLine; box?: string; token?: FormToken }>;
   /** Maps an `AdminResult` to its page (Uma 7.3). */
   result<T>(r: AdminResult<T>, h: ResultHandlers<T>): Promise<FastifyReply>;
 }
@@ -254,7 +256,12 @@ function makeCtx(req: FastifyRequest, reply: FastifyReply, deps: AdminDeps, acto
     },
     async draft(target) {
       // A POST answers with its own page: a draft is only ever refilled by the GET after a step-up.
-      if (req.method === "POST") return {};
+      if (req.method === "POST") {
+        const posted = ctx.form?.token as FormToken | undefined;
+        if (!target?.token || !posted) return {};
+        const { subject, ...shown } = target;
+        return (await services.moved(actor, { ...shown, token: target.token, posted })) ? { box: STALE.changed(subject), token: posted } : {};
+      }
       const key = query["draft"];
       const stepped = query["stepped"] === "1";
       if (typeof key !== "string" || key === "") return stepped ? { line: "stepped" } : {};
@@ -282,7 +289,7 @@ function makeCtx(req: FastifyRequest, reply: FastifyReply, deps: AdminDeps, acto
         case "no_factor":
           return ctx.fixed(403, FIXED.noFactor.h1, FIXED.noFactor.text, { href: "/account/factors", label: "Add a second factor" });
         case "confirm":
-          return h.rerender({ confirm: { warning: r.warning, token: r.token } });
+          return h.rerender({ confirm: { warning: r.warning, token: r.token, draftKey: r.draftKey } });
         case "invalid":
           return h.rerender({ errors: r.fields, kept: r.input, status: 400 });
         case "stale":

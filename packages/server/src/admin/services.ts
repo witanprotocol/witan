@@ -69,6 +69,11 @@ export function buildAdminServices(d: AdminServiceDeps): AdminServices {
     const shown = form.token === undefined ? null : await formTarget(d.pool, actor.pageSessionId, form.token);
     return shown?.kind === form.kind && shown.objectRef === form.objectRef && sameState(form.kind, kept.bound, shown.bound) ? kept.input : "changed";
   };
+  s.moved = async (actor, form) => {
+    const [shown, posted] = await Promise.all([formTarget(d.pool, actor.pageSessionId, form.token), formTarget(d.pool, actor.pageSessionId, form.posted)]);
+    const own = posted?.kind === form.kind && posted.objectRef === form.objectRef ? posted.bound : {};
+    return !sameState(form.kind, own, shown?.bound ?? {});
+  };
   /**
    * REQ-ADM-005 item 1: the submit of a form that keeps a draft discards that form's drafts first, whatever the outcome, but only when the token is this
    * page session's token for that same form (kind and object): a refused submit carrying another form's token drops nothing (Rex).

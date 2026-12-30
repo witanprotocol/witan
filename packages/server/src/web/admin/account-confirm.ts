@@ -136,7 +136,7 @@ async function confirmPage(ctx: AdminCtx, spec: ConfirmSpec, d: AccountDetail, e
   const token = d.forms[spec.kind];
   if (token === undefined) return ctx.fixed(409, spec.h1(name), ACCOUNTS.notOffered, back);
 
-  const drafted: Awaited<ReturnType<AdminCtx["draft"]>> = extra.kept || ctx.form ? {} : await ctx.draft({ kind: spec.kind, objectRef: a.handle, token, subject: subjectOf(spec, name) });
+  const drafted: Awaited<ReturnType<AdminCtx["draft"]>> = await ctx.draft({ kind: spec.kind, objectRef: a.handle, token, subject: subjectOf(spec, name) });
   const box = extra.box ?? drafted.box;
   const kept = extra.kept ?? drafted.kept;
   const line = extra.line ?? drafted.line;
@@ -153,7 +153,7 @@ async function confirmPage(ctx: AdminCtx, spec: ConfirmSpec, d: AccountDetail, e
     ...(extra.status ? { status: extra.status } : {}),
     body: html`${box ? focusBox(box) : ""}${errorSummary(problems)}${confirmBody({
       consequences: spec.body(name, d),
-      form: { action: P.account(a.handle, `/${spec.slug}`), csrf: ctx.csrf, token, label: spec.button, ...(spec.danger ? { danger: true } : {}), ...(spec.fields ? { fields: spec.fields(ctx, d, withKept) } : {}) },
+      form: { action: P.account(a.handle, `/${spec.slug}`), csrf: ctx.csrf, token: drafted.token ?? token, label: spec.button, ...(spec.danger ? { danger: true } : {}), ...(spec.fields ? { fields: spec.fields(ctx, d, withKept) } : {}) },
       cancelHref: back.href,
       ...(spec.cancel ? { cancelLabel: spec.cancel } : {}),
     })}`,

@@ -18,7 +18,6 @@ import { adminRoute, type AdminCtx, type PageExtra } from "./route.js";
 
 const SECTION = "settings" as const;
 type Drafted = Awaited<ReturnType<AdminCtx["draft"]>>;
-const NONE: Drafted = {};
 const BACK = { href: P.settings, label: SETTINGS.back };
 /** A signing key ID is shown whole, never in groups, so it can be pasted into `witan keys revoke` (Uma S9, Ivy). */
 const keyRef = (id: string): Html => html`<code class="ref">${id}</code>`;
@@ -63,12 +62,12 @@ function keysSection(ctx: AdminCtx, k: KeyList): Html {
 export function registerSettings(app: FastifyInstance, deps: AdminDeps): void {
   const main = async (ctx: AdminCtx, extra: PageExtra = {}) => {
     const [v, k] = await Promise.all([ctx.services.settings.view(ctx.actor), ctx.services.keys.list(ctx.actor)]);
-    const drafted: Drafted = extra.kept || ctx.form ? NONE : await ctx.draft({ kind: "setting.window", objectRef: WINDOW_REF, token: v.forms["setting.window"], subject: SETTINGS.windowH });
+    const drafted: Drafted = await ctx.draft({ kind: "setting.window", objectRef: WINDOW_REF, token: v.forms["setting.window"], subject: SETTINGS.windowH });
     const box = extra.box ?? drafted.box;
     const kept = extra.kept ?? drafted.kept;
     const err = extra.errors?.window_hours ? fieldError(extra.errors.window_hours) : undefined;
     const hours = ctx.form?.get("window_hours") ?? kept?.window_hours ?? String(v.window.hours);
-    const wtoken = v.forms["setting.window"];
+    const wtoken = drafted.token ?? v.forms["setting.window"];
     const otoken = v.forms["setting.org_name"];
     const body = html`${box ? focusBox(box) : ""}${err ? errorSummary([{ id: "window_hours", text: err }]) : ""}<section class="block"><h2>${SETTINGS.orgH}</h2><p>${v.orgName ?? SETTINGS.orgUnset}</p>${otoken ? actions(html`<a class="button secondary" href="${P.settings}/name">${SETTINGS.orgChange}</a>`) : ""}</section><section class="block"><h2>${SETTINGS.windowH}</h2><p>${SETTINGS.windowText(v.window.hours)}</p>${
       v.window.pending ? html`<p class="notice">${SETTINGS.windowPending(v.window.pending.hours, whenText(new Date(v.window.pending.at)), v.window.hours)}</p>` : ""
@@ -99,7 +98,7 @@ export function registerSettings(app: FastifyInstance, deps: AdminDeps): void {
     const v = await ctx.services.settings.view(ctx.actor);
     const token = v.forms["setting.org_name"];
     if (!token) return ctx.fixed(409, SETTINGS.orgH1, SETTINGS.notOffered, BACK);
-    const drafted: Drafted = extra.kept || ctx.form ? NONE : await ctx.draft({ kind: "setting.org_name", objectRef: ORG_NAME_REF, token, subject: SETTINGS.orgH });
+    const drafted: Drafted = await ctx.draft({ kind: "setting.org_name", objectRef: ORG_NAME_REF, token, subject: SETTINGS.orgH });
     const box = extra.box ?? drafted.box;
     const kept = extra.kept ?? drafted.kept;
     const err = extra.errors?.name ? fieldError(extra.errors.name, "org") : undefined;
@@ -112,7 +111,7 @@ export function registerSettings(app: FastifyInstance, deps: AdminDeps): void {
       body: html`${box ? focusBox(box) : ""}${err ? errorSummary([{ id: "name", text: err }]) : ""}${postForm({
         action: `${P.settings}/name`,
         csrf: ctx.csrf,
-        token,
+        token: drafted.token ?? token,
         children: html`${field({ id: "name", label: SETTINGS.orgLabel, help: SETTINGS.orgHelp, ...(err ? { error: err } : {}), control: textControl("name", ctx.form?.get("name") ?? kept?.name ?? v.orgName ?? "", html` autocomplete="off"`) })}${actions(html`<button type="submit">${SETTINGS.orgSave}</button>`, cancelLink(P.settings, SETTINGS.cancel))}`,
       })}`,
     });
@@ -143,7 +142,7 @@ export function registerSettings(app: FastifyInstance, deps: AdminDeps): void {
     const token = (await ctx.services.keys.list(ctx.actor)).forms["key.rotate"];
     if (!token) return ctx.fixed(409, SETTINGS.rotateH1, SETTINGS.notOffered, BACK);
     // REQ-ADM-005 item 3 (Remy R1-2): the reason kept across a step-up comes back, with the line that says the step-up worked.
-    const drafted: Drafted = extra.kept || ctx.form ? NONE : await ctx.draft({ kind: "key.rotate", objectRef: ROTATE_REF, token, subject: SETTINGS.keysH });
+    const drafted: Drafted = await ctx.draft({ kind: "key.rotate", objectRef: ROTATE_REF, token, subject: SETTINGS.keysH });
     const box = extra.box ?? drafted.box;
     const refill: PageExtra = { ...extra, ...((extra.kept ?? drafted.kept) ? { kept: extra.kept ?? drafted.kept } : {}) };
     return ctx.page({
@@ -152,7 +151,7 @@ export function registerSettings(app: FastifyInstance, deps: AdminDeps): void {
       narrow: true,
       line: extra.line ?? drafted.line,
       ...(extra.status ? { status: extra.status } : {}),
-      body: html`${box ? focusBox(box) : ""}${summary(extra)}${confirmBody({ consequences: [SETTINGS.rotateBody], form: { action: P.keyRotate, csrf: ctx.csrf, token, fields: html`${reasons(ctx, refill)}<p class="notice">${SETTINGS.rotateExposed}</p>`, label: SETTINGS.rotateButton }, cancelHref: P.settings, cancelLabel: SETTINGS.cancel })}`,
+      body: html`${box ? focusBox(box) : ""}${summary(extra)}${confirmBody({ consequences: [SETTINGS.rotateBody], form: { action: P.keyRotate, csrf: ctx.csrf, token: drafted.token ?? token, fields: html`${reasons(ctx, refill)}<p class="notice">${SETTINGS.rotateExposed}</p>`, label: SETTINGS.rotateButton }, cancelHref: P.settings, cancelLabel: SETTINGS.cancel })}`,
     });
   };
   adminRoute(app, deps, { method: "GET", path: P.keyRotate }, (ctx) => rotatePage(ctx));
@@ -171,7 +170,7 @@ export function registerSettings(app: FastifyInstance, deps: AdminDeps): void {
     const shown = id;
     const token = k.revokeForms[id];
     if (!token) return ctx.fixed(409, SETTINGS.revokeH1(shown), SETTINGS.notOffered, BACK);
-    const drafted: Drafted = extra.kept || ctx.form ? NONE : await ctx.draft({ kind: "key.revoke", objectRef: id, token, subject: SETTINGS.keysH });
+    const drafted: Drafted = await ctx.draft({ kind: "key.revoke", objectRef: id, token, subject: SETTINGS.keysH });
     const box = extra.box ?? drafted.box;
     const refill: PageExtra = { ...extra, ...((extra.kept ?? drafted.kept) ? { kept: extra.kept ?? drafted.kept } : {}) };
     return ctx.page({
@@ -182,7 +181,7 @@ export function registerSettings(app: FastifyInstance, deps: AdminDeps): void {
       ...(extra.status ? { status: extra.status } : {}),
       body: html`${box ? focusBox(box) : ""}${summary(extra)}${confirmBody({
         consequences: [key.state === "current" ? SETTINGS.revokeCurrent : SETTINGS.revokeRetired],
-        form: { action: P.keyRevoke(id), csrf: ctx.csrf, token, fields: reasons(ctx, refill), label: SETTINGS.revokeButton, danger: true },
+        form: { action: P.keyRevoke(id), csrf: ctx.csrf, token: drafted.token ?? token, fields: reasons(ctx, refill), label: SETTINGS.revokeButton, danger: true },
         cancelHref: P.settings,
         cancelLabel: SETTINGS.cancel,
       })}`,

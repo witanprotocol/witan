@@ -3,7 +3,7 @@
 // Task 18: the agent pages and the access matrix (wireframes 12 to 15; REQ-ADM-040 to 043, REQ-AUTHZ-044; Uma 14.1, Kai I8). Against in-memory fakes of AdminServices.
 import { readFileSync } from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { AdminResult, AgentDetail, AgentSummary, FormToken } from "../../../src/admin/api.js";
+import type { AdminResult, AgentDetail, AgentSummary, DraftKey, FormToken } from "../../../src/admin/api.js";
 import { createPdp } from "../../../src/authz/pdp.js";
 import { agentTexts } from "../../../src/test-seam/agent-texts.js";
 import { registerAdmin } from "../../../src/web/admin/index.js";
@@ -650,7 +650,7 @@ describe("approve and the access matrix (wireframe 14)", () => {
 
   it("the A3 and A4 widening warning page carries every posted choice and the new token, and says the agent's reason", async () => {
     const desk = agent("D1", { displayName: "Desk Helper", level: "A3", levelReason: "loopback_only", redirectHosts: ["127.0.0.1"] });
-    const save = vi.fn(async () => ({ kind: "confirm", warning: "a3_a4_widening", token: "tok-new" as FormToken }) as AdminResult<never>);
+    const save = vi.fn(async () => ({ kind: "confirm", warning: "a3_a4_widening", token: "tok-new" as FormToken, draftKey: "dkw" as DraftKey }) as AdminResult<never>);
     const a = await one(approveDetail(desk), { saveGrants: save });
     const r = await a.post("/admin/agents/D1/access", { token: "tok-gr", "c__org.read": "allow", "c__s-SCOPESALES.delete": "deny" }, "admin");
     const t = textOf(r.body);
@@ -659,14 +659,14 @@ describe("approve and the access matrix (wireframe 14)", () => {
     expect(t).toContain("Anything it reads there, any other program that claims to be it can read too.");
     expect(r.body).toContain('<button type="submit">Save access</button>');
     expect(t).toContain("Save access");
-    expect(t).toContain("Go back and change it");
+    expect(r.body).toMatch(/<a [^>]*href="\/admin\/agents\/D1\/access\?draft=dkw"[^>]*>Go back and change it<\/a>/);
     expect(hiddenOf(r.body, "/admin/agents/D1/access", "token")).toBe("tok-new");
     expect(hiddenOf(r.body, "/admin/agents/D1/access", "c__org.read")).toBe("allow");
     expect(hiddenOf(r.body, "/admin/agents/D1/access", "c__s-SCOPESALES.delete")).toBe("deny");
     expect(t).not.toContain("The agent is not approved yet.");
     await a.close();
     // The approval form has the same page before it takes effect (#120): it says so, its button approves, and it is a plain form that needs no script.
-    const approve = vi.fn(async () => ({ kind: "confirm", warning: "a3_a4_widening", token: "tok-new" as FormToken }) as AdminResult<never>);
+    const approve = vi.fn(async () => ({ kind: "confirm", warning: "a3_a4_widening", token: "tok-new" as FormToken, draftKey: "dkw" as DraftKey }) as AdminResult<never>);
     const earlier = { selector: { kind: "org" }, action: "propose", effect: "allow" } as AgentDetail["earlierGrants"][number];
     const b = await one(approveDetail(desk, { earlierGrants: [earlier] }), { approve });
     const p = await b.post("/admin/agents/D1/approve", { token: "tok-ap", access: "choose", "c__org.read": "allow", "ga__org.propose.allow": "1" }, "admin");
@@ -678,7 +678,7 @@ describe("approve and the access matrix (wireframe 14)", () => {
     expect(u).toContain("The agent is not approved yet.");
     expect(p.body).toContain('<button type="submit">Approve and save access</button>');
     expect(p.body).toMatch(/<form method="post" action="\/admin\/agents\/D1\/approve"/);
-    expect(p.body).toMatch(/<a [^>]*href="\/admin\/agents\/D1\/approve"[^>]*>Go back and change it<\/a>/);
+    expect(p.body).toMatch(/<a [^>]*href="\/admin\/agents\/D1\/approve\?draft=dkw"[^>]*>Go back and change it<\/a>/);
     for (const [name, value] of [["token", "tok-new"], ["access", "choose"], ["c__org.read", "allow"], ["ga__org.propose.allow", "1"]] as const) expect(hiddenOf(p.body, "/admin/agents/D1/approve", name), name).toBe(value);
   });
 
@@ -701,17 +701,26 @@ describe("approve and the access matrix (wireframe 14)", () => {
     ["blocked during the step-up", "blocked", "changed", "The agent at notes.example.com was blocked while you were confirming it is you, so your approval was not saved."],
     ["approved, with no kept approval", "approved", null, "This agent cannot be approved now. Nothing was changed."],
     ["blocked, with no kept approval", "blocked", null, "This agent cannot be approved now. Nothing was changed."],
-  ] as const)("an approval that is no longer offered says why and leads to the agent's access: %s", async (_name, status, kept, text) => {
+    ["approved while the warning was open, so with no step-up", "approved", "changed", "This agent cannot be approved now. Nothing was changed.", ""],
+  ] as const)("an approval that is no longer offered says why and leads to the agent's access: %s", async (_name, status, kept, text, stepped: string = "&stepped=1") => {
     const draft = vi.fn(async () => kept);
     const a = await app({ agents: { detail: vi.fn(async () => detail(agent("NOTESREF", { displayName: "Notes", status }), { forms: {} })) } as never, draft: draft as never });
-    const r = await a.get("/admin/agents/NOTESREF/approve?draft=dka&stepped=1", "admin");
-    expect(draft).toHaveBeenLastCalledWith(expect.anything(), "dka", { kind: "agent.approve", objectRef: "NOTESREF", token: undefined });
+    const r = await a.get(`/admin/agents/NOTESREF/approve?draft=dka${stepped}`, "admin");
+    if (stepped) expect(draft).toHaveBeenLastCalledWith(expect.anything(), "dka", { kind: "agent.approve", objectRef: "NOTESREF", token: undefined });
     expect(r.status).toBe(409);
     const t = textOf(r.body);
     expect(t).toContain(text);
     expect(t).not.toContain("not offered");
     expect(t).not.toContain("another administrator");
     expect(r.body).toMatch(/<a [^>]*href="\/admin\/agents\/NOTESREF"[^>]*>Check its access<\/a>/);
+  });
+
+  it("an approval sent twice says it was already sent, not that the agent cannot be approved", async () => {
+    const approve = vi.fn(async () => ({ kind: "stale", why: "used" }) as AdminResult<never>);
+    const a = await one(detail(agent("NOTESREF", { displayName: "Notes", status: "approved" }), { forms: {} }), { approve });
+    const t = textOf((await a.post("/admin/agents/NOTESREF/approve", { token: "tok-ap", access: "personal" }, "admin")).body);
+    expect(t).toContain("This form was already sent. Nothing more was changed.");
+    expect(t).not.toContain("cannot be approved now");
   });
 
   it("an action the server does not offer is said, and a post with no token is forbidden", async () => {
@@ -883,7 +892,7 @@ describe("the name an agent chose", () => {
     await visit("stale approve", mk("new"), { approve: vi.fn(async () => ({ kind: "stale", why: "changed" }) as AdminResult<never>) }, "/admin/agents/AG/approve", { token: "t", access: "personal" });
     await visit("stale block", mk("approved"), { block: vi.fn(async () => ({ kind: "stale", why: "changed" }) as AdminResult<never>) }, "/admin/agents/AG/block", { token: "t" });
     await visit("blocked refusal", mk("blocked"), { saveGrants: vi.fn(async () => ({ kind: "refused", reason: "blocked_widening" }) as AdminResult<never>) }, "/admin/agents/AG/access", { token: "t" });
-    await visit("widening warning", mk("approved"), { saveGrants: vi.fn(async () => ({ kind: "confirm", warning: "a3_a4_widening", token: "tok-new" as FormToken }) as AdminResult<never>) }, "/admin/agents/AG/access", { token: "t" });
+    await visit("widening warning", mk("approved"), { saveGrants: vi.fn(async () => ({ kind: "confirm", warning: "a3_a4_widening", token: "tok-new" as FormToken, draftKey: "dkw" as DraftKey }) as AdminResult<never>) }, "/admin/agents/AG/access", { token: "t" });
     await visit("done line", mk("blocked"), {}, "/admin/agents/AG?done=agent_blocked");
     // The 409 "not offered" page (a block page of a blocked agent, an unblock page of an approved one): its heading and back link name the agent by what the server knows.
     for (const page of ["approve", "access", "block", "unblock"]) await visit(`not offered ${page}`, { ...mk("approved"), forms: {} }, {}, `/admin/agents/AG/${page}`);

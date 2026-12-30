@@ -119,7 +119,7 @@ export interface RunOpts {
   check?: (tx: PoolClient, bound: Bound) => Promise<void>;
   /** For a `diff` row: whether the request widens, from the stored state at the bound generation (REQ-SEC-048, last paragraph). */
   widens?: (tx: PoolClient, bound: Bound) => Promise<boolean>;
-  /** Keeps the request's input across the step-up, with what the form token was bound to (REQ-ADM-005 items 1 and 6). */
+  /** Keeps the request's input across the step-up or behind a warning, with what the form token was bound to (REQ-ADM-005 items 1 and 6). */
   draft?: (bound: Bound) => DraftKey;
 }
 
@@ -145,7 +145,7 @@ const isOutage = (e: unknown): boolean => e instanceof AuditUnavailable || e ins
  * object: `forbidden`; used: `stale` `used`); the actor's account status and admin role are read again (not an enabled admin: `not_admin`); the checks
  * against the token's own binding run (`check`); freshness comes from the table; the bound state is compared with the current one (`stale` `changed`); the form is marked used, `witan.admin_action` is set
  * (#277 item 7) and the body runs, its audit append last. A body result `confirm` uses the form and issues a new single-use one bound to the same state
- * (Kai M9). Every other ending rolls back, the form use included (REQ-AUD-023).
+ * (Kai M9), and keeps the input for the way back. Every other ending rolls back, the form use included (REQ-AUD-023).
  */
 export async function runAdminAction<T>(
   deps: RunDeps,
@@ -156,8 +156,9 @@ export async function runAdminAction<T>(
   opts: RunOpts,
   body: (tx: AdminTx, bound: Bound, collector: FloorCollector) => Promise<BodyResult<T>>,
 ): Promise<AdminResult<T>> {
+  let warned: Bound = {};
   try {
-    return await withAdminTransaction(deps, { locks: opts.locks }, async (tx, collector): Promise<AdminResult<T>> => {
+    const result = await withAdminTransaction(deps, { locks: opts.locks }, async (tx, collector): Promise<AdminResult<T>> => {
       const db = tx.client;
       const form = await consumeForm(db, actor.pageSessionId, token, kind, objectRef);
       if (form === "forbidden") throw new AdminAbort({ kind: "forbidden" });
@@ -195,10 +196,13 @@ export async function runAdminAction<T>(
       const out = await body(tx, bound, collector);
       if (out.kind === "confirm") {
         const next = await issueForm(db, actor.pageSessionId, kind, objectRef, { ...bound, confirmed: out.warning });
-        return { kind: "confirm", warning: out.warning, token: next };
+        warned = bound;
+        return { kind: "confirm", warning: out.warning, token: next, draftKey: "" as DraftKey };
       }
       return out.value === undefined ? { kind: "done", line: out.line } : { kind: "done", line: out.line, value: out.value };
     });
+    // Kept only once the warning's form is committed, so an attempt that is tried again leaves no draft behind.
+    return result.kind === "confirm" && opts.draft ? { ...result, draftKey: opts.draft(warned) } : result;
   } catch (e) {
     if (e instanceof AdminAbort) return e.result.kind === "not_fresh" ? notFresh(deps, actor, opts, e.result.bound) : e.result;
     if (isOutage(e)) return { kind: "unavailable" };

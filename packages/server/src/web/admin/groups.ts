@@ -102,7 +102,7 @@ function groupBody(ctx: AdminCtx, d: GroupDetail, extra: GroupExtra, kept?: Kept
 }
 
 async function groupPage(ctx: AdminCtx, d: GroupDetail, extra: GroupExtra = {}) {
-  const drafted: Drafted = extra.line === undefined && ctx.form === null ? await ctx.draft({ kind: "group.member_add", objectRef: d.group.id, token: d.forms["group.member_add"], subject: groupName(d.group.name) }) : NONE;
+  const drafted: Drafted = await ctx.draft({ kind: "group.member_add", objectRef: d.group.id, token: d.forms["group.member_add"], subject: groupName(d.group.name) });
   const line = extra.line ?? drafted.line;
   // The search and the ticks come back after a step-up, or after a submit with nobody ticked: the term is searched again, not kept as results (REQ-ADM-005).
   const kept = extra.kept ?? drafted.kept;
@@ -110,7 +110,7 @@ async function groupPage(ctx: AdminCtx, d: GroupDetail, extra: GroupExtra = {}) 
   // A step-up that cannot show what was kept (no search term, or a ticked person who is not in the search any more) must not say "check your entries".
   const shown = new Set<string>((search?.found ?? []).map((a) => a.handle));
   const lost = line === "stepped" && kept !== undefined && (!kept.term || (kept.members ?? []).some((h) => !shown.has(h)));
-  return ctx.page({ h1: groupName(d.group.name), section: SECTION, line: lost ? "draft_expired" : line, ...(extra.status ? { status: extra.status } : {}), body: groupBody(ctx, d, { ...extra, ...(drafted.box ? { box: drafted.box } : {}), ...(search ? { search } : {}) }, kept) });
+  return ctx.page({ h1: groupName(d.group.name), section: SECTION, line: lost ? "draft_expired" : line, ...(extra.status ? { status: extra.status } : {}), body: groupBody(ctx, drafted.token ? { ...d, forms: { ...d.forms, "group.member_add": drafted.token } } : d, { ...extra, ...(drafted.box ? { box: drafted.box } : {}), ...(search ? { search } : {}) }, kept) });
 }
 
 // ---- Registration --------------------------------------------------------------------------------------------------------------------------------
@@ -141,7 +141,8 @@ export function registerGroups(app: FastifyInstance, deps: AdminDeps): void {
 
   const createPage = async (ctx: AdminCtx, extra: PageExtra = {}) => {
     const list = await ctx.services.groups.list(ctx.actor);
-    const drafted: Drafted = extra.kept || ctx.form ? NONE : await ctx.draft({ kind: "group.create", objectRef: NEW_GROUP_REF, token: list.forms["group.create"], subject: GROUPS.createH1 });
+    const drafted: Drafted = await ctx.draft({ kind: "group.create", objectRef: NEW_GROUP_REF, token: list.forms["group.create"], subject: GROUPS.createH1 });
+    const token = drafted.token ?? list.forms["group.create"];
     const box = extra.box ?? drafted.box;
     const kept = extra.kept ?? drafted.kept;
     const line = extra.line ?? drafted.line;
@@ -155,7 +156,7 @@ export function registerGroups(app: FastifyInstance, deps: AdminDeps): void {
       body: html`${box ? focusBox(box) : ""}${err ? errorSummary([{ id: "name", text: err }]) : ""}${postForm({
         action: `${P.groups}/new`,
         csrf: ctx.csrf,
-        ...(list.forms["group.create"] ? { token: list.forms["group.create"] } : {}),
+        ...(token ? { token } : {}),
         children: html`${field({ id: "name", label: GROUPS.nameLabel, help: GROUPS.nameHelp, ...(err ? { error: err } : {}), control: textControl("name", ctx.form?.get("name") ?? kept?.name ?? "", html` autocomplete="off"`) })}${actions(html`<button type="submit">${GROUPS.createButton}</button>`, cancelLink(P.groups, COMMON.cancel))}`,
       })}`,
     });
@@ -237,7 +238,7 @@ export function registerGroups(app: FastifyInstance, deps: AdminDeps): void {
     const token = d.forms["group.rename"];
     const name = groupName(d.group.name);
     if (token === undefined) return ctx.fixed(409, GROUPS.renameH1(name), ACCOUNTS.notOffered, back(d));
-    const drafted: Drafted = extra.kept || ctx.form ? NONE : await ctx.draft({ kind: "group.rename", objectRef: d.group.id, token, subject: name });
+    const drafted: Drafted = await ctx.draft({ kind: "group.rename", objectRef: d.group.id, token, subject: name });
     const box = extra.box ?? drafted.box;
     const kept = extra.kept ?? drafted.kept;
     const line = extra.line ?? drafted.line;
@@ -251,7 +252,7 @@ export function registerGroups(app: FastifyInstance, deps: AdminDeps): void {
       body: html`${box ? focusBox(box) : ""}${err ? errorSummary([{ id: "name", text: err }]) : ""}${d.mappedTo.length > 0 ? html`<p class="notice">${GROUPS.renameUsed(scopeList(d.mappedTo))}</p>` : ""}${postForm({
         action: P.group(d.group.id, "/rename"),
         csrf: ctx.csrf,
-        token,
+        token: drafted.token ?? token,
         children: html`${field({ id: "name", label: GROUPS.nameLabel, help: GROUPS.nameHelp, ...(err ? { error: err } : {}), control: textControl("name", ctx.form?.get("name") ?? kept?.name ?? d.group.name ?? "", html` autocomplete="off"`) })}${actions(html`<button type="submit">${GROUPS.renameButton}</button>`, cancelLink(P.group(d.group.id), COMMON.cancel))}`,
       })}`,
     });

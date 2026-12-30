@@ -12,7 +12,7 @@ import { html, nameBlock, text, type Html } from "../html.js";
 import { forbiddenPage, notFoundPage } from "../layout.js";
 import { accessSummary, cellName, cellText, deniedPart, giveAgainField, matrixTable, parseCells, reachOf, rowKey, type CellNote } from "./access-matrix.js";
 import { actions, cancelLink, choice, confirmBody, factsList, focusBox, hidden, postForm } from "./components.js";
-import { AGENTS, REFUSAL, WARNING } from "./copy.js";
+import { AGENTS, REFUSAL, STALE, WARNING } from "./copy.js";
 import type { AdminDeps } from "./index.js";
 import { P } from "./paths.js";
 import { adminRoute, type AdminCtx, type PageExtra, type ResultHandlers } from "./route.js";
@@ -198,13 +198,13 @@ async function accessPage(ctx: AdminCtx, d: AgentDetail, mode: Mode, extra: Page
       h1: w.h1,
       section: SECTION,
       narrow: true,
-      body: html`${levelWarning(a)}<div class="warning"><strong>${w.lead}</strong> ${w.text}</div>${mode === "approve" ? html`<p>${AGENTS.notApprovedYet}</p>` : ""}${postForm({ action, csrf: ctx.csrf, token: extra.confirm.token, children: html`${carried}${actions(html`<button type="submit">${mode === "approve" ? AGENTS.approveButton : w.save}</button>`, cancelLink(action, w.back))}` })}`,
+      body: html`${levelWarning(a)}<div class="warning"><strong>${w.lead}</strong> ${w.text}</div>${mode === "approve" ? html`<p>${AGENTS.notApprovedYet}</p>` : ""}${postForm({ action, csrf: ctx.csrf, token: extra.confirm.token, children: html`${carried}${actions(html`<button type="submit">${mode === "approve" ? AGENTS.approveButton : w.save}</button>`, cancelLink(`${action}?draft=${extra.confirm.draftKey}`, w.back))}` })}`,
     });
   }
   if (token === undefined && mode === "approve") {
     // Only an approval this session kept across a step-up and never submitted (a submit drops it) was cut off by the change, so only then does the page say so (#121).
-    const cutOff = (await ctx.draft({ kind: "agent.approve", objectRef: a.ref, token, subject: agentRef(a, true) })).box !== undefined;
-    const why = cutOff && a.status === "approved" ? AGENTS.approvedMeanwhile(agentRef(a, true)) : cutOff && a.status === "blocked" ? AGENTS.blockedMeanwhile(agentRef(a, true)) : AGENTS.cannotApprove;
+    const cutOff = ctx.query["stepped"] === "1" && (await ctx.draft({ kind: "agent.approve", objectRef: a.ref, token, subject: agentRef(a, true) })).box !== undefined;
+    const why = extra.box === STALE.used ? STALE.used : cutOff && a.status === "approved" ? AGENTS.approvedMeanwhile(agentRef(a, true)) : cutOff && a.status === "blocked" ? AGENTS.blockedMeanwhile(agentRef(a, true)) : AGENTS.cannotApprove;
     return ctx.fixed(409, h1, why, { href: back.href, label: AGENTS.checkAccess });
   }
   if (token === undefined) return ctx.fixed(409, h1, AGENTS.notOffered, back);

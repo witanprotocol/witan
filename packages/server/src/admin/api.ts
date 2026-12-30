@@ -190,8 +190,8 @@ export type AdminResult<T = undefined> =
   | { kind: "held"; until: string }
   /** No active second factor: the fixed "Add a second factor first" page. */
   | { kind: "no_factor" }
-  /** A warning step; the second POST uses the new single-use token and everything is computed again at commit (Kai M9). */
-  | { kind: "confirm"; warning: WarningKey; token: FormToken }
+  /** A warning step; the second POST uses the new single-use token and everything is computed again at commit (Kai M9). `draftKey` keeps the input for the way back to the form. */
+  | { kind: "confirm"; warning: WarningKey; token: FormToken; draftKey: DraftKey }
   | { kind: "invalid"; fields: Partial<Record<FieldName, FieldErrorKey>>; input: KeptInput }
   /** The object changed since the form was shown, or the form was already sent (REQ-SEC-049). The page shows the object's current state. */
   | { kind: "stale"; why: "changed" | "used"; current?: unknown }
@@ -677,6 +677,11 @@ export interface AdminServices {
    * object is no longer in the state they were submitted in, by what `token`, the form token the page is about to show, is bound to (item 6).
    */
   draft(actor: AdminActor, key: DraftKey, form: { kind: FormKind; objectRef: string; token: FormToken | undefined }): Promise<KeptInput | "changed" | null>;
+  /**
+   * Whether the object of a form shown again with a field error changed since `posted`, the token it was submitted with, was issued: by what that one and
+   * `token`, the one the page would show, are bound to (REQ-SEC-049). True too when `posted` is no token of this form, unless the form is bound to nothing.
+   */
+  moved(actor: AdminActor, form: { kind: FormKind; objectRef: string; token: FormToken; posted: FormToken }): Promise<boolean>;
 }
 
 // ---- The setup page service (Task 7; the page is track B) ---------------------------------------------------------------------------------------
@@ -761,6 +766,7 @@ export const ADMIN_METHODS = [
   "keys.rotate",
   "keys.revoke",
   "draft",
+  "moved",
 ] as const;
 
 /** The dotted method paths of `AdminServices`, computed from the type, so `ADMIN_METHODS` cannot drift from it. */

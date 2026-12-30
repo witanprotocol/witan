@@ -506,7 +506,7 @@ describe("roles (wireframe 07)", () => {
   });
 
   it("the no-admin-factor warning page carries the choices and the new token, and its save is the second post", async () => {
-    const save = vi.fn(async () => ({ kind: "confirm", warning: "no_admin_factor", token: "tok-new" as FormToken }) as AdminResult<never>);
+    const save = vi.fn(async () => ({ kind: "confirm", warning: "no_admin_factor", token: "tok-new" as FormToken, draftKey: "dkw" as DraftKey }) as AdminResult<never>);
     const a = await setup(body(), save);
     const r = await a.post(`/admin/accounts/${H.carol}/roles`, { token: "tok-roles", admin: "1", s__s1: "1" }, "admin");
     const t = textOf(r.body);
