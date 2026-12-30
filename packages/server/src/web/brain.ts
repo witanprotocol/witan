@@ -3,16 +3,19 @@
 // The Brain pages (spec/brain-page.md), read only: what is in the brain, for a person without an agent. The decision is the person's alone (REQ-BRAIN-003); a list
 // shows titles and records them as listed, a note's page is a read (REQ-BRAIN-012).
 import type { FastifyInstance } from "fastify";
+import { isOrgAdmin } from "../directory/admin.js";
 import { offeredTo } from "../items/declass.js";
 import { registerLists } from "./brain-lists.js";
 import { registerLinks } from "./brain-links.js";
 import { registerNote } from "./brain-note.js";
+import { registerSearch } from "./brain-search.js";
 import { BrainPages, nameOf, partRow, placePath, placesOf, readersOf, searchForm, type BrainDeps } from "./brain-page.js";
 import { html } from "./html.js";
 
 export function registerBrain(app: FastifyInstance, deps: BrainDeps): void {
   const pages = new BrainPages(deps);
   registerLists(app, pages);
+  registerSearch(app, pages);
   registerNote(app, pages);
   registerLinks(app, pages);
 
@@ -38,13 +41,16 @@ export function registerBrain(app: FastifyInstance, deps: BrainDeps): void {
     const waiting = (ready ?? 0) + (await offeredTo(ctx.client, session.handle)).length;
     const why = [mine && mine.pending > 0 ? `${mine.pending} waiting for approval` : null, mine && mine.returned > 0 ? `${mine.returned} returned to you` : null].filter((x) => x !== null);
     const approves = ctx.stewardScopes.length > 0 || waiting > 0;
+    const empty = waiting === 0 && rows.length === 0;
+    const admin = empty && (await isOrgAdmin(ctx.client, session.handle));
     return {
       title: "Brain",
       body: (csrf) => html`<h1>Brain</h1>
-<p class="lede">What your company knows, as far as you may see it.</p>
+<p class="lede">Notes that you and your colleagues saved with your AI apps. You see only the notes you may read.</p>
 ${searchForm(csrf)}
-<ul class="parts">
-${approves ? html`${partRow("/approvals", html`Waiting for you`, waiting, html`Requests that need your decision`, waiting > 0)}\n` : ""}${partRow("/brain/mine", html`Mine`, mine?.n ?? 0, html`Notes you wrote that are not shared${why.length > 0 ? `: ${why.join(", ")}` : ""}`)}
+${empty ? html`<div class="start"><p><strong>No notes for you to read yet.</strong> Notes are written by the AI apps that people connect to Witan. Ask your admin how to connect yours. Then tell it, for example: "Save this in Witan".</p>${admin ? html`
+<p>You decide which AI apps may do what under <a href="/admin">Administration</a>.</p>` : ""}</div>\n` : ""}<ul class="parts" role="list">
+${approves ? html`${partRow("/approvals", html`Waiting for you`, waiting, html`Requests that need your decision`, waiting > 0, "request")}\n` : ""}${partRow("/brain/mine", html`Mine`, mine?.n ?? 0, html`Notes you wrote that are not shared${why.length > 0 ? `: ${why.join(", ")}` : ""}`)}
 ${places.map((p) => html`${partRow(placePath(p.id), nameOf(p.name), count.get(p.id)?.n ?? 0, html`${readersOf(p)} can read these`)}\n`)}</ul>`,
     };
   });

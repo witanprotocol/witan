@@ -71,14 +71,25 @@ describe("the Brain pages", () => {
       expect(res.statusCode).toBe(200);
       expect(res.headers["cache-control"]).toBe("private, no-store");
       expect(res.body).toContain('<a href="/brain" aria-current="page">Brain</a>');
-      expect(text(res.body)).toContain("Mine 3 Notes you wrote that are not shared: 1 waiting for approval, 1 returned to you Finance 2 Everyone in Finance can read these Acme 1 Everyone at Acme can read these");
-      for (const hidden of ["Fin one", "Org one", "Alice one", "Came back", "People", "Waiting for you", org]) expect(text(res.body), hidden).not.toContain(hidden);
+      expect(text(res.body)).toContain("Mine 3 notes. Notes you wrote that are not shared: 1 waiting for approval, 1 returned to you Finance 2 notes. Everyone in Finance can read these Acme 1 note. Everyone at Acme can read these");
+      for (const hidden of ["Fin one", "Org one", "Alice one", "Came back", "People", "Waiting for you", "No notes for you", org]) expect(text(res.body), hidden).not.toContain(hidden);
       expect(await logged()).toEqual([]);
       expect(await audited()).toBe(0);
       // Who approves for a place sees how much waits, and still not whose or what.
       const carol = text((await get(await a.browserFor(w().carol), "/brain")).body);
-      expect(carol).toContain("Waiting for you 1 Requests that need your decision Mine 0 Notes you wrote that are not shared Finance 2");
+      expect(carol).toContain("Waiting for you 1 request. Requests that need your decision Mine 0 notes. Notes you wrote that are not shared Finance 2 notes.");
       expect(carol).not.toContain("Alice asks");
+    });
+
+    it("an empty brain says what it is and how to start, and tells an admin where (decision #381)", async () => {
+      const start = "No notes for you to read yet. Notes are written by the AI apps that people connect to Witan. Ask your admin how to connect yours.";
+      const t = text((await get(alice, "/brain")).body);
+      expect(t).toContain(start);
+      expect(t).not.toContain("You decide which AI apps");
+      expect(text((await get(await a.browserFor(a.admin), "/brain")).body)).toContain("You decide which AI apps may do what under Administration .");
+      expect(text((await get(alice, "/brain/mine")).body)).toContain("You have no unshared notes. When your AI app saves a note for you alone, it appears here.");
+      expect(text((await get(alice, place(w().scopes.fin))).body)).toContain("No notes here yet. A note appears here when someone shares it through their AI app and it is approved.");
+      expect(text((await get(alice, "/brain/wrote")).body)).toContain("There are no shared notes of yours in the places you are in.");
     });
 
     it("works while no read can be recorded, and no Brain page is open without a page session", async () => {
@@ -98,6 +109,19 @@ describe("the Brain pages", () => {
   /** The sealed cursor of the link with this text. */
   const hrefOf = (body: string, label: string) => new RegExp(`href="([^"]+)">${label}<`).exec(body)?.[1]?.replace(/&#38;/g, "&") ?? "";
   const place = (scope: string) => `/brain/scopes/${scope}`;
+  const note = (id: string) => `/brain/notes/${id}`;
+  /** Spoils the sealed text: a version that is opened after this is left out, one that is not opened is still a row. */
+  const spoil = (id: string) => pool().query("update item_versions set body = '\\x00' where id = $1", [id]);
+  /** Sends the search form as Home shows it. */
+  const send = async (b: Browser, form: Record<string, string>) => {
+    const csrf = /name="csrf" value="([^"]+)"/.exec((await get(b, "/brain")).body)?.[1] ?? "";
+    return b.req("POST", "/brain/search", { csrf, ...form }, own);
+  };
+  /** The same, and goes where the answer sends the browser. */
+  const search = async (b: Browser, form: Record<string, string>) => {
+    const res = await send(b, form);
+    return res.statusCode === 303 ? get(b, res.headers["location"] as string) : res;
+  };
 
   describe("a place (REQ-BRAIN-005, 006)", () => {
     it("lists the published notes of that place alone, newest first, by title, and records each title as listed (TC-LEAK-088, 093)", async () => {
@@ -108,7 +132,7 @@ describe("the Brain pages", () => {
       const res = await get(alice, place(w().scopes.fin));
       expect(res.headers["cache-control"]).toBe("private, no-store");
       const t = text(res.body);
-      expect(t).toMatch(/Finance Everyone in Finance can read these notes\. Newest first\..*Fin two by you, \d+ December.* Fin one by carol , \d+ December/);
+      expect(t).toMatch(/Finance Everyone in Finance can read these notes\. Newest first\. Search the notes in Finance .*Fin two by you, \d+ December Fin one \d+ December$/);
       for (const hidden of ["Org one", "Bob asks", "Only in the note"]) expect(t).not.toContain(hidden);
       expect(/<title>([^<]*)/.exec(res.body)?.[1]).toBe("Notes in one place - Witan");
       expect(await logged()).toEqual([`${one} ${w().scopes.fin} listed`, `${two} ${w().scopes.fin} listed`].sort());
@@ -240,15 +264,47 @@ describe("the Brain pages", () => {
       const back = await mine("Alice got back");
       await returned(back);
       const asked = await a.proposal({ title: "Alice asks", target: w().scopes.fin });
+      await pool().query("update item_versions set created_at = '2026-11-01T00:00:00Z' where id = $1", [asked]); // what waits comes first, also when it is the oldest
       await shared(w().scopes.fin, "Alice shared", w().alice);
       await mine("Bob keeps", "bob");
       const t = text((await get(alice, "/brain/mine")).body);
-      expect(t).toContain("Shared notes you wrote Waiting for approval If you opened someone else&#39;s request before you wrote this note, your note may have to wait until that request is decided or taken back, and more people may then have to agree. Alice asks Waiting you asked to share it with Finance , 3 December");
+      expect(t).toMatch(/Shared notes you wrote Waiting for approval Alice asks Waiting you asked to share it with Finance , 3 December If you opened someone else&#39;s request before you wrote this note, your note may have to wait until that request is decided or taken back, and more people may then have to agree\. Only you/);
       expect(t).toMatch(/Only you can see these Alice got back Returned to you on 2 December\. Not shared\. Alice keeps Only you saved \d+ December$/);
       for (const hidden of ["Alice shared", "Bob keeps", "carol"]) expect(t).not.toContain(hidden);
       expect(await logged()).toEqual([kept, back, asked].map((id) => `${id} ${w().scopes.priv.alice} listed`).sort());
       // The steward's own Mine holds nothing of what waits for her.
       expect((await get(await a.browserFor(w().carol), "/brain/mine")).body).not.toContain("Alice");
+    });
+
+    it("a place the writer has left has no name, on any page (TC-LEAK-114)", async () => {
+      const id = await a.proposal({ title: "Zebra plan", target: w().scopes.fin });
+      const pages = async () => [
+        text((await get(alice, "/brain/mine")).body),
+        text((await search(alice, { q: "zebra" })).body),
+        text((await get(alice, note(id))).body),
+      ];
+      const pattern = (where: string) => new RegExp(`Zebra plan Waiting you asked to share it with ${where} ?, 3 December`);
+      const [mineIn, searchIn, noteIn] = await pages();
+      for (const t of [mineIn, searchIn]) expect(t).toMatch(pattern("Finance"));
+      expect(noteIn).toContain("Waiting for approval You asked to share it with Finance . For now, only you and the people who are asked to approve it can read it. If it is approved, everyone in Finance can read it. You see the answer here. If you opened");
+      await unmember(w().alice, "G-fin");
+      try {
+        const left = await pages();
+        for (const t of left) expect(t).not.toContain("Finance");
+        for (const t of left.slice(0, 2)) expect(t).toMatch(pattern("a place you are no longer in"));
+        expect(left[2]).toContain("Waiting for approval You asked to share it with a place you are no longer in. For now, only you and the people who are asked to approve it can read it. If you opened");
+      } finally {
+        await member(w().alice, "G-fin");
+      }
+    });
+
+    it("a further page that has become empty says so and leads back to the first one", async () => {
+      for (let i = 0; i < 26; i++) await mine(`Mine ${i}.`);
+      const next = hrefOf((await get(alice, "/brain/mine")).body, "Next page");
+      await pool().query("delete from item_versions where id in (select id from item_versions where writer_handle = $1 order by created_at limit 1)", [w().alice]);
+      const res = await get(alice, next);
+      expect(text(res.body)).toMatch(/Shared notes you wrote There are no more notes\. Back to the first page$/);
+      expect(res.body).toContain('<a href="/brain/mine">Back to the first page</a>');
     });
 
     it("the shared notes a person wrote open for one place at a time, and only where the person still is", async () => {
@@ -257,7 +313,7 @@ describe("the Brain pages", () => {
       await shared(w().scopes.org, "Alice in Acme", w().alice);
       await shared(w().scopes.other, "Alice in People", w().alice);
       const choose = text((await get(alice, "/brain/wrote")).body);
-      expect(choose).toContain("Finance 1 Everyone in Finance can read these Acme 1");
+      expect(choose).toContain("Finance 1 note. Everyone in Finance can read these Acme 1 note.");
       for (const hidden of ["People", "Alice in"]) expect(choose).not.toContain(hidden);
       expect(await logged()).toEqual([]);
       const fin = text((await get(alice, `/brain/wrote/${w().scopes.fin}`)).body);
@@ -268,12 +324,6 @@ describe("the Brain pages", () => {
   });
 
   describe("search (REQ-BRAIN-007)", () => {
-    /** Sends the search form as Home shows it. */
-    const search = async (b: Browser, form: Record<string, string>) => {
-      const csrf = /name="csrf" value="([^"]+)"/.exec((await get(b, "/brain")).body)?.[1] ?? "";
-      return b.req("POST", "/brain/search", { csrf, ...form }, own);
-    };
-
     it("finds what the person may read, by its words, and shows titles alone, no total, and nothing of what they may not read (TC-LEAK-088, 089)", async () => {
       const fin = await shared(w().scopes.fin, "Price list", w().carol, "Discounts for zebra");
       const own1 = await mine("Prices I keep");
@@ -284,10 +334,12 @@ describe("the Brain pages", () => {
       const res = await search(alice, { q: "zebra discounts" });
       const t = text(res.body);
       expect(res.headers["cache-control"]).toBe("private, no-store");
-      expect(t).toMatch(/Notes that match " zebra discounts " Price list Finance , by carol , \d+ December$/);
-      expect(/<title>([^<]*)/.exec(res.body)?.[1]).toBe("Search - Witan");
+      expect(t).toMatch(/Notes that match " zebra discounts " Price list Finance , \d+ December$/);
+      expect(/<title>([^<]*)/.exec(res.body)?.[1]).toBe("Search results - Witan");
       expect(await logged()).toEqual([`${fin} ${w().scopes.fin} listed`]);
-      expect(text((await search(alice, { q: "zzqq" })).body)).toContain('No note you can see matches " zzqq ". Try fewer words');
+      const none = (await search(alice, { q: "zzqq" })).body;
+      expect(text(none)).toContain('No note you can see matches " zzqq ". Check the spelling, or try another word for the same thing. If a colleague told you about a note, ask them about it: you may not be able to read it.');
+      expect(/<title>([^<]*)/.exec(none)?.[1]).toBe("Nothing found - Witan");
       // One place, or Mine.
       expect((await search(alice, { q: "zebra", scope: w().scopes.org })).body).not.toContain("Price list");
       const inMine = (await search(alice, { q: "prices", scope: "mine" })).body;
@@ -296,53 +348,165 @@ describe("the Brain pages", () => {
       for (const s of [w().scopes.other, w().scopes.priv.alice, "x"]) expect((await search(alice, { q: "zebra", scope: s })).statusCode).toBe(404);
     });
 
+    it("finds other forms of a word, the word itself first, and not every word that begins with a short one (decision #381)", async () => {
+      const titles = ["Price list for installers", "Holidays", "Discounts", "Our invoices", "Delivery times", "Late deliveries", "The private priority", "Salary bands", "Their garden", "Cars", "Room 4", "Room 42", "Year 2027"];
+      for (const t of titles) await shared(w().scopes.fin, t, w().carol, "-");
+      const found = async (q: string) => {
+        await later(1);
+        return [...(await search(alice, { q })).body.matchAll(/<li><h2><a[^>]*><span class="written">([^<]*)/g)].map((m) => m[1]);
+      };
+      const expected: Record<string, string[]> = {
+        installer: ["Price list for installers"],
+        prices: ["Price list for installers"],
+        holiday: ["Holidays"],
+        discount: ["Discounts"],
+        invoice: ["Our invoices"],
+        delivery: ["Delivery times", "Late deliveries"],
+        deliveries: ["Late deliveries", "Delivery times"],
+        "the price of a car": ["Price list for installers", "The private priority"],
+        sales: [],
+        car: [],
+        "room 4": ["Room 4", "Room 42"],
+        "4": ["Room 4"],
+        "2027": ["Year 2027"],
+        "202": [],
+        "of a": [],
+      };
+      for (const [q, want] of Object.entries(expected)) {
+        const got = await found(q);
+        expect(["delivery", "deliveries"].includes(q) ? got : [...got].sort(), q).toEqual(["delivery", "deliveries"].includes(q) ? want : [...want].sort());
+      }
+    });
+
     it("takes the text from its own form alone, and puts it in no address and no log", async () => {
       await shared(w().scopes.fin, "Price list", w().carol, "zebra");
       const [typed, forged] = [await get(alice, "/brain/search?q=zebra"), await alice.req("POST", "/brain/search", { csrf: "x", q: "zebra" }, own)];
       expect([typed.statusCode, typed.body.includes("zebra"), typed.body.includes("Price list"), forged.statusCode]).toEqual([200, false, false, 403]);
-      expect((await search(alice, { q: "  " })).statusCode).toBe(400);
+      const empty = await search(alice, { q: "  " });
+      expect([empty.statusCode, empty.body.includes('id="q-error"'), empty.body.includes('aria-invalid="true" aria-describedby="q-error"')]).toEqual([400, true, true]);
       expect((await search(alice, { q: "x".repeat(1001) })).statusCode).toBe(400);
       expect(await logged()).toEqual([]);
       const embed = vi.spyOn(a.e.embedder, "embed").mockRejectedValueOnce(new Error("zebra"));
       const down = await search(alice, { q: "zebra" });
       embed.mockRestore();
       expect([down.statusCode, down.body.includes("zebra")]).toEqual([503, false]);
-      expect((down.body.match(/href="[^"]*"/g) ?? []).join()).not.toContain("zebra");
+      const res = await search(alice, { q: "zebra" });
+      expect((`${down.body}${res.body}`.match(/(?:href|action)="[^"]*"/g) ?? []).join()).not.toContain("zebra");
+      expect(a.logs.join()).not.toContain("zebra");
     });
 
-    it("gives 25 at a time; the next page belongs to this text and this place (TC-LEAK-097)", async () => {
+    it("the results have an address of their own, so Back shows them again, decided and recorded again; it works for this session and 15 minutes (decision #381)", async () => {
+      const id = await shared(w().scopes.fin, "Zebra list");
+      const res = await send(alice, { q: "zebra", scope: w().scopes.fin });
+      const at = res.headers["location"] as string;
+      expect([res.statusCode, res.headers["cache-control"]]).toEqual([303, "private, no-store"]);
+      expect(at).toMatch(/^\/brain\/search\?s=[a-z0-9]{26}$/);
+      expect(await logged()).toEqual([]);
+      for (let i = 0; i < 2; i++) expect((await get(alice, at)).body).toContain("Zebra list");
+      expect(await logged()).toEqual(Array.from({ length: 2 }, () => `${id} ${w().scopes.fin} listed`));
+      const gone = text((await get(alice, "/brain/search?s=x")).body);
+      expect(gone).toMatch(/^Back to Brain Search This search is no longer kept\. Type it again\. Search the notes you can see/);
+      for (const other of [await a.browserFor(w().alice), await a.browserFor(a.erin)]) expect(text((await get(other, at)).body)).toBe(gone);
+      expect((await get(alice, at, { "sec-fetch-site": "cross-site" })).headers["location"]).toBe("/brain");
+      await unmember(w().alice, "G-fin");
+      expect((await get(alice, at)).statusCode).toBe(404);
+      await member(w().alice, "G-fin");
+      await later(16);
+      expect(text((await get(alice, at)).body)).toBe(gone);
+    });
+
+    it("a session that ends while the search is prepared gets no title", async () => {
+      await shared(w().scopes.fin, "Zebra list");
+      const at = (await send(alice, { q: "zebra" })).headers["location"] as string;
+      const embed = vi.spyOn(a.e.embedder, "embed").mockImplementationOnce(async (texts) => {
+        await a.sessions.revokeSessionsFor(w().alice as never);
+        return texts.map(() => [1]);
+      });
+      const res = await get(alice, at);
+      embed.mockRestore();
+      expect([res.statusCode, res.headers["location"]]).toEqual([303, `/signin?return_to=${encodeURIComponent(at)}`]);
+      expect(await logged()).toEqual([]);
+    });
+
+    it("gives 25 at a time, exact words first; a note that does not open takes no place; the next page belongs to this search (TC-LEAK-097)", async () => {
       for (let i = 0; i < 27; i++) await shared(w().scopes.fin, `Zebra ${i}.`);
+      const like = await shared(w().scopes.fin, "Zebras");
       const first = await search(alice, { q: "zebra" });
       expect(first.body.match(/<li><h2>/g)).toHaveLength(25);
-      const cursor = /name="cursor" value="([^"]+)"/.exec(first.body)?.[1] ?? "";
-      const second = await search(alice, { q: "zebra", cursor });
-      expect(second.body.match(/<li><h2>/g)).toHaveLength(2);
+      expect(first.body).not.toContain(like);
+      const next = hrefOf(first.body, "Next page");
+      const second = await get(alice, next);
+      expect(second.body.match(/<li><h2>/g)).toHaveLength(3);
       expect(second.body).not.toContain("Next page");
-      expect(new Set([first, second].flatMap((x) => x.body.match(/\/brain\/notes\/[^"]+/g) ?? [])).size).toBe(27);
-      for (const form of [{ q: "zebras", scope: "" }, { q: "zebra", scope: w().scopes.fin }]) expect(text((await search(alice, { cursor, ...form })).body)).toContain("This page of the list is out of date");
+      const ids = [first, second].flatMap((x) => x.body.match(/\/brain\/notes\/[^"]+/g) ?? []);
+      expect([new Set(ids).size, ids[27]]).toEqual([28, note(like)]);
+      const cursor = next.split("&cursor=")[1] ?? "";
+      for (const form of [{ q: "zebras", scope: "" }, { q: "zebra", scope: w().scopes.fin }]) {
+        const at = (await send(alice, form)).headers["location"] as string;
+        expect(text((await get(alice, `${at}&cursor=${cursor}`)).body)).toContain("This page of the list is out of date");
+      }
+      // The whole first page is damaged: the ones after it are found all the same.
+      for (const url of ids.slice(0, 25)) await spoil(url.slice("/brain/notes/".length));
+      expect((await search(alice, { q: "zebra" })).body.match(/<li><h2>/g)).toHaveLength(3);
     });
   });
 
-  const note = (id: string) => `/brain/notes/${id}`;
-
   describe("a note (REQ-BRAIN-011)", () => {
     it("shows the note in full with where it is, who wrote and approved it, and the app with its chosen name last; one read is recorded (TC-LEAK-092)", async () => {
-      const id = await a.e.put({ scope: w().scopes.fin, kind: "group", status: "published", writer: w().bob, title: "Plan <b>x</b>", content: "All of the text\u200b", label: "handbook", agent: { clientId: "https://app.example/client", level: "A3", name: "Allowed by your admin" } });
+      const id = await a.e.put({ scope: w().scopes.fin, kind: "group", status: "published", writer: w().bob, title: "Plan <b>x</b>", content: "All of the text\u200b", label: "handbook", external: [{ position: 0, uri: "https://docs.example/a\u200b", title: "Do\u200bcs\u200b" }], agent: { clientId: "https://app.example/client", level: "A3", name: "Allowed by your admin" } });
       await pool().query("insert into version_events (version_id, event, actor_handle) values ($1, 'write', $2), ($1, 'propose', $2), ($1, 'reject', $3), ($1, 'approve', $3)", [id, w().bob, w().carol]);
+      await pool().query("update item_versions set approver_handle = $2, trust_level = 'reviewed', approved_at = '2026-11-28T10:00:00Z' where id = $1", [id, w().carol]);
       const res = await get(alice, note(id));
       const t = text(res.body);
       expect(res.headers["cache-control"]).toBe("private, no-store");
       expect(/<title>([^<]*)/.exec(res.body)?.[1]).toBe("Note - Witan");
       expect(res.body).toContain("Plan &#60;b&#62;x&#60;/b&#62;");
-      expect(t).toContain("In Finance Everyone in Finance can read it. The content below holds 1 invisible character");
+      // The number is for every field, the web sources included, and comes before the first of them (TC-POIS-066).
+      expect(t).toMatch(/^Back to Finance The content below holds 4 invisible characters/);
+      expect(res.body.match(/class="marker"/g)).toHaveLength(4);
+      expect(t).toContain("In Finance Everyone in Finance can read it.");
       expect(t).toContain("All of the text [U+200B]");
-      expect(t).toContain("Written by bob");
+      expect(t).toContain("Written by A colleague Approved by Another colleague, 28 November Review A person approved it for sharing Label");
+      for (const name of ["bob", "carol"]) expect(t).not.toContain(name);
       expect(t).toContain("Label handbook");
-      expect(t).toMatch(/History Written \d+ \w+ Approved \d+ \w+ Written through An AI app at app\.example/);
+      expect(t).toMatch(/History Written \d+ \w+ Approved \d+ \w+ Written with An AI app at app\.example/);
       for (const hidden of ["Sent for approval", "Returned", "steward", "scope"]) expect(t).not.toContain(hidden);
-      expect(t).toMatch(/Warning: another program on the computer it runs on could claim to be it\. .* Name chosen by the agent Allowed by your admin$/);
+      expect(t).toContain("Warning: another program on the writer&#39;s computer could pretend to be this app. Not known to this server any more. Name chosen by the app Allowed by your admin Based on");
       expect(await logged()).toEqual([`${id} ${w().scopes.fin} read`]);
       expect(await audited()).toBe(1);
+    });
+
+    it("says who approved it without a name, and that nobody else did (TC-LEAK-113, decision #381)", async () => {
+      const cases: [string, string | null, string][] = [
+        [w().bob, w().bob, "Written by A colleague Approved by The same colleague, 28 November. No second person reviewed it. Review"],
+        [w().alice, w().carol, "Written by You Approved by A colleague, 28 November Review"],
+        [w().bob, w().alice, "Written by A colleague Approved by You, 28 November Review"],
+        [w().alice, w().alice, "Written by You Approved by You, 28 November. No second person reviewed it. Review"],
+        [w().bob, null, "Written by A colleague Approved by No one yet Review No one has approved it for sharing"],
+      ];
+      for (const [writer, approver, says] of cases) {
+        const id = await shared(w().scopes.fin, "The note", writer);
+        await pool().query("update item_versions set approver_handle = $2, approved_at = '2026-11-28T10:00:00Z', trust_level = case when $2::text is null then 'unreviewed' else 'reviewed' end where id = $1", [id, approver]);
+        expect(text((await get(alice, note(id))).body)).toContain(says);
+      }
+    });
+
+    it("says in plain words how the app is known, once, and both levels when that changed (REQ-WRT-021)", async () => {
+      const app = async (then: string, now: string, writer = w().bob) => {
+        const clientId = `https://${then}${now}.example/client`.toLowerCase();
+        await pool().query("insert into agents (client_id, org_id, registration, auth_method, redirect_hosts, level, status) values ($1, $2, 'client_id_metadata', 'none', '{app.example}', $3, 'approved') on conflict do nothing", [clientId, w().orgId, now]);
+        const id = await a.e.put({ scope: w().scopes.fin, kind: "group", status: "published", writer, title: "The note", content: "x", agent: { clientId, level: then, name: "Helper" } });
+        const t = text((await get(alice, note(id))).body);
+        return /returns to app\.example\. (.*) Allowed by your admin\. Name chosen by the app Helper$/.exec(t)?.[1]?.replace("&#39;", "'");
+      };
+      expect(await app("A1", "A1")).toBe("It proves its identity with a key or secret.");
+      expect(await app("A2", "A2")).toBe("Its identity is tied to its own website.");
+      expect(await app("A3", "A3")).toBe("Warning: another program on the writer's computer could pretend to be this app.");
+      expect(await app("A3", "A3", w().alice)).toBe("Warning: another program on your computer could pretend to be this app.");
+      expect(await app("A4", "A4")).toBe("Warning: Witan cannot confirm which app this is.");
+      expect(await app("A2", "A3")).toBe("When it wrote this, its identity was tied to its own website. Now it runs on a computer where another program could pretend to be it. Warning: another program on the writer's computer could pretend to be this app.");
+      expect(await app("A4", "A1")).toBe("When it wrote this, Witan could not confirm which app it was. Now it proves its identity with a key or secret. Warning: Witan cannot confirm which app this is.");
+      expect(await app("A1", "A2")).toBe("When it wrote this, it proved its identity with a key or secret. Now its identity is tied to its own website.");
     });
 
     it("the person's own notes: waiting says the fixed line, returned says when and gives no cause, and nobody else opens them (TC-LEAK-088)", async () => {
@@ -351,9 +515,9 @@ describe("the Brain pages", () => {
       const back = await mine("Alice got back");
       await returned(back);
       const texts = await Promise.all([asked, blocked].map(async (id) => text((await get(alice, note(id))).body).replace(/Alice asks( too)?/, "")));
-      expect(texts[0]).toContain("Waiting for approval You asked to share it with Finance . You see the answer here. If you opened someone else&#39;s request before you wrote this note,");
+      expect(texts[0]).toContain("Waiting for approval You asked to share it with Finance . For now, only you and the people who are asked to approve it can read it. If it is approved, everyone in Finance can read it. You see the answer here. If you opened someone else&#39;s request before you wrote this note,");
       expect(texts[1]).toBe(texts[0]);
-      expect(text((await get(alice, note(back))).body)).toContain("Only you can see this Returned to you on 2 December. Not shared.");
+      expect(text((await get(alice, note(back))).body)).toMatch(/Only you can see this Returned to you on 2 December\. Not shared\. Alice got back text Written by You Review No one has approved it for sharing/);
       const random = await get(alice, note("iv_00000000000000000000000000"));
       expect(random.statusCode).toBe(404);
       for (const who of [w().carol, w().bob, a.admin]) {
@@ -377,8 +541,6 @@ describe("the Brain pages", () => {
       return part === undefined ? null : [...part.matchAll(/<li>([^]*?)<\/li>/g)].map((m) => text(m[1] ?? "").replace(/ ,/g, ","));
     };
     const drawn = (body: string, name: "based" | "used") => (new RegExp(`<span class="lines ${name}">([^]*?)</span>`).exec(body)?.[1]?.match(/<path/g) ?? []).length;
-    /** Spoils the sealed text: a version that is opened after this is left out, one that is not opened is still a row. */
-    const spoil = (id: string) => pool().query("update item_versions set body = '\\x00' where id = $1", [id]);
 
     it("from a note of a group: titles of the same place and of the whole company, places for the rest, and none of those is opened or recorded (TC-LEAK-108)", async () => {
       await member(w().alice, "G-hr");
@@ -399,7 +561,7 @@ describe("the Brain pages", () => {
         expect(side(body, "based")).toEqual(["A note in People (1) Open it to see its title", "Org one In Acme", "A note in People (2) Open it to see its title", "Fin one In Finance"]);
         expect(side(body, "used")).toEqual(["One of your own notes Not shared"]);
         expect([drawn(body, "based"), drawn(body, "used")]).toEqual([4, 1]);
-        expect(text(body)).toContain("Links are named by the writer or their AI app. Witan does not check that they are right.");
+        expect(text(body)).toContain("The writer or their AI app named these links. Witan does not check that they are right.");
         expect(await logged()).toEqual([`${id} ${w().scopes.fin} read`, `${org} ${w().scopes.org} listed`, `${fin} ${w().scopes.fin} listed`].sort());
       } finally {
         await unmember(w().alice, "G-hr");
@@ -446,10 +608,11 @@ describe("the Brain pages", () => {
       const used = side(body, "used") ?? [];
       expect([used.length, used[0], drawn(body, "used"), side(body, "based")]).toEqual([25, "User 26. In Finance", 6, null]);
       const href = /href="([^"]+)">Show more/.exec(body)?.[1] ?? "";
+      expect(text(body)).toContain("Used in Notes that were made with this one. User 26. In Finance");
       expect(text(body)).toContain("Show more links under Used in");
       expect(text(body)).not.toMatch(/\b27\b(?! December)/);
       const rest = await get(alice, href);
-      expect(text(rest.body)).toMatch(/^Back to the note Used in User 1\. In Finance User 0\. In Finance Previous page This is the last page\./);
+      expect(text(rest.body)).toMatch(/^Back to the note Used in Notes that were made with this one\. User 1\. In Finance User 0\. In Finance Previous page This is the last page\./);
       expect(rest.body).not.toContain("The note");
       expect(await logged()).toHaveLength(28);
       const cursor = href.split("cursor=")[1] ?? "";

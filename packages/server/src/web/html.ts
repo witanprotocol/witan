@@ -127,7 +127,9 @@ export const chosen = (shown: Html): Html => html`<bdi class="chosen">${shown}</
 
 /** The name an agent chose for itself, behind the server's label in a block of its own, last, with no quote characters (#93). Every page that shows such a name uses it. */
 export const CHOSEN_MARK = "Name chosen by the agent";
-export const nameBlock = (shown: Html): Html => html`<dl class="agent-name"><dt>${CHOSEN_MARK}</dt><dd>${chosen(shown)}</dd></dl>`;
+/** The same on the Brain pages, which say "AI app" wherever another page says "agent". */
+export const CHOSEN_MARK_APP = "Name chosen by the app";
+export const nameBlock = (shown: Html, mark = CHOSEN_MARK): Html => html`<dl class="agent-name"><dt>${mark}</dt><dd>${chosen(shown)}</dd></dl>`;
 
 // --- Links an agent supplied -----------------------------------------------------------------------------------------------------------------
 

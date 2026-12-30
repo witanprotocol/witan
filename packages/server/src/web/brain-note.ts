@@ -3,13 +3,12 @@
 // One note of the Brain pages (REQ-BRAIN-011): where it is and who can read it, the note in full, and what the server knows about it. Read only.
 import type { FastifyInstance } from "fastify";
 import { checkVersionsForBrain, commitBrainReads } from "../authz/page.js";
-import { openScopeNames } from "../items/sealing.js";
 import { loadVersionMeta, type VersionMeta } from "../items/store.js";
-import { LEVELS, WARNINGS, worseLevel } from "./approval.js";
+import { worseLevel } from "./approval.js";
 import { linksHtml, loadLinks, titlesOf } from "./brain-links.js";
-import { MAY_WAIT_LONGER, openTitles } from "./brain-lists.js";
-import { backTo, ICONS, nameOf, placePath, type BrainPages } from "./brain-page.js";
-import { html, markerNote, nameBlock, showText, written, type Html } from "./html.js";
+import { backTo, ICONS, nameOf, personName, placePath, placesOf, type BrainPages } from "./brain-page.js";
+import { MAY_WAIT_LONGER, openTitles } from "./brain-rows.js";
+import { CHOSEN_MARK_APP, html, markerNote, nameBlock, showText, titleHtml, written, type Html } from "./html.js";
 import { isVersionId } from "./refs.js";
 import { dateText } from "./time.js";
 
@@ -25,11 +24,26 @@ interface AppEntry {
   redirect_hosts: string[];
 }
 
+/** How the server knows an app, by its level (REQ-WRT-021 allows plain words): now, then, and as a sentence of its own for a level that needs no warning. */
+export const APP_LEVEL = {
+  A1: { now: "it proves its identity with a key or secret", then: "it proved its identity with a key or secret", alone: "It proves its identity with a key or secret." },
+  A2: { now: "its identity is tied to its own website", then: "its identity was tied to its own website", alone: "Its identity is tied to its own website." },
+  A3: { now: "it runs on a computer where another program could pretend to be it", then: "it ran on a computer where another program could pretend to be it", alone: null },
+  A4: { now: "Witan cannot confirm which app it is", then: "Witan could not confirm which app it was", alone: null },
+} as const;
+/** The warning of REQ-PRIN-013 item 2, whose computer it is said of included: the reader's own or the writer's. */
+export const APP_WARNING = {
+  A3: { own: "another program on your computer could pretend to be this app.", other: "another program on the writer's computer could pretend to be this app." },
+  A4: "Witan cannot confirm which app this is.",
+} as const;
+/** A level that is none of the four is the lowest. */
+const levelOf = (l: string | null): keyof typeof APP_LEVEL => (l !== null && Object.hasOwn(APP_LEVEL, l) ? (l as keyof typeof APP_LEVEL) : "A4");
+
 /**
- * The app a note was written through (REQ-PRIN-013, REQ-WRT-021): first what the server knows (where it runs and returns to, the level when it wrote and now,
- * the warning, what the admin decided), and last, in a block of its own, the name the app chose.
+ * The app a note was written with (REQ-PRIN-013, REQ-WRT-021): first what the server knows (where it runs and returns to, how it is known, the warning, what the
+ * admin decided), and last, in a block of its own, the name the app chose. When its level changed, one line says both; the warning is for the weaker one.
  */
-function appFact(meta: VersionMeta, entry: AppEntry | undefined, show: (s: string) => Html): Html {
+function appFact(meta: VersionMeta, entry: AppEntry | undefined, own: boolean, show: (s: string) => Html): Html {
   if (meta.agentClientId === null) return html`<dd class="wide">None: written by a person.</dd>`;
   const registered = !meta.agentClientId.startsWith("https://");
   let host = meta.agentClientId;
@@ -40,13 +54,21 @@ function appFact(meta: VersionMeta, entry: AppEntry | undefined, show: (s: strin
   }
   const returns = (entry?.redirect_hosts ?? []).map((h) => h.replace(/^https:\/\//, "")).join(", ");
   const from = registered ? html`${show(meta.agentName ?? meta.agentClientId)}, an app registered with this server` : html`An AI app at ${show(host)}`;
-  const level = (l: string | null): string => LEVELS[l ?? ""] ?? l ?? "unknown level";
-  const worse = worseLevel(meta.agentLevel, entry?.level);
-  const warning = worse === "A1" || worse === "A2" ? null : (WARNINGS[worse ?? ""] ?? WARNINGS["A4"] ?? "");
+  const then = levelOf(meta.agentLevel);
+  const now = entry ? levelOf(entry.level) : then;
+  const known = then === now ? APP_LEVEL[now].alone : `When it wrote this, ${APP_LEVEL[then].then}. Now ${APP_LEVEL[now].now}.`;
+  const worse = levelOf(worseLevel(then, now));
+  const warning = worse === "A3" ? APP_WARNING.A3[own ? "own" : "other"] : worse === "A4" ? APP_WARNING.A4 : null;
   return html`<dd class="wide">${from}${returns === "" ? "" : html` that returns to ${show(returns)}`}.</dd>
-<dd class="wide">When it wrote this: ${show(level(meta.agentLevel))}.${entry && entry.level !== meta.agentLevel ? html` Now: ${show(level(entry.level))}.` : ""}</dd>
-${warning === null ? "" : html`<dd class="wide app-warning">${ICONS.warning} <strong>Warning:</strong> ${warning}.</dd>\n`}<dd class="wide">${ALLOWED[entry?.status ?? ""] ?? "Not known to this server any more."}</dd>${registered || meta.agentName === null ? "" : html`
-<dd class="wide">${nameBlock(show(meta.agentName))}</dd>`}`;
+${known === null ? "" : html`<dd class="wide">${known}</dd>\n`}${warning === null ? "" : html`<dd class="wide app-warning">${ICONS.warning} <strong>Warning:</strong> ${warning}</dd>\n`}<dd class="wide">${ALLOWED[entry?.status ?? ""] ?? "Not known to this server any more."}</dd>${registered || meta.agentName === null ? "" : html`
+<dd class="wide">${nameBlock(show(meta.agentName), CHOSEN_MARK_APP)}</dd>`}`;
+}
+
+/** Who approved a note, so that two people do not read as one and one does not read as two (decision #381). */
+function approver(meta: VersionMeta, viewer: string): string {
+  if (meta.approverHandle === null) return "No one yet";
+  const same = meta.approverHandle === meta.writerHandle;
+  return personName(meta.approverHandle, viewer, same ? "The same colleague" : meta.writerHandle === viewer ? "A colleague" : "Another colleague");
 }
 
 export function registerNote(app: FastifyInstance, b: BrainPages): void {
@@ -60,14 +82,14 @@ export function registerNote(app: FastifyInstance, b: BrainPages): void {
     if (!body || !meta) return null;
 
     const own = meta.scopeKind === "private";
-    const names = await openScopeNames(b.deps.tools.keys, ctx.client, [...(own ? [] : [meta.scopeId]), ...(meta.targetScopeId !== null ? [meta.targetScopeId] : [])]);
+    // The places the person is in now, and no other: a waiting note does not name a place its writer has left (REQ-BRAIN-011).
+    const places = await placesOf(b, ctx);
     const events = (await ctx.client.query<{ event: string; at: Date }>("select event, at from version_events where version_id = $1 order by id", [id])).rows;
     const back = own ? (await ctx.client.query<{ decided_at: Date | null }>("select decided_at from proposals where version_id = $1 and state = 'rejected'", [id])).rows[0]?.decided_at : null;
     const entry =
       meta.agentClientId === null ? undefined : (await ctx.client.query<AppEntry>("select status, level, redirect_hosts from agents where client_id = $1", [meta.agentClientId])).rows[0];
     const sides = [await loadLinks(b, r, ref, "based", body, null), await loadLinks(b, r, ref, "used", null, null)];
     await commitBrainReads(ctx, { content: [ref], titles: titlesOf(sides) });
-    const people = await b.peopleNames([meta.writerHandle, ...(meta.approverHandle !== null ? [meta.approverHandle] : [])]);
 
     let markers = 0;
     const show = (s: string): Html => {
@@ -76,49 +98,54 @@ export function registerNote(app: FastifyInstance, b: BrainPages): void {
       return shown.html;
     };
     const day = (d: Date): string => dateText(d, b.deps.clock.now());
-    const person = (h: string): Html => (h === ctx.person ? html`You` : nameOf(people.get(h) ?? "unknown"));
-    const title = written(show(body.title));
+    const mine = meta.writerHandle === ctx.person;
+    const title = titleHtml(show, body.title);
     const content = written(show(body.content), "pre");
     const label = body.label !== null ? written(show(body.label)) : null;
-    const appRows = appFact(meta, entry, show);
-    const place = nameOf(names.get(meta.scopeId) ?? "a place");
+    const appRows = appFact(meta, entry, mine, show);
+    const links = linksHtml(b, r, id, sides, show);
+    const nameIn = (scopeId: string | null): Html | null => {
+      const p = places.find((x) => x.id === scopeId);
+      return p ? nameOf(p.name) : null;
+    };
+    const place = nameIn(meta.scopeId) ?? html`a place`;
+    const target = nameIn(meta.targetScopeId);
+    const everyone = (scopeId: string | null, name: Html): Html => html`veryone ${places.find((x) => x.id === scopeId)?.isOrg ? "at" : "in"} ${name} can read it.`;
     const where = !own
       ? html`<p class="spot">In ${place}</p>
-<p class="muted">Everyone ${meta.scopeKind === "org" ? "at" : "in"} ${place} can read it.</p>`
+<p class="muted">E${everyone(meta.scopeId, place)}</p>`
       : meta.status === "pending"
         ? html`<p class="spot">Waiting for approval</p>
-<p>You asked to share it with ${nameOf(names.get(meta.targetScopeId ?? "") ?? "a place")}. You see the answer here.</p>
+<p>You asked to share it with ${target ?? "a place you are no longer in"}. For now, only you and the people who are asked to approve it can read it.${target ? html` If it is approved, e${everyone(meta.targetScopeId, target)} You see the answer here.` : ""}</p>
 <p class="muted">${MAY_WAIT_LONGER}</p>`
         : html`<p class="spot">Only you can see this</p>${back ? html`
 <p>Returned to you on ${day(back)}. Not shared.</p>` : ""}`;
-    const words = meta.writerHandle === ctx.person ? WRITER_EVENTS : EVENTS;
+    const words = mine ? WRITER_EVENTS : EVENTS;
     const history = events.flatMap((e) => (words[e.event] === undefined ? [] : [html`<li>${words[e.event]} <time datetime="${e.at.toISOString()}">${day(e.at)}</time></li>`]));
-    const approval =
-      meta.approverHandle === null
-        ? html`No one yet`
-        : html`${person(meta.approverHandle)}${meta.approvedAt ? `, ${day(meta.approvedAt)}` : ""}${meta.approverHandle === meta.writerHandle ? ". No second person reviewed it." : ""}`;
+    const approval = html`${approver(meta, ctx.person)}${meta.approverHandle !== null && meta.approvedAt ? `, ${day(meta.approvedAt)}` : ""}${meta.approverHandle === meta.writerHandle ? ". No second person reviewed it." : ""}`;
+    // Of a private note that waits for nobody, nobody was asked, or it came back: the page says nothing about an approval.
+    const asked = !own || meta.status === "pending";
     return {
       title: "Note",
       body: () => html`${own ? backTo("/brain/mine", "Mine") : backTo(placePath(meta.scopeId), place)}
-<h1 class="title">${title}</h1>
+${markerNote(markers)}<h1 class="title">${title}</h1>
 <div class="where">
 ${where}
 </div>
-${markerNote(markers)}<div class="version">
+<div class="version">
 <section class="body" aria-label="The note">
 ${content}
 </section>
 <section class="about-version" aria-label="About this note">
 <dl class="facts">
-<dt>Written by</dt><dd>${person(meta.writerHandle)}</dd>
-<dt>Approved by</dt><dd>${approval}</dd>
-<dt>Review</dt><dd>${meta.trustLevel === "reviewed" ? "Reviewed" : "Not reviewed yet"}</dd>
-${label ? html`<dt>Label</dt><dd>${label}</dd>\n` : ""}${history.length === 0 ? "" : html`<dt>History</dt><dd><ul class="history">${history}</ul></dd>\n`}<dt class="wide">Written through</dt>
+<dt>Written by</dt><dd>${personName(meta.writerHandle, ctx.person)}</dd>
+${asked ? html`<dt>Approved by</dt><dd>${approval}</dd>\n` : ""}<dt>Review</dt><dd>${meta.trustLevel === "reviewed" ? "A person approved it for sharing" : "No one has approved it for sharing"}</dd>
+${label ? html`<dt>Label</dt><dd>${label}</dd>\n` : ""}${history.length === 0 ? "" : html`<dt>History</dt><dd><ul class="history" role="list">${history}</ul></dd>\n`}<dt class="wide">Written with</dt>
 ${appRows}
 </dl>
 </section>
 </div>
-${linksHtml(b, r, id, sides)}`,
+${links}`,
     };
   });
 }

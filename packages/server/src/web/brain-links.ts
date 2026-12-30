@@ -9,9 +9,9 @@ import type { VersionRef } from "../authz/permit.js";
 import { directRows } from "../items/provenance.js";
 import { openScopeNames, type IntegrityReason, type ItemBody } from "../items/sealing.js";
 import { authentic } from "../tools/shared.js";
-import { bindingOf, cursorOf, openTitles, PAGE, pager, staleView } from "./brain-lists.js";
 import { backTo, ICONS, nameOf, notePath, type BrainPages, type BrainRequest } from "./brain-page.js";
-import { externalHref, html, isOwnAddress, OWN_ADDRESS, showText, written, type Html } from "./html.js";
+import { bindingOf, cursorOf, openTitles, PAGE, pager, staleView } from "./brain-rows.js";
+import { externalHref, html, isOwnAddress, markerNote, OWN_ADDRESS, showText, titleHtml, written, type Html } from "./html.js";
 import { fillPage, sealPageCursor, type PageCursor } from "./page-cursor.js";
 import { isVersionId } from "./refs.js";
 
@@ -20,6 +20,8 @@ const DRAWN = 6;
 
 export type LinkSide = "based" | "used";
 const HEADING: Record<LinkSide, string> = { based: "Based on", used: "Used in" };
+const ABOUT: Record<LinkSide, string> = { based: "What this note was made from.", used: "Notes that were made with this one." };
+const aboutSide = (side: LinkSide): Html => html`<p class="about-side">${ABOUT[side]}</p>`;
 const linksPath = (id: string, side: LinkSide): string => `${notePath(id)}/${side}`;
 
 type Row = { id: string; pos: string[]; ref: VersionRef | null; external?: { uri: string; title?: string } };
@@ -117,7 +119,7 @@ export async function loadLinks(b: BrainPages, r: BrainRequest, shown: VersionRe
 // --- Markup -----------------------------------------------------------------------------------------------------------------------------------
 
 /** The rows of the sides of one page. Links that would read the same get a number, counted over what this page shows and nothing else. */
-function rowsOf(b: BrainPages, sides: readonly Links[]): Html[][] {
+function rowsOf(b: BrainPages, sides: readonly Links[], show: (s: string) => Html): Html[][] {
   const names = new Map(sides.flatMap((s) => [...s.places]));
   const place = (scopeId: string): Html => nameOf(names.get(scopeId) ?? "a place");
   const keyOf = (l: Link): string | null => (l.ref === null || l.title !== null ? null : l.ref.status === "published" ? l.ref.scopeId : "own");
@@ -129,16 +131,19 @@ function rowsOf(b: BrainPages, sides: readonly Links[]): Html[][] {
   return sides.map((s) =>
     s.links.map((l) => {
       if (l.external) {
-        const href = externalHref(l.external.uri);
-        const host = href === null ? null : new URL(href).host;
-        const what = written(showText(l.external.title ?? l.external.uri).html);
-        if (href !== null && isOwnAddress(href, b.deps.publicBaseUrl)) return item(null, what, html`${l.external.title !== undefined ? html`${showText(l.external.uri).html}, ` : ""}${OWN_ADDRESS}`, ICONS.external);
-        return item(href, what, html`${host === null ? html`${l.external.title !== undefined ? html`${showText(l.external.uri).html}, ` : ""}outside` : html`${showText(host).html}, outside`} Witan, not checked`, ICONS.external, true);
+        const { uri, title } = l.external;
+        const href = externalHref(uri);
+        const own = href !== null && isOwnAddress(href, b.deps.publicBaseUrl);
+        // An address with an invisible character is shown whole, so that the character is seen and counted, and is no link.
+        const link = own || showText(uri).markers > 0 ? null : href;
+        const what = title === undefined ? written(show(uri)) : titleHtml(show, title);
+        const address = title === undefined ? "" : html`${show(uri)}, `;
+        return item(link, what, own ? html`${address}${OWN_ADDRESS}` : html`${link === null ? address : html`${showText(new URL(link).host).html}, `}outside Witan, not checked`, ICONS.external, true);
       }
       const ref = l.ref as VersionRef;
       const own = ref.status !== "published";
       const at = own ? html`Not shared` : html`In ${place(ref.scopeId)}`;
-      if (l.title !== null) return item(notePath(ref.id), written(showText(l.title).html), at, own ? ICONS.only : "");
+      if (l.title !== null) return item(notePath(ref.id), titleHtml((x) => showText(x).html, l.title), at, own ? ICONS.only : "");
       const key = keyOf(l) as string;
       const n = (seen.get(key) ?? 0) + 1;
       seen.set(key, n);
@@ -148,7 +153,7 @@ function rowsOf(b: BrainPages, sides: readonly Links[]): Html[][] {
   );
 }
 
-const FINE = html`<p class="fine">Links are named by the writer or their AI app. Witan does not check that they are right.</p>`;
+const FINE = html`<p class="fine">The writer or their AI app named these links. Witan does not check that they are right.</p>`;
 
 /** The lines of a side: from the middle of each of its rows, all equally high, to the middle of the note. */
 function lines(side: LinkSide, n: number): Html {
@@ -157,15 +162,19 @@ function lines(side: LinkSide, n: number): Html {
   return html`<span class="lines ${side}"><svg viewBox="0 0 100 100" preserveAspectRatio="none" focusable="false">${Array.from({ length: n }, (_, i) => path(i))}</svg></span>`;
 }
 
-/** The links under a note: two lists that are also the picture. A side without links is left out, and so is everything when there is none. */
-export function linksHtml(b: BrainPages, r: BrainRequest, noteId: string, sides: readonly Links[]): Html {
+/**
+ * The links under a note: two lists that are also the picture. A side without links is left out, and so is everything when there is none. `show` gets what the
+ * writer gave with the note itself, the addresses outside the brain and their titles, so the page can count its invisible characters.
+ */
+export function linksHtml(b: BrainPages, r: BrainRequest, noteId: string, sides: readonly Links[], show: (s: string) => Html): Html {
   const shown = sides.filter((s) => s.links.length > 0);
   if (shown.length === 0) return html``;
-  const rows = rowsOf(b, shown);
+  const rows = rowsOf(b, shown, show);
   const sideHtml = (s: Links, i: number): Html => {
     const all = rows[i] as Html[];
     const more = s.later && s.last ? html`<p class="rest"><a href="${linksPath(noteId, s.side)}?cursor=${sealPageCursor(b.deps.tools.keys, b.deps.clock, bindingOf(r, { list: s.side, note: noteId }), { dir: "after", pos: s.last })}">Show more<span class="visually-hidden"> links under ${HEADING[s.side]}</span></a></p>` : "";
     return html`<div class="side ${s.side}"><h2>${HEADING[s.side]}</h2>
+${aboutSide(s.side)}
 <ul class="near" role="list">${all.slice(0, DRAWN)}</ul>${all.length > DRAWN ? html`
 <ul class="far" role="list">${all.slice(DRAWN)}</ul>` : ""}${more}</div>`;
   };
@@ -200,11 +209,17 @@ export function registerLinks(app: FastifyInstance, b: BrainPages): void {
       const found = await loadLinks(b, r, ref, side, body, from);
       // A cited address is a part of the note itself: a page that shows one is a read of the note (REQ-BRAIN-012).
       await commitBrainReads(ctx, { content: hasExternal(found) ? [ref] : [], titles: titlesOf([found]) });
-      const [rows] = rowsOf(b, [found]);
+      let markers = 0;
+      const [rows] = rowsOf(b, [found], (x) => {
+        const shown = showText(x);
+        markers += shown.markers;
+        return shown.html;
+      });
       return {
         title: "Links of a note",
         body: () => html`${backTo(notePath(id), "the note")}
-<h1>${HEADING[side]}</h1>
+${markerNote(markers)}<h1>${HEADING[side]}</h1>
+${aboutSide(side)}
 <div class="links">
 <div class="net list">${rows && rows.length > 0 ? html`<ul role="list">${rows}</ul>` : html`<p>There are no more links.</p>`}</div>
 ${pager(b, binding, linksPath(id, side), found, found.first, found.last)}
