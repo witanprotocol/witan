@@ -7,16 +7,16 @@
 import { failureClass } from "../authz/context.js";
 import { checkVersion } from "../authz/pep.js";
 import { KeyServiceUnavailable } from "../crypto/key-service.js";
-import { loadSealedRows, loadVersionLinks, loadVersionMeta } from "../items/store.js";
+import { loadVersionLinks, loadVersionMeta } from "../items/store.js";
 import { recordedScope, record } from "../items/read-log.js";
 import { openVersions } from "../items/sealing.js";
 import type { TokenContext } from "../oauth/tokens.js";
 import { INVALID_INPUT, NOT_FOUND, UNAVAILABLE, success, type ToolOutcome } from "./result.js";
 import { validInput } from "./schemas.js";
-import { establish, renderItems, reporterOf, unchangedOf, type ToolDeps } from "./shared.js";
+import { establish, renderItems, reporterOf, rowsOf, unchangedOf, type ToolDeps } from "./shared.js";
 import { WIRE_STATUSES } from "./wire.js";
 
-/** A keyring call that failed. Only the class matters: `brainGet` and `brainReject` answer `unavailable` for it. */
+/** A keyring call that failed. Only the class matters: `brainGet`, `brainWithdraw` and `brainReject` answer `unavailable` for it. */
 export class KeyringFailure extends Error {
   constructor(readonly why: unknown) {
     super("");
@@ -67,7 +67,7 @@ export async function brainGet(d: ToolDeps, token: TokenContext, args: unknown):
     // service, the keyring (every call through `keyring` below), the read log and the commit, which writes the read audit record. Anything else, the item store included, is NOT_FOUND.
     const keyring = unavailableOnFailure(d.ring);
     const deps: ToolDeps = { ...d, ring: keyring };
-    const opened = await openVersions([permit], { keys: d.keys, ring: keyring, audit: ctx.audit, loadRows: (ids) => loadSealedRows(ctx.client, ids), report: reporterOf(deps, ctx), unchanged: unchangedOf(deps) });
+    const opened = await openVersions([permit], { keys: d.keys, ring: keyring, audit: ctx.audit, loadRows: rowsOf(d, ctx), report: reporterOf(deps, ctx), unchanged: unchangedOf(deps) });
     const body = opened.opened.get(permit.id);
     if (!body) return NOT_FOUND;
 

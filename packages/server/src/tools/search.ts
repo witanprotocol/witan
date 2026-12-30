@@ -4,7 +4,7 @@
 // opened before any stored state is read, and one that is not this caller's, this query's and this `scope_ids`', or has expired, is `invalid_input`);
 // the request context, which includes the search index being ready; the filtered, ranked search; the decrypt of the permitted results; their wire
 // items; and the read log for every version returned, in the same transaction, committed before the result is sent.
-import { loadSealedRows, loadVersionLinks, loadVersionMeta } from "../items/store.js";
+import { loadVersionLinks, loadVersionMeta } from "../items/store.js";
 import { openVersions } from "../items/sealing.js";
 import { record, recordedScope } from "../items/read-log.js";
 import type { TokenContext } from "../oauth/tokens.js";
@@ -12,7 +12,7 @@ import { InvalidCursor, openCursor, sealCursor, type CursorBinding, type Positio
 import { search } from "../search/query.js";
 import { INVALID_INPUT, UNAVAILABLE, success, type ToolOutcome } from "./result.js";
 import { validInput } from "./schemas.js";
-import { establish, renderItems, reporterOf, unchangedOf, type Prepared, type ToolDeps } from "./shared.js";
+import { establish, renderItems, reporterOf, rowsOf, unchangedOf, type Prepared, type ToolDeps } from "./shared.js";
 import type { WireItem } from "./wire.js";
 
 interface SearchArgs {
@@ -51,7 +51,7 @@ export async function brainSearch(d: ToolDeps, token: TokenContext, args: unknow
   if (ctx === "unavailable") return UNAVAILABLE;
   try {
     const page = await search(ctx, { embedder: d.embedder, alarm: d.alarm, ...(d.rebuild ? { stale: d.rebuild } : {}) }, { query: a.query, limit, scopeIds, after, ...(vector ? { vector } : {}) });
-    const opened = await openVersions(page.permits, { keys: d.keys, ring: d.ring, audit: ctx.audit, loadRows: (ids) => loadSealedRows(ctx.client, ids), report: reporterOf(d, ctx), unchanged: unchangedOf(d) });
+    const opened = await openVersions(page.permits, { keys: d.keys, ring: d.ring, audit: ctx.audit, loadRows: rowsOf(d, ctx), report: reporterOf(d, ctx), unchanged: unchangedOf(d) });
     // A permitted version that fails its integrity checks is left out; the page may then be short by that version (REQ-RET-002).
     const shown = page.permits.filter((p) => opened.opened.has(p.id));
     const ids = shown.map((p) => p.id);

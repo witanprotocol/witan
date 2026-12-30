@@ -245,7 +245,7 @@ describe("read log markers, the write pause and the observation window", () => {
       await start();
       expect(await storeSignature()).toEqual(before);
       expect((await q("select kind from readlog.entries where person_handle = 'ph_kept'")).rows).toEqual([{ kind: "read" }]);
-      // The same for a store that knows the kind and not `listed` (migration 0084).
+      // The same for a store that knows the kind and not `listed` (migration 0085).
       await q("alter table readlog.entries drop constraint entries_kind_check, add constraint entries_kind_check check (kind in ('read', 'request'))");
       await start();
       expect(await storeSignature()).toEqual(before);

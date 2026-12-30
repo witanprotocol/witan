@@ -53,6 +53,7 @@ describe("the read audit", () => {
   const org = (title = "Policy", content = "policy text") => a.e.put({ scope: a.e.w.scopes.org, kind: "org", writer: a.e.w.carol, title, content });
   const mine = (title = "Draft") => a.e.put({ scope: a.e.w.scopes.priv.alice, kind: "private", writer: a.e.w.alice, title, content: "mine" });
   const reject = (id: string) => a.e.call("brain_reject", { item_id: id }, { person: a.e.w.carol, agent: "ag-rej" });
+  const withdraw = (id: string) => a.e.call("brain_withdraw", { item_id: id }, { person: a.e.w.alice });
   const get = (id: string) => a.e.call("brain_get", { item_id: id }, { person: a.e.w.bob });
 
   /** `witan read-audit` in this process, with the owner's configuration. */
@@ -113,6 +114,12 @@ describe("the read audit", () => {
       expect(await records()).toMatchObject([{ person: a.e.w.carol, client_id: "ag-rej", versions: [{ id, shown: "content" }] }]);
       expect((await reject(id)).isError).toBe(true);
       expect(await rows()).toHaveLength(1);
+    });
+
+    it("brain_withdraw: the version it returns", async () => {
+      const id = await a.proposal();
+      expect((await withdraw(id)).isError).toBe(false);
+      expect(await records()).toMatchObject([{ person: a.e.w.alice, agent: agRef, versions: [{ id, shown: "content" }] }]);
     });
 
     it("the approval queue shows titles, the version page content; neither names an agent, and both name the page session by its record ID", async () => {
@@ -204,7 +211,7 @@ describe("the read audit", () => {
   });
 
   describe("no record, no text (REQ-AUTHZ-043)", () => {
-    it("each tool answers unavailable, and a proposal is neither made nor rejected", async () => {
+    it("each tool answers unavailable, and a proposal is neither made, taken back nor rejected", async () => {
       const [id, draft, proposal] = [await org(), await mine(), await a.proposal()];
       await breakWrites();
       expect(await get(id)).toBe(UNAVAILABLE);
@@ -212,6 +219,7 @@ describe("the read audit", () => {
       expect(await a.e.call("brain_propose", { item_id: draft, target_scope_id: fin() }, { person: a.e.w.alice })).toBe(UNAVAILABLE);
       expect((await a.stateOf(draft)).status).toBe("private");
       expect(await reject(proposal)).toBe(UNAVAILABLE);
+      expect(await withdraw(proposal)).toBe(UNAVAILABLE);
       expect((await a.stateOf(proposal)).status).toBe("pending");
     });
 
