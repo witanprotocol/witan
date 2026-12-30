@@ -100,6 +100,19 @@ describe("brain_withdraw", () => {
     expect((await a.stateOf(id)).status).toBe("pending");
   });
 
+  it("an item store that fails after the checks is unavailable and logged, never not_found: the note is still pending", async () => {
+    const id = await a.proposal();
+    await pool().query("revoke select on version_citations from witan_app");
+    const from = a.e.logs.length;
+    try {
+      expect(await withdraw({ item_id: id })).toEqual(UNAVAILABLE);
+    } finally {
+      await pool().query("grant select on version_citations to witan_app");
+    }
+    expect(a.e.logs.slice(from)).toContain("brain_withdraw unavailable before the transition: db_42501");
+    expect((await a.stateOf(id)).status).toBe("pending");
+  });
+
   describe("a version that does not open (REQ-WRT-029 item 2, REQ-TOOL-121)", () => {
     const damageContent = (id: string) => pool().query("update item_versions set body = set_byte(body, length(body) - 1, get_byte(body, length(body) - 1) # 1) where id = $1", [id]);
     const reads = async (id: string) => (await pool().query("select 1 from readlog.entries where version_id = $1", [id])).rows.length;

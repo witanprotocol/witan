@@ -12,7 +12,6 @@
 // is `NOT_FOUND` all the same, as every tool gives for it.
 import { failureClass } from "../authz/context.js";
 import { checkPrivateWrite, checkVersion } from "../authz/pep.js";
-import { KeyServiceUnavailable } from "../crypto/key-service.js";
 import { IntegrityFailure, openVersions } from "../items/sealing.js";
 import { loadSealedRows, loadVersionLinks, loadVersionMeta } from "../items/store.js";
 import { withdrawVersion } from "../items/withdraw.js";
@@ -30,7 +29,6 @@ export async function brainWithdraw(d: ToolDeps, token: TokenContext, args: unkn
   // No `creates`: a withdraw makes no version, so it goes on while writes are paused after a restore.
   const ctx = await establish(d, token, {});
   if (ctx === "unavailable") return UNAVAILABLE;
-  let permitted = false;
   /** Null: the content does not open. */
   let item: WireItem | null = null;
   try {
@@ -41,9 +39,9 @@ export async function brainWithdraw(d: ToolDeps, token: TokenContext, args: unkn
     const permit = await checkVersion(ctx, ref);
     if (!permit) return NOT_FOUND;
     if (ref.status !== "pending") return INVALID_STATE;
-    permitted = true;
 
-    // From here on as `brain_get`: only the key service and the keyring are `unavailable` (REQ-AUTHZ-043).
+    // Every check on the version has passed, so a failure from here on is `unavailable` and logged, the item store's included: `not_found` would tell the
+    // writer that the note is gone while it is still pending. Only the writer of a pending version they may read gets this far.
     const deps: ToolDeps = { ...d, ring: unavailableOnFailure(d.ring) };
     const opened = await openVersions([permit], { keys: d.keys, ring: deps.ring, loadRows: (ids) => loadSealedRows(ctx.client, ids), report: reporterOf(deps, ctx), unchanged: unchangedOf(deps) });
     const body = opened.opened.get(permit.id);
@@ -57,7 +55,6 @@ export async function brainWithdraw(d: ToolDeps, token: TokenContext, args: unkn
       item = shown;
     }
   } catch (e) {
-    if (permitted && !(e instanceof KeyServiceUnavailable) && !(e instanceof KeyringFailure)) return NOT_FOUND;
     d.log?.(`brain_withdraw unavailable before the transition: ${failureClass(e instanceof KeyringFailure ? e.why : e)}`);
     return UNAVAILABLE;
   } finally {
