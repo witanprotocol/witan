@@ -3,8 +3,12 @@
 // Runs PostgreSQL's own `pg_dump` and `pg_restore` for `witan backup` and `witan load`. The connection, password included, goes through the environment and
 // never through an argument, and what the tools print is never shown: it can name hosts and quote rows. It is only sorted into a class.
 import { spawn, type ChildProcess } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
+import { getCACertificates } from "node:tls";
 import pg from "pg";
 import { BackupError } from "./seal.js";
 
@@ -24,24 +28,42 @@ export const DUMP_ARGS = {
 } as const;
 const RESTORE_ARGS = ["--single-transaction", "--exit-on-error", "--no-owner", "--no-password"];
 
+export interface ToolConnection {
+  env: Record<string, string>;
+  /** Removes the certificate list written for this connection, if any. */
+  done(): void;
+}
+
 /** The connection of a database URL as libpq's environment, read by the same parser the server uses. */
-export function connectionEnv(url: string): Record<string, string> {
+export function toolConnection(url: string): ToolConnection {
   const c = new pg.Client({ connectionString: url });
   const env: Record<string, string> = { PGHOST: c.host, PGPORT: String(c.port), PGUSER: c.user ?? "", PGDATABASE: c.database ?? "", PGCONNECT_TIMEOUT: "10" };
+  let roots: string | undefined;
   if (typeof c.password === "string" && c.password !== "") env["PGPASSWORD"] = c.password;
   // The server's driver verifies the certificate for every `sslmode` that asks for TLS, unless told not to; libpq only does for `verify-full`.
   const ssl = c.ssl as boolean | { rejectUnauthorized?: boolean };
   if (ssl) {
     const q = new URL(url).searchParams;
     env["PGSSLMODE"] = typeof ssl === "object" && ssl.rejectUnauthorized === false ? "require" : "verify-full";
-    if (env["PGSSLMODE"] === "verify-full") env["PGSSLROOTCERT"] = q.get("sslrootcert") ?? "system";
+    if (env["PGSSLMODE"] === "verify-full") {
+      const own = q.get("sslrootcert");
+      if (own === null) {
+        // The image has no certificate store, on purpose (see its Dockerfile). The tools trust what the server trusts: Node's list, NODE_EXTRA_CA_CERTS included.
+        roots = mkdtempSync(join(tmpdir(), "witan-roots-"));
+        writeFileSync(join(roots, "roots.pem"), getCACertificates("default").join("\n"));
+      }
+      env["PGSSLROOTCERT"] = own ?? join(roots as string, "roots.pem");
+    }
     for (const [param, name] of [["sslcert", "PGSSLCERT"], ["sslkey", "PGSSLKEY"]] as const) {
       const v = q.get(param);
       if (v) env[name] = v;
     }
   }
-  return env;
+  return { env, done: () => (roots === undefined ? undefined : rmSync(roots, { recursive: true, force: true })) };
 }
+
+export const CERTIFICATE_REFUSED =
+  "the TLS certificate of the database was not accepted (certificate): it must be valid for the host name in the URL and come from a known authority; name a private one with NODE_EXTRA_CA_CERTS or sslrootcert";
 
 /** The class of a tool's failure, from its messages; the messages themselves are never printed. */
 function toolFailure(tool: string, stderr: string): BackupError {
@@ -49,6 +71,8 @@ function toolFailure(tool: string, stderr: string): BackupError {
     ? "the PostgreSQL server is newer than this image's PostgreSQL tools (version_mismatch)"
     : /password authentication failed|no password supplied/.test(stderr)
       ? "the database refused the sign-in (auth_failed)"
+      : /certificate/i.test(stderr)
+        ? CERTIFICATE_REFUSED
       : /connection to server|could not translate host name/.test(stderr)
         ? "the database could not be reached (unreachable)"
         : /permission denied/.test(stderr)
@@ -75,32 +99,39 @@ function ended(tool: string, child: ChildProcess): Promise<void> {
 
 /** The dump of one database as a stream. It ends normally only when `pg_dump` exited with 0, so a failed dump can never be sealed as a whole one. */
 export async function* dumpDatabase(start: StartTool, url: string, args: readonly string[]): AsyncGenerator<Uint8Array> {
-  const child = start("pg_dump", [...args], connectionEnv(url));
-  const exit = ended("pg_dump", child);
-  child.stdin?.on("error", () => undefined).end();
+  const conn = toolConnection(url);
+  let child: ChildProcess | undefined;
   try {
+    child = start("pg_dump", [...args], conn.env);
+    const exit = ended("pg_dump", child);
+    child.stdin?.on("error", () => undefined).end();
     yield* child.stdout as Readable;
     await exit;
   } finally {
-    child.kill();
+    child?.kill();
+    conn.done();
   }
 }
 
 /** Loads a dump into an empty database in one transaction: on any failure the database is empty again. */
 export async function restoreDatabase(start: StartTool, url: string, dump: AsyncIterable<Uint8Array>): Promise<void> {
-  const env = connectionEnv(url);
-  const child = start("pg_restore", [...RESTORE_ARGS, `--dbname=${env["PGDATABASE"] ?? ""}`], env);
-  const exit = ended("pg_restore", child);
-  child.stdout?.resume();
+  const conn = toolConnection(url);
   try {
-    await pipeline(Readable.from(dump), child.stdin as NodeJS.WritableStream);
-  } catch (e) {
-    child.kill();
-    // A tool that stopped reading says why itself; a damaged file is the reason when the tool was only cut off.
-    if (e instanceof BackupError) {
-      await exit.catch(() => undefined);
-      throw e;
+    const child = start("pg_restore", [...RESTORE_ARGS, `--dbname=${conn.env["PGDATABASE"] ?? ""}`], conn.env);
+    const exit = ended("pg_restore", child);
+    child.stdout?.resume();
+    try {
+      await pipeline(Readable.from(dump), child.stdin as NodeJS.WritableStream);
+    } catch (e) {
+      child.kill();
+      // A tool that stopped reading says why itself; a damaged file is the reason when the tool was only cut off.
+      if (e instanceof BackupError) {
+        await exit.catch(() => undefined);
+        throw e;
+      }
     }
+    await exit;
+  } finally {
+    conn.done();
   }
-  await exit;
 }

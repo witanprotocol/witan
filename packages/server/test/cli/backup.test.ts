@@ -1,20 +1,24 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
 // `witan backup` and `witan load` against real databases (STAGE5 S5-5; REQ-CRYPT-012, 060 to 063, 118; TC-CRYPT-002, 016, 017).
-import { spawn } from "node:child_process";
-import { mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, truncateSync, utimesSync, writeFileSync } from "node:fs";
+import { execFileSync, spawn } from "node:child_process";
+import { createHash, type KeyObject } from "node:crypto";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, truncateSync, utimesSync, writeFileSync } from "node:fs";
+import { createConnection, createServer as createTcpServer, type AddressInfo, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { getCACertificates, setDefaultCACertificates } from "node:tls";
 import type { StartedPostgreSqlContainer } from "@testcontainers/postgresql";
-import { generateIdentity, generateX25519Identity, identityToRecipient } from "age-encryption";
+import { Encrypter, generateIdentity, generateX25519Identity, identityToRecipient } from "age-encryption";
 import pg from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { takeRestoreLock } from "../../src/audit/serving-lock.js";
+import { SERVING_LOCK, takeRestoreLock } from "../../src/audit/serving-lock.js";
 import type { StartTool } from "../../src/backup/pg-tools.js";
-import { openSealed, sealToFile, type BackupHeader } from "../../src/backup/seal.js";
+import { readBackupKey, sealToFile, verifyBackup, type BackupHeader } from "../../src/backup/seal.js";
 import { createServer } from "../../src/bootstrap.js";
 import { runBackupCli } from "../../src/cli/backup.js";
 import { runLoadCli } from "../../src/cli/load.js";
+import type { RestoreHooks } from "../../src/cli/restore.js";
 import { loadConfig, type Config } from "../../src/config.js";
 import { unlockKeys } from "../../src/crypto/key-service.js";
 import { openVersions } from "../../src/items/sealing.js";
@@ -24,7 +28,7 @@ import { makeWorld, type World } from "../helpers/authz.js";
 import { containerTool, dumpAsSql, schemaOf, type ToolCall } from "../helpers/backup.js";
 import { startPostgres } from "../helpers/db.js";
 import { openContext, permitFor, seedVersion, type Seeded } from "../helpers/items.js";
-import { startKeyed, type Keyed } from "../helpers/keys.js";
+import { makeKeyFile, startKeyed, type Keyed } from "../helpers/keys.js";
 import { APP_TEST_PASSWORD, INDEXER_TEST_PASSWORD } from "../helpers/testdb.js";
 
 const CANARY = "CANARY-backup-7f3a";
@@ -39,6 +43,7 @@ describe("witan backup and witan load", () => {
   let target: StartedPostgreSqlContainer;
   let identity: string;
   let recipient: string;
+  let macKey: KeyObject;
   let dir: string;
 
   beforeAll(async () => {
@@ -54,6 +59,7 @@ describe("witan backup and witan load", () => {
     target = await startPostgres();
     identity = await generateIdentity();
     recipient = await identityToRecipient(identity);
+    macKey = readBackupKey(k.kf.path).macKey;
   });
   afterAll(async () => {
     await target?.stop();
@@ -82,9 +88,9 @@ describe("witan backup and witan load", () => {
   const files = (kind: "items" | "keyring"): string[] => readdirSync(dir).filter((f) => f.startsWith(`witan-${kind}-`));
   const file = (kind: "items" | "keyring"): string => join(dir, files(kind).at(-1) as string);
   const content = async (path: string): Promise<{ header: BackupHeader; dump: Buffer }> => {
-    const { header, body } = await openSealed(path, identity);
+    const { header, dump } = await verifyBackup(path, { identity, macKey });
     const chunks: Uint8Array[] = [];
-    for await (const c of body) chunks.push(c);
+    for await (const c of dump()) chunks.push(c);
     return { header, dump: Buffer.concat(chunks) };
   };
 
@@ -100,17 +106,36 @@ describe("witan backup and witan load", () => {
       WITAN_KEK_FILE: k.kf.path,
     };
   };
-  async function load(args: string[], o: { key?: string; tool?: StartTool } = {}) {
+  async function load(args: string[], o: { key?: string; tool?: StartTool; env?: Record<string, string>; hooks?: RestoreHooks } = {}) {
     const out: string[] = [];
     const code = await runLoadCli(args, {
-      cfg: loadConfig(envOf(target)),
+      cfg: loadConfig({ ...envOf(target), ...o.env }),
       clock: k.clock,
       identity: async () => o.key ?? `# created: today\n# public key: ${recipient}\n${identity}\n`,
       out: (m) => out.push(m),
       err: (m) => out.push(m),
       startTool: o.tool ?? containerTool(target),
+      ...(o.hooks ? { restoreHooks: o.hooks } : {}),
     });
     return { code, text: out.join("\n") };
+  }
+  const pair = (): string[] => ["--items", file("items"), "--keyring", file("keyring")];
+  const databases = async (c: StartedPostgreSqlContainer): Promise<string[]> => {
+    const admin = new pg.Client({ connectionString: c.getConnectionUri() });
+    await admin.connect();
+    try {
+      return (await admin.query<{ datname: string }>("select datname from pg_database where not datistemplate order by datname")).rows.map((r) => r.datname);
+    } finally {
+      await admin.end();
+    }
+  };
+  /** Loses the item store database and makes it again, empty; the keyring stays. */
+  async function loseItemStore(): Promise<void> {
+    const admin = new pg.Client({ connectionString: envOf(target)["DATABASE_URL"]!.replace(/\/[^/]*$/, "/postgres") });
+    await admin.connect();
+    await admin.query(`drop database "${target.getDatabase()}" with (force)`);
+    await admin.query(`create database "${target.getDatabase()}"`);
+    await admin.end();
   }
   /** Makes the target volume new and empty again. */
   async function emptyTarget(): Promise<void> {
@@ -120,7 +145,7 @@ describe("witan backup and witan load", () => {
     const c = new pg.Client({ connectionString: u.toString() });
     await c.connect();
     try {
-      await c.query("drop database if exists witan_keyring with (force)");
+      for (const d of ["witan_keyring", "witan_keyring_loading"]) await c.query(`drop database if exists ${d} with (force)`);
       await c.query(`drop database if exists "${db}" with (force)`);
       await c.query(`create database "${db}"`);
       for (const r of ["witan_app", "witan_indexer", "witan_keyring_indexer"]) await c.query(`drop role if exists ${r}`);
@@ -132,7 +157,7 @@ describe("witan backup and witan load", () => {
     const c = new pg.Client({ connectionString: target.getConnectionUri() });
     await c.connect();
     try {
-      const keyring = (await c.query("select 1 from pg_database where datname = 'witan_keyring'")).rowCount ?? 0;
+      const keyring = (await c.query("select 1 from pg_database where datname like 'witan_keyring%'")).rowCount ?? 0;
       return keyring + (await c.query<{ n: number }>("select count(*)::int as n from pg_tables where schemaname not in ('pg_catalog', 'information_schema')")).rows[0]!.n;
     } finally {
       await c.end();
@@ -143,7 +168,7 @@ describe("witan backup and witan load", () => {
     it("backs up, loads into a new empty volume, restores, starts, and a note opens with the copied key file", async () => {
       await emptyTarget();
       const b = await backup();
-      expect(b.text).toContain("written: witan-items-");
+      for (const f of [file("items"), file("keyring")]) expect(b.text).toContain(createHash("sha256").update(readFileSync(f)).digest("hex"));
       expect(b.code).toBe(0);
       const l = await load(["--items", file("items"), "--keyring", file("keyring")]);
       expect(l.text).toContain("deployment.restore written");
@@ -186,17 +211,126 @@ describe("witan backup and witan load", () => {
       await emptyTarget();
       await backup();
       expect((await load(["--items", file("items"), "--keyring", file("keyring")])).code).toBe(0);
-      const admin = new pg.Client({ connectionString: envOf(target)["DATABASE_URL"]!.replace(/\/[^/]*$/, "/postgres") });
-      await admin.connect();
-      await admin.query(`drop database "${target.getDatabase()}" with (force)`);
-      await admin.query(`create database "${target.getDatabase()}"`);
-      await admin.end();
+      await loseItemStore();
       const refused = await load(["--items", file("items"), "--keyring", file("keyring")]);
       expect(refused.code).toBe(1);
       expect(refused.text).toContain("--keep-keyring");
       const kept = await load(["--items", file("items"), "--keep-keyring"]);
       expect(kept.text).toContain("deployment.restore written");
       expect(kept.code).toBe(0);
+    });
+
+    it("counts the notes without a data key: a live keyring older than the item store is loaded with an error, and not restored", async () => {
+      await emptyTarget();
+      await backup();
+      const first = await load(pair());
+      expect(first.text).toContain("the data key of every note version is there (2 checked)");
+      await loseItemStore();
+      const late = await seedVersion({ keys: k.keys, ring: k.ring, pool: k.db.pool }, { orgId: w.orgId, scopeId: w.scopes.priv.alice, scopeKind: "private", status: "private", writer: w.alice, body: { title: "late", content: "late" } });
+      try {
+        k.clock.advanceMinutes(1);
+        await backup();
+      } finally {
+        await k.db.pool.query("delete from item_versions where id = $1", [late.id]);
+        await k.ring.deleteDataKey(late.dekId);
+      }
+      const r = await load(["--items", file("items"), "--keep-keyring"]);
+      expect(r.text).toContain("1 of 3 note versions have no data key");
+      expect(r.text).toContain("If the number is what you expect, finish with: witan restore --backup-time");
+      expect(r.text).not.toContain("deployment.restore written");
+      expect(r.code).toBe(1);
+    });
+
+    it("the keyring server is asked about the keyring: another deployment's keyring on the item store server is not touched, whether the load works or fails", async () => {
+      await emptyTarget();
+      await backup();
+      // The item store goes to a new database on the server that also holds this test's own witan_keyring; the keyring goes to the target server.
+      const item = new URL(k.db.cfg.databaseUrl);
+      item.pathname = "/other_items";
+      const env = { DATABASE_URL: item.toString() };
+      const byPort = (args: string[] = []): StartTool => (tool, a, e) => (e["PGPORT"] === item.port ? containerTool(k.db.container)(tool, [...a, ...args], e) : containerTool(target)(tool, a, e));
+      await k.db.pool.query("create database other_items");
+      const before = await databases(k.db.container);
+      try {
+        const failed = await load(pair(), { env, tool: byPort(["--no-such-option"]) });
+        expect([failed.code, failed.text.includes("Nothing was loaded")]).toEqual([1, true]);
+        expect(await databases(k.db.container)).toEqual(before);
+        expect(await targetTables()).toBe(0);
+        const r = await load(pair(), { env, tool: byPort() });
+        expect(r.text).toContain("deployment.restore written");
+        expect(r.code).toBe(0);
+        expect(await databases(k.db.container)).toEqual(before);
+        expect(await databases(target)).toContain("witan_keyring");
+      } finally {
+        await k.db.pool.query("drop database other_items with (force)");
+      }
+    });
+
+    it("the database goes away while the item store loads: the message does not say that nothing was loaded, no keyring looks live, and the next load cleans up", async () => {
+      await emptyTarget();
+      await backup();
+      const direct = new URL(target.getConnectionUri());
+      const sockets = new Set<Socket>();
+      const proxy = createTcpServer((s) => {
+        const up = createConnection(Number(direct.port), direct.hostname);
+        for (const x of [s, up]) sockets.add(x.on("error", () => undefined));
+        s.pipe(up).pipe(s);
+      });
+      await new Promise<void>((ok) => proxy.listen(0, "127.0.0.1", ok));
+      const through = (u: string): string => u.replace(`:${direct.port}/`, `:${String((proxy.address() as AddressInfo).port)}/`);
+      const e = envOf(target);
+      let n = 0;
+      const tool: StartTool = (t, a, env) => {
+        if (++n < 2) return containerTool(target)(t, a, env);
+        proxy.close();
+        for (const s of sockets) s.destroy();
+        return spawn("sh", ["-c", "echo 'connection to server lost' >&2; exit 1"], { stdio: "pipe" });
+      };
+      const r = await load(pair(), { tool, env: { DATABASE_URL: through(e["DATABASE_URL"]!), WITAN_KEYRING_DATABASE_URL: through(e["WITAN_KEYRING_DATABASE_URL"]!) } });
+      expect(n).toBe(2);
+      expect(r.code).toBe(1);
+      expect(r.text).toContain("load failed: pg_restore: the database could not be reached");
+      expect(r.text).toContain("Part of the backup may still be in the database");
+      expect(r.text).not.toContain("Nothing was loaded");
+      const left = await databases(target);
+      expect([left.includes("witan_keyring"), left.includes("witan_keyring_loading")]).toEqual([false, true]);
+      const again = await load(pair());
+      expect(again.text).toContain("removed the part of a keyring that a stopped load had left");
+      expect(again.code).toBe(0);
+      expect(await databases(target)).not.toContain("witan_keyring_loading");
+    });
+
+    it("a restore step that breaks off says that the backup is loaded and how to finish; the load's lock is held until then", async () => {
+      await emptyTarget();
+      await backup();
+      const holders: number[] = [];
+      const holder = async (): Promise<void> => {
+        const c = new pg.Client({ connectionString: target.getConnectionUri() });
+        await c.connect();
+        holders.push(...(await c.query<{ pid: number }>("select pid from pg_locks where locktype = 'advisory' and objid = $1 and granted", [SERVING_LOCK])).rows.map((x) => x.pid));
+        await c.end();
+      };
+      let asked: Promise<void> | undefined;
+      const tool: StartTool = (t, a, env) => {
+        asked ??= holder();
+        return containerTool(target)(t, a, env);
+      };
+      const hooks: RestoreHooks = {
+        afterReadLog: async () => {
+          await holder();
+          throw Object.assign(new Error("terminating connection"), { code: "57P01" });
+        },
+      };
+      const r = await load(pair(), { tool, hooks });
+      await asked;
+      expect(holders).toHaveLength(2);
+      expect(holders[1]).toBe(holders[0]);
+      expect(r.text).toContain("restore failed: it stopped (db_57P01)");
+      expect(r.text).toContain("The backup is loaded, but the restore is not done. Do not start the server.");
+      expect(r.code).toBe(1);
+      const lock = await takeRestoreLock(target.getConnectionUri());
+      expect(lock, "the lock is free again").not.toBeNull();
+      await lock?.release();
     });
 
     it("a load that fails half way leaves both databases empty, so it can be run again", async () => {
@@ -316,6 +450,63 @@ describe("witan backup and witan load", () => {
     });
   });
 
+  it("a database over TLS: the tools trust what the server trusts, and a refused certificate is named as such", async () => {
+    const c = k.db.container;
+    const sh = (user: string, cmd: string): string => execFileSync("docker", ["exec", "-u", user, c.getId(), "sh", "-ec", cmd], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+    sh("postgres", `mkdir -p /tmp/tls && cd /tmp/tls && openssl req -x509 -newkey rsa:2048 -nodes -keyout ca.key -out ca.crt -subj /CN=test-ca -days 2 &&
+      openssl req -newkey rsa:2048 -nodes -keyout srv.key -out srv.csr -subj /CN=localhost && printf 'subjectAltName=DNS:localhost,IP:127.0.0.1' > san &&
+      openssl x509 -req -in srv.csr -CA ca.crt -CAkey ca.key -CAcreateserial -days 2 -extfile san -out srv.crt && chmod 600 srv.key`);
+    const ca = sh("postgres", "cat /tmp/tls/ca.crt");
+    for (const [name, v] of [["ssl_cert_file", "/tmp/tls/srv.crt"], ["ssl_key_file", "/tmp/tls/srv.key"], ["ssl", "on"]]) await k.db.pool.query(`alter system set ${String(name)} = '${String(v)}'`);
+    await k.db.pool.query("select pg_reload_conf()");
+    const roots = getCACertificates("default");
+    const lists: string[] = [];
+    // The tool runs in the container, so the certificate list this process wrote goes there too.
+    const tool: StartTool = (t, a, env) => {
+      const list = String(env["PGSSLROOTCERT"]);
+      lists.push(list);
+      execFileSync("docker", ["exec", "-i", c.getId(), "sh", "-c", "cat > /tmp/roots.pem"], { input: readFileSync(list) });
+      return containerTool(c)(t, a, { ...env, PGSSLROOTCERT: "/tmp/roots.pem" });
+    };
+    const url = (u: string): string => `${u}?sslmode=require`;
+    const plain = k.db.cfg;
+    try {
+      setDefaultCACertificates([...roots, ca]);
+      const cfg = { ...plain, databaseUrl: url(plain.databaseUrl), keyringDatabaseUrl: url(plain.keyringDatabaseUrl) };
+      const good = await backup({ cfg, tool });
+      expect(good.text).toContain("written: witan-items-");
+      expect(good.code).toBe(0);
+      expect(lists).toHaveLength(2);
+      expect(lists.some((l) => existsSync(l)), "the certificate lists are removed again").toBe(false);
+      // pg_dump alone refuses: the certificate list lacks the authority, while the command's own connection still has it.
+      const untrusted: StartTool = (t, a, env) => {
+        execFileSync("docker", ["exec", "-i", c.getId(), "sh", "-c", "cat > /tmp/roots.pem"], { input: roots.join("\n") });
+        return containerTool(c)(t, a, { ...env, PGSSLROOTCERT: "/tmp/roots.pem" });
+      };
+      expect((await backup({ cfg, tool: untrusted })).text).toContain("pg_dump: the TLS certificate of the database was not accepted (certificate)");
+      setDefaultCACertificates(roots);
+      const refused = await backup({ cfg, tool });
+      expect([refused.code, refused.text.includes("the TLS certificate of the database was not accepted (certificate)")]).toEqual([1, true]);
+    } finally {
+      setDefaultCACertificates(roots);
+      await k.db.pool.query("alter system reset ssl");
+      await k.db.pool.query("select pg_reload_conf()");
+    }
+  });
+
+  it("a key file that does not open this keyring, or none, is refused at the backup and not first at the load", async () => {
+    const other = makeKeyFile();
+    try {
+      const r = await backup({ cfg: { ...k.db.cfg, kekFile: other.path } });
+      expect([r.code, r.text.includes("the key file is not the one that opens this brain's keyring")]).toEqual([1, true]);
+      other.remove();
+      expect((await backup({ cfg: { ...k.db.cfg, kekFile: other.path } })).text).toContain("the key file is missing");
+      expect(files("items")).toEqual([]);
+    } finally {
+      other.cleanup();
+    }
+  });
+
   describe("the erasure bound (REQ-CRYPT-061)", () => {
     it("judges a keyring file by its start time, not its file date, and keeps the item file", async () => {
       await backup();
@@ -371,13 +562,35 @@ describe("witan backup and witan load", () => {
       expect((await backup({ args: ["--force"] })).code).toBe(64);
     });
 
-    it("a keyring file whose age cannot be told is named and makes the run fail, although the backup is written", async () => {
+    it.each<[string, string, (path: string) => void]>([
+      ["a keyring file whose age cannot be told", "witan-keyring-old.age", (p) => renameSync(file("keyring"), p)],
+      ["a copy with something in front of its name", "old-witan-keyring-20261203T100000Z-30d-00.age", (p) => copyFileSync(file("keyring"), p)],
+      ["a link, of which only the link would go", "witan-keyring-20260101T000000Z-30d-00.age", (p) => symlinkSync(file("keyring"), p)],
+      ["an unfinished file that is a folder", "witan-items-x.age.partial", (p) => mkdirSync(p)],
+    ])("%s is named and makes the run fail, although the backup is written", async (_what, name, make) => {
       await backup();
-      renameSync(file("keyring"), join(dir, "witan-keyring-old.age"));
+      make(join(dir, name));
       const r = await backup();
       expect(r.code).toBe(1);
-      expect(r.text).toContain("ATTENTION: witan-keyring-old.age");
-      expect(files("items")).toHaveLength(2);
+      expect(r.text).toContain(`ATTENTION: ${name}`);
+      expect(r.text).not.toContain(`deleted ${name}`);
+      expect(files("items").filter((f) => f.endsWith(".age"))).toHaveLength(2);
+    });
+
+    it("says when a run was missed, and fails loudly when every keyring file was long past its bound: missed runs or a wrong clock", async () => {
+      await backup();
+      k.clock.advanceMinutes(DAY + HOUR);
+      expect((await backup()).text).not.toContain("ATTENTION");
+      k.clock.advanceMinutes(7 * DAY);
+      const late = await backup();
+      expect(late.text).toContain("more than 24 hours ago");
+      expect(late.code).toBe(0);
+      k.clock.advanceMinutes(365 * DAY);
+      const jumped = await backup();
+      expect(jumped.text).toContain("ATTENTION: every keyring backup here was past its bound. Either runs were missed or the clock of this host is wrong.");
+      expect(jumped.code).toBe(1);
+      expect(files("keyring"), "the new backup is there").toHaveLength(1);
+      k.clock.advanceMinutes(-(365 + 8) * DAY); // the source's own keys and tokens go on from here
     });
   });
 
@@ -398,10 +611,12 @@ describe("witan backup and witan load", () => {
   describe("what the load refuses, with nothing changed", () => {
     beforeEach(() => emptyTarget());
 
-    const reseal = async (path: string, change: Partial<BackupHeader>): Promise<string> => {
-      const { header, dump } = await content(path);
-      const to = join(dir, `resealed-${Math.random().toString(36).slice(2)}.age`);
-      await sealToFile(to, recipient, { ...header, ...change }, (async function* () { yield dump; })());
+    /** What anyone with the public key can make: any header and dump in a file that opens with the private key. */
+    const forge = async (name: string, header: object, ...rest: Uint8Array[]): Promise<string> => {
+      const e = new Encrypter();
+      e.addRecipient(recipient);
+      const to = join(dir, name);
+      writeFileSync(to, await e.encrypt(Buffer.concat([Buffer.from(`${JSON.stringify(header)}\n`), ...rest])));
       return to;
     };
     const refused = async (args: string[], reason: string, key?: string): Promise<void> => {
@@ -425,15 +640,128 @@ describe("witan backup and witan load", () => {
       expect(r.code).toBe(0);
     });
 
+    /** A genuine file, made with the key file, with a changed header: only for what the load refuses after the tag. */
+    const remake = async (path: string, change: Partial<BackupHeader>, name = "remade.age"): Promise<string> => {
+      const { header, dump } = await content(path);
+      await sealToFile(join(dir, name), { recipient, macKey }, { ...header, ...change }, (async function* () { yield dump; })());
+      return join(dir, name);
+    };
+
+    it("a forged pair, sealed with the public key alone: refused before any tool starts and before any SQL runs", async () => {
+      await backup();
+      const [i, r] = [await content(file("items")), await content(file("keyring"))];
+      const calls: ToolCall[] = [];
+      const l = await load(["--items", await forge("i.age", i.header, i.dump), "--keyring", await forge("r.age", r.header, r.dump)], { tool: containerTool(target, calls) });
+      expect(l.text).toContain("not made by this deployment, or the wrong key file");
+      expect(l.code).toBe(1);
+      expect(calls).toEqual([]);
+      expect(await targetTables()).toBe(0);
+    });
+
+    it("a genuine file with one header field changed and sealed again, one without its tag, one with too long a header, and any file with another key file", async () => {
+      await backup();
+      const [i, r] = [file("items"), file("keyring")];
+      const { header, dump } = await content(i);
+      const opened = Buffer.concat([Buffer.from(`${JSON.stringify(header)}\n`), dump]);
+      const tag = await (async () => {
+        const chunks: Buffer[] = [];
+        const { Decrypter } = await import("age-encryption");
+        const d = new Decrypter();
+        d.addIdentity(identity);
+        chunks.push(Buffer.from(await d.decrypt(readFileSync(i))));
+        const all = Buffer.concat(chunks);
+        expect(all.subarray(0, -32).equals(opened), "header line, line feed, dump, then the 32-byte tag").toBe(true);
+        return all.subarray(-32);
+      })();
+      const notOurs = "not made by this deployment, or the wrong key file";
+      await refused(["--items", await forge("i1.age", { ...header, items_started_at: "2026-12-03T10:00:01.000Z" }, dump, tag), "--keyring", r], notOurs);
+      await refused(["--items", await forge("i2.age", header, dump), "--keyring", r], notOurs);
+      await refused(["--items", await forge("i3.age", { x: "x".repeat(5000) }), "--keyring", r], notOurs);
+      const other = makeKeyFile();
+      try {
+        const l = await load(["--items", i, "--keyring", r], { env: { WITAN_KEK_FILE: other.path } });
+        expect([l.code, l.text.includes(notOurs)]).toEqual([1, true]);
+        other.remove();
+        expect((await load(["--items", i, "--keyring", r], { env: { WITAN_KEK_FILE: other.path } })).text).toContain("the key file is missing");
+      } finally {
+        other.cleanup();
+      }
+      expect(await targetTables()).toBe(0);
+      expect((await load(["--items", i, "--keyring", r])).code, "control: the genuine pair loads").toBe(0);
+    });
+
+    it("the last piece of a dump is held back until the whole file is checked again, so the load tool cannot commit on a file changed at its very end", async () => {
+      await backup();
+      const { header } = await content(file("items"));
+      const dump = Buffer.alloc(200_000, 7);
+      const at = join(dir, "long.age");
+      await sealToFile(at, { recipient, macKey }, header, (async function* () { yield dump; })());
+      const read = async (b: Awaited<ReturnType<typeof verifyBackup>>): Promise<number> => {
+        let n = 0;
+        try {
+          for await (const c of b.dump()) n += c.length;
+        } catch (e) {
+          expect((e as Error).message).toContain("changed while it was being loaded");
+          return -n;
+        }
+        return n;
+      };
+      const checked = await verifyBackup(at, { identity, macKey });
+      expect(await read(checked)).toBe(dump.length);
+      rmSync(at);
+      await forge("long.age", header, dump, Buffer.alloc(32));
+      const got = -(await read(checked));
+      expect(got).toBeGreaterThan(0);
+      expect(got).toBeLessThan(dump.length);
+    });
+
+    it.each(["items", "keyring"] as const)("the %s file swapped for another genuine one between the check and the load: nothing is committed", async (kind) => {
+      await backup();
+      const args = pair();
+      const swapped = file(kind);
+      k.clock.advanceMinutes(1);
+      const other = mkdtempSync(join(tmpdir(), "witan-backup-"));
+      try {
+        await backup({ env: { WITAN_BACKUP_DIR: other } });
+        let n = 0;
+        const tool: StartTool = (t, a, e) => {
+          if (++n === 1) copyFileSync(join(other, readdirSync(other).find((f) => f.includes(kind)) as string), swapped);
+          return containerTool(target)(t, a, e);
+        };
+        const l = await load(args, { tool });
+        expect(l.text).toContain("a backup file changed while it was being loaded");
+        expect(l.text).toContain("Nothing was loaded");
+        expect(l.code).toBe(1);
+        expect(await targetTables()).toBe(0);
+      } finally {
+        rmSync(other, { recursive: true, force: true });
+      }
+    });
+
+    it("another release, a renamed file, a named pipe and a file this user cannot read, each with its own reason", async () => {
+      await backup();
+      const [i, r] = [file("items"), file("keyring")];
+      await refused(["--items", await remake(i, { release: "9.9.9" }), "--keyring", r], "release 9.9.9 made this backup");
+      const later = join(dir, files("keyring")[0]!.replace(/\d{8}T/, "20990101T"));
+      copyFileSync(r, later);
+      await refused(["--items", i, "--keyring", later], "was renamed: it was made as witan-keyring-");
+      execFileSync("mkfifo", [join(dir, "pipe.age")]);
+      await refused(["--items", join(dir, "pipe.age"), "--keyring", r], "is not a regular file");
+      if (process.getuid?.() !== 0) {
+        chmodSync(i, 0);
+        await refused(["--items", i, "--keyring", r], "cannot be read by the user this command runs as (EACCES)");
+      }
+    });
+
     it("swapped files, another deployment, a cut or changed file, the wrong key, no key", async () => {
       await backup();
       const [i, r] = [file("items"), file("keyring")];
       await refused(["--items", r, "--keyring", i], "is not an item store backup");
-      await refused(["--items", i, "--keyring", await reseal(r, { org_id: "org_other" })], "different deployments");
+      await refused(["--items", i, "--keyring", await remake(r, { org_id: "org_other" })], "different deployments");
       await refused(["--items", i, "--keyring", r], "does not open", await generateIdentity());
       await refused(["--items", i, "--keyring", r], "standard input", recipient);
       await refused(["--items", i, "--keep-keyring"], "no keyring");
-      await refused(["--items", join(dir, "absent.age"), "--keyring", r], "does not open");
+      await refused(["--items", join(dir, "absent.age"), "--keyring", r], "is not there (ENOENT)");
       const bytes = readFileSync(i);
       truncateSync(i, bytes.length - 100);
       await refused(["--items", i, "--keyring", r], "damaged or cut short");

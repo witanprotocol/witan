@@ -2,8 +2,9 @@
 // Copyright 2026 The Witan Authors
 // The files of the backup folder and how long a keyring file may stay there (REQ-CRYPT-061). Everything is judged by the start time in the file's name, never
 // by the file's own date: a copy or a sync tool changes that date, and the dump holds the keys as they were when it started.
-import { readdirSync, rmSync } from "node:fs";
+import { lstatSync, readdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
+import type { BackupHeader } from "./seal.js";
 
 export const DEFAULT_ERASURE_BOUND_DAYS = 30;
 /** REQ-CRYPT-061 item 3: the most a self-managed deployment may set. */
@@ -38,6 +39,10 @@ const stamp = (at: Date): string => at.toISOString().replace(/\.\d+Z$/, "Z").rep
 export const itemsName = (start: Date, pair: string): string => `witan-items-${stamp(start)}-${pair}.age`;
 export const keyringName = (start: Date, boundDays: number, pair: string): string => `witan-keyring-${stamp(start)}-${String(boundDays)}d-${pair}.age`;
 
+/** The name `witan backup` gave the file with this header. */
+export const nameOf = (h: BackupHeader): string =>
+  h.kind === "items" ? itemsName(new Date(h.items_started_at), h.pair) : keyringName(new Date(h.keyring_started_at as string), h.erasure_bound_days, h.pair);
+
 const KEYRING = /^witan-keyring-(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})Z-(\d{1,2})d-[0-9a-f]+\.age(\.partial)?$/;
 
 function parseKeyringName(name: string): { start: number; boundDays: number } | null {
@@ -51,22 +56,41 @@ export interface Expiry {
   deleted: string[];
   /** Keyring files whose age cannot be judged (a changed name, or a start time in the future), or that could not be deleted. The operator has to act. */
   unjudged: string[];
+  /** The start of the newest keyring file whose age could be told, deleted now or not; null when there was none. */
+  newest: Date | null;
+  /** Nothing is left, and even the newest file was past its bound by more than one interval: runs were missed, or this host's clock is wrong. */
+  allLongPast: boolean;
 }
 
 /** Whether a new keyring file outlives the gap to the next run at all; without that no run would leave a usable pair. */
 export const boundCoversInterval = (boundDays: number, everyHours: number): boolean => boundDays * DAY_MS > everyHours * HOUR_MS + LATE_RUN_MS;
 
-/** Deletes every keyring file, finished or not, that is past the bound or would pass it before the next run. */
+/**
+ * Deletes every keyring file, finished or not, that is past the bound or would pass it before the next run. A wrong clock and missed runs look the same from
+ * here; the file goes in both cases, because keeping it would break the date given for an erasure. Any other name that holds `witan-keyring-` is a copy.
+ */
 export function expireKeyringFiles(dir: string, o: { now: Date; boundDays: number; everyHours: number }): Expiry {
-  const out: Expiry = { deleted: [], unjudged: [] };
-  const nextRun = o.now.getTime() + o.everyHours * HOUR_MS + LATE_RUN_MS;
-  for (const name of readdirSync(dir).filter((f) => f.startsWith("witan-keyring-")).sort()) {
+  const out: Expiry = { deleted: [], unjudged: [], newest: null, allLongPast: false };
+  const now = o.now.getTime();
+  const nextRun = now + o.everyHours * HOUR_MS + LATE_RUN_MS;
+  let kept = 0;
+  let lastBound = -Infinity;
+  for (const name of readdirSync(dir).filter((f) => f.includes("witan-keyring-")).sort()) {
     const f = parseKeyringName(name);
-    if (!f || f.start > o.now.getTime() + FUTURE_MS) {
+    const st = lstatSync(join(dir, name), { throwIfNoEntry: false });
+    if (!st) continue;
+    // Of a link only the link would go, and the keys it leads to would stay.
+    if (!f || f.start > now + FUTURE_MS || !st.isFile()) {
       out.unjudged.push(name);
       continue;
     }
-    if (f.start + Math.min(f.boundDays, o.boundDays) * DAY_MS > nextRun) continue;
+    if (out.newest === null || f.start > out.newest.getTime()) out.newest = new Date(f.start);
+    const bound = f.start + Math.min(f.boundDays, o.boundDays) * DAY_MS;
+    lastBound = Math.max(lastBound, bound);
+    if (bound > nextRun) {
+      kept++;
+      continue;
+    }
     try {
       rmSync(join(dir, name));
       out.deleted.push(name);
@@ -74,14 +98,25 @@ export function expireKeyringFiles(dir: string, o: { now: Date; boundDays: numbe
       out.unjudged.push(name);
     }
   }
+  out.allLongPast = kept === 0 && out.deleted.length > 0 && now - lastBound > o.everyHours * HOUR_MS;
   return out;
 }
 
-/** Files a stopped run left unfinished. Only under the backup lock: a second run's files would look the same. */
-export function removePartials(dir: string): void {
-  for (const name of readdirSync(dir)) {
-    if (/^witan-(items|keyring)-.*\.age\.partial$/.test(name)) rmSync(join(dir, name), { force: true });
-  }
+/** Whether the run before this one is further back than the interval says. */
+export const runMissed = (newest: Date | null, o: { now: Date; everyHours: number }): boolean =>
+  newest !== null && o.now.getTime() - newest.getTime() > o.everyHours * HOUR_MS + LATE_RUN_MS;
+
+/** Deletes the files a stopped run left unfinished, and names what could not be deleted. Only under the backup lock: a second run's files would look the same. */
+export function removePartials(dir: string): string[] {
+  return readdirSync(dir).filter((name) => {
+    if (!/^witan-(items|keyring)-.*\.age\.partial$/.test(name)) return false;
+    try {
+      rmSync(join(dir, name), { force: true });
+      return false;
+    } catch {
+      return true;
+    }
+  });
 }
 
 /** The date by which every copy of a keyring file must be destroyed. */

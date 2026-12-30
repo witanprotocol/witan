@@ -1079,8 +1079,8 @@ export class HttpAdapter implements ServerAdapter {
         const names = (await exec(["ls", `${dir}/out`])).toString().split("\n").filter((n) => n.startsWith(`witan-${kind}-`));
         if (names.length !== 1) throw new Error(`expected one ${kind} file, found ${names.join(", ")}`);
         const file = `${dir}/out/${String(names[0])}`;
-        // The first line of the opened file is its header; the dump follows.
-        await exec(["node", "--input-type=module", "-e", `${age} const d = new age.Decrypter(); d.addIdentity(readFileSync(dir + "/key", "utf8")); const b = await d.decrypt(readFileSync(process.argv[2])); writeFileSync(dir + "/${kind}.dump", b.subarray(b.indexOf(10) + 1));`, dir, file]);
+        // The first line of the opened file is its header and the last 32 bytes are its tag; the dump is between them.
+        await exec(["node", "--input-type=module", "-e", `${age} const d = new age.Decrypter(); d.addIdentity(readFileSync(dir + "/key", "utf8")); const b = await d.decrypt(readFileSync(process.argv[2])); writeFileSync(dir + "/${kind}.dump", b.subarray(b.indexOf(10) + 1, -32));`, dir, file]);
         return { sealed: await exec(["cat", file]), dump: await exec(["cat", `${dir}/${kind}.dump`]), sql: (await exec(["pg_restore", "-f", "-", `${dir}/${kind}.dump`])).toString("utf8") };
       };
       return { items: await open("items"), keyring: await open("keyring") };
