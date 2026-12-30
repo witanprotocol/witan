@@ -4,13 +4,14 @@
 // request context; then everything that needs stored state, all inside `writeVersion`: the agent's `write_private`, the target scope, the citations,
 // and the write itself. Any refusal there is the one `NOT_FOUND`, and nothing is stored.
 import type { TokenContext } from "../oauth/tokens.js";
+import { failureClass } from "../authz/context.js";
 import type { VersionMeta } from "../items/store.js";
 import { indexTextOf } from "../items/sealing.js";
 import { writeVersion, WriteUnavailable, type WriteSource } from "../items/write.js";
 import { hasVisibleChar } from "../items/title.js";
 import { INVALID_INPUT, NOT_FOUND, UNAVAILABLE, success, type ToolOutcome } from "./result.js";
 import { validInput } from "./schemas.js";
-import { establish, renderItems, type ToolDeps } from "./shared.js";
+import { establish, renderItems, withNames, type ToolDeps } from "./shared.js";
 
 interface RememberArgs {
   title: string;
@@ -77,7 +78,10 @@ export async function brainRemember(d: ToolDeps, token: TokenContext, args: unkn
         return item;
       },
     );
-    return r.kind !== "written" ? NOT_FOUND : success({ item: r.rendered });
+    if (r.kind !== "written") return NOT_FOUND;
+    // The note is stored: a name that cannot be read now is left out, never a failure that makes the client write the note again.
+    await withNames(d, [r.rendered]).catch((e: unknown) => d.log?.(`brain_remember: display name left out: ${failureClass(e)}`));
+    return success({ item: r.rendered });
   } catch (e) {
     if (e instanceof WriteUnavailable) {
       d.log?.(`write unavailable: ${e.reason}`);

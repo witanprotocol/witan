@@ -138,6 +138,16 @@ describe("the approval page", () => {
       expect(res.headers["x-frame-options"]).toBe("DENY");
       expect(res.headers["cache-control"]).toBe("no-store");
       expect(await logged(a.e.w.carol, id)).toEqual([a.e.w.scopes.fin]);
+      // A display name takes the place of the sign-in name, on the queue too, and is shown as text (REQ-WRT-021, REQ-PRIN-026).
+      const show = (name?: string) => a.store.changeRecord(a.e.w.alice as PersonHandle, (r) => (name === undefined ? void delete r.displayName : void (r.displayName = name)));
+      await show("Alice <b>Smith</b>");
+      try {
+        const named = "<bdi>Alice &#60;b&#62;Smith&#60;/b&#62;</bdi>";
+        expect((await carol.req("GET", `/approvals/${id}`)).body).toContain(`<dt>Written by</dt><dd>${named}</dd>`);
+        expect((await carol.req("GET", "/approvals")).body).toContain(`by ${named}.`);
+      } finally {
+        await show();
+      }
     });
 
     it("names an agent by what the server knows first (hosts, a warning at A3 and A4), and a metadata document client's chosen name last, quoted and in its own element, on the queue line, the agent filter and the version page (REQ-PRIN-013, REQ-WRT-021)", async () => {

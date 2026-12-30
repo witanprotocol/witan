@@ -4,14 +4,16 @@
 // wire items. Rendering is where REQ-RET-007 happens: every version a result links to is checked by the enforcement point in one pass, and a link
 // to a version the caller may not see is dropped without a trace.
 import type { Pool } from "pg";
+import type { AccountRecordStore } from "../accounts/store.js";
 import { establishContext, ContextRejected, failureClass, type ContextDeps, type Needs, type RequestCtx } from "../authz/context.js";
 import { checkVersions } from "../authz/pep.js";
 import type { Audit } from "../audit/index.js";
 import type { Clock } from "../clock.js";
 import type { Config } from "../config.js";
 import type { TransitionDeps } from "../items/transition.js";
-import type { KeyService } from "../crypto/key-service.js";
 import { makeIntegrityReporter } from "../items/integrity.js";
+import { KeyServiceUnavailable, type KeyService } from "../crypto/key-service.js";
+import type { PersonHandle } from "../directory/types.js";
 import { raiseAlert } from "../alerts/raise.js";
 import { openScopeNames, wrapsAuthenticate, type IntegrityReason, type ItemBody, type OpenContext } from "../items/sealing.js";
 import { loadSealedRows, type SealedRow, type VersionLinks, type VersionMeta } from "../items/store.js";
@@ -34,6 +36,8 @@ export interface ToolDeps {
   transition?: Pick<TransitionDeps, "pool" | "bounds" | "step" | "monotonicMs" | "report">;
   /** The audit append path, for the tools whose action can leave a record (`brain_withdraw`, `brain_reject`). Absent: those answer `unavailable`. */
   audit?: Pick<Audit, "beginFloor" | "assertAppendable" | "append" | "afterCommit" | "newActionId">;
+  /** The sealed person records the display names are read from (`withNames`). Absent: no result carries a display name. */
+  accounts?: Pick<AccountRecordStore, "openRecord">;
   /** Called by a read between the rows of its versions and their wraps. Only the test entry passes one (TC-CRYPT-032 (g)). */
   readStep?: () => Promise<void>;
   /**
@@ -150,4 +154,25 @@ export async function renderItems(ctx: RequestCtx, d: ToolDeps, items: readonly 
       labels: d.labels,
     }),
   );
+}
+
+/**
+ * Fills in the display names of the people these items name, each from that person's own record, opened once per call (REQ-PRIN-026 item 4, REQ-PROV-009).
+ * A person with no display name, or whose record does not open (the open raises the alert), keeps the bare reference. An outage of the key service or the
+ * keyring throws `KeyServiceUnavailable`. Call it only when the request has given its connection back: each open takes one of its own.
+ */
+export async function withNames<T extends WireItem>(d: Pick<ToolDeps, "accounts">, items: readonly T[]): Promise<readonly T[]> {
+  if (!d.accounts) return items;
+  const people = items.flatMap((i) => [i.provenance.writer, ...(i.provenance.approver ? [i.provenance.approver] : [])]);
+  const names = new Map<string, string | undefined>();
+  for (const id of new Set(people.map((p) => p.id))) {
+    const opened = await d.accounts.openRecord(id as PersonHandle);
+    if (opened.kind === "unavailable") throw new KeyServiceUnavailable();
+    names.set(id, opened.kind === "ok" ? opened.record.displayName : undefined);
+  }
+  for (const p of people) {
+    const name = names.get(p.id);
+    if (name !== undefined) p.display_name = name;
+  }
+  return items;
 }

@@ -31,7 +31,7 @@ export interface AdminActor {
 
 // ---- Closed keys ---------------------------------------------------------------------------------------------------------------------------------
 
-/** Done lines (Uma's copy deck section 7.2, without `display_name_saved`, out of slice 3, and without the two form lines below). */
+/** Done lines (Uma's copy deck section 7.2, without the two form lines below, and `display_name_removed`). */
 export const DONE_KEYS = [
   "setup_cancelled",
   "factors_reset",
@@ -41,6 +41,8 @@ export const DONE_KEYS = [
   "account_on",
   "roles_saved",
   "admin_role_changed",
+  "display_name_saved",
+  "display_name_removed",
   "group_created",
   "group_renamed",
   "members_added",
@@ -108,8 +110,8 @@ export const FIELD_ERROR_KEYS = [
 ] as const;
 export type FieldErrorKey = (typeof FIELD_ERROR_KEYS)[number];
 
-/** A warning step before a save (REQ-ADM-042 for `a3_a4_widening`, REQ-PRIN-031 item 4 for `no_admin_factor`). */
-export const WARNING_KEYS = ["a3_a4_widening", "no_admin_factor"] as const;
+/** A warning step before a save (REQ-ADM-042 for `a3_a4_widening`, REQ-PRIN-031 item 4 for `no_admin_factor`, REQ-PRIN-026 item 5 for `display_name_shared`). */
+export const WARNING_KEYS = ["a3_a4_widening", "no_admin_factor", "display_name_shared"] as const;
 export type WarningKey = (typeof WARNING_KEYS)[number];
 /** What a save opens on shared scopes, from the stored access and the result of the save: every new allow, and every deny it removes. */
 export interface SharedWidening {
@@ -117,10 +119,10 @@ export interface SharedWidening {
   noLongerDenied: GrantCell[];
 }
 /** A warning with what its page must list. */
-export type Warned = { warning: "no_admin_factor" } | { warning: "a3_a4_widening"; shared: SharedWidening };
+export type Warned = { warning: "no_admin_factor" | "display_name_shared" } | { warning: "a3_a4_widening"; shared: SharedWidening };
 
 /** The fields a field error can name. */
-export const FIELD_NAMES = ["name", "group_name", "description", "reason", "reset_tick", "window_hours", "heads", "term", "people"] as const;
+export const FIELD_NAMES = ["name", "display_name", "group_name", "description", "reason", "reset_tick", "window_hours", "heads", "term", "people"] as const;
 export type FieldName = (typeof FIELD_NAMES)[number];
 
 /**
@@ -152,6 +154,7 @@ export const FORM_KINDS = [
   "account.disable",
   "account.enable",
   "account.roles",
+  "account.display_name",
   "account.sessions_revoke",
   "account.password_reenable",
   "account.reset",
@@ -304,6 +307,8 @@ export type AccountSummary =
       readable: true;
       handle: PersonHandle;
       name: string;
+      /** The name colleagues see (REQ-PRIN-026); absent when the account has none. */
+      displayName?: string;
       admin: boolean;
       stewardOf: ScopeRef[];
       status: "enabled" | "disabled";
@@ -339,6 +344,7 @@ export type AccountActionKind = Extract<
   | "account.disable"
   | "account.enable"
   | "account.roles"
+  | "account.display_name"
   | "account.sessions_revoke"
   | "account.password_reenable"
   | "account.reset"
@@ -617,12 +623,16 @@ export interface AdminServices {
     /** Exact full handle, spaces and case ignored, no prefix (REQ-ADM-011). */
     byHandle(actor: AdminActor, text: string): Promise<PersonHandle | null>;
     detail(actor: AdminActor, handle: PersonHandle): Promise<AccountDetail | null>;
-    create(actor: AdminActor, token: FormToken, input: { name: string; groups: GroupId[] }): Promise<AdminResult<SetupCodeIssued>>;
+    /** `displayName` is absent when the field was left empty; one that another account already shows is asked about first (REQ-PRIN-026 item 5). */
+    create(actor: AdminActor, token: FormToken, input: { name: string; displayName?: string; groups: GroupId[] }): Promise<AdminResult<SetupCodeIssued>>;
     issueSetupCode(actor: AdminActor, token: FormToken, handle: PersonHandle): Promise<AdminResult<SetupCodeIssued>>;
     cancelSetupCode(actor: AdminActor, token: FormToken, handle: PersonHandle): Promise<AdminResult>;
     disable(actor: AdminActor, token: FormToken, handle: PersonHandle): Promise<AdminResult>;
     enable(actor: AdminActor, token: FormToken, handle: PersonHandle): Promise<AdminResult>;
     saveRoles(actor: AdminActor, token: FormToken, handle: PersonHandle, input: { admin: boolean; stewardOf: ScopeId[] }): Promise<AdminResult>;
+    /** Sets or changes the name colleagues see (REQ-PRIN-026); an empty one is a field error: removing it is `removeDisplayName`. */
+    setDisplayName(actor: AdminActor, token: FormToken, handle: PersonHandle, input: { name: string }): Promise<AdminResult>;
+    removeDisplayName(actor: AdminActor, token: FormToken, handle: PersonHandle): Promise<AdminResult>;
     revokeSessions(actor: AdminActor, token: FormToken, handle: PersonHandle): Promise<AdminResult>;
     reenablePassword(actor: AdminActor, token: FormToken, handle: PersonHandle): Promise<AdminResult>;
     /** The reset tick is checked by the server as a field (REQ-ADM-015) and never drafted. */
@@ -735,6 +745,8 @@ export const ADMIN_METHODS = [
   "accounts.disable",
   "accounts.enable",
   "accounts.saveRoles",
+  "accounts.setDisplayName",
+  "accounts.removeDisplayName",
   "accounts.revokeSessions",
   "accounts.reenablePassword",
   "accounts.reset",

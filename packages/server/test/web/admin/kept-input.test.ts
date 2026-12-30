@@ -103,6 +103,7 @@ const FORMS: [string, () => Promise<Form>][] = [
   ["scope rename", async () => { const page = `/admin/scopes/${await made("/admin/scopes/new", uniq("S"))}/rename`; return { page, entry: { name: uniq("Mine") }, bad: { name: "" }, change: () => meanwhile(page, { name: uniq("Theirs") }) }; }],
   ["scope describe", async () => { const page = `/admin/scopes/${await made("/admin/scopes/new", uniq("S"))}/describe`; return { page, entry: { description: uniq("Mine") }, change: () => meanwhile(page, { description: uniq("Theirs") }) }; }],
   ["roles", async () => { const a = `/admin/accounts/${await w.mkUser(uniq("u"))}`; return { page: `${a}/roles`, entry: { admin: "1" }, change: () => meanwhile(`${a}/turn-off`, {}) }; }],
+  ["name shown to colleagues", async () => { const page = `/admin/accounts/${await w.mkUser(uniq("u"))}/display-name`; return { page, entry: { display_name: uniq("Mine ") }, bad: { display_name: "" }, change: () => meanwhile(page, { display_name: uniq("Theirs ") }) }; }],
   ["reset", async () => {
     const h = await w.mkUser(uniq("u"));
     await w.bindTotp(h);
@@ -166,6 +167,28 @@ describe("every form that keeps input, on the real pages and services", () => {
     expect(shows(bad.body, action, f.entry)).toBe(false);
     const save = await fast.post(action, filled(fields(bad.body, action), f.entry), "admin");
     expect(save.status, textOf(save.body)).toBe(303);
+  });
+});
+
+describe("a name another account already shows (REQ-PRIN-026 item 5)", () => {
+  it("is asked about on both forms, with every entry carried or brought back, and then saved", async () => {
+    const taken = uniq("Ann ");
+    await meanwhile(`/admin/accounts/${await w.mkUser(uniq("u"))}/display-name`, { display_name: taken });
+    const group = `g__${await made("/admin/groups/new", uniq("G"))}`;
+    const handle = await w.mkUser(uniq("u"));
+    for (const [page, entry] of [
+      [`/admin/accounts/${handle}/display-name`, { display_name: ` ${taken}` }],
+      ["/admin/accounts/new", { name: uniq("new"), display_name: ` ${taken}`, [group]: "1" }],
+    ] as const) {
+      const warned = await send(fast, page, entry);
+      expect(textOf(warned.body)).toContain(`another account already shows the name ${taken}. People will not be able to tell the two apart.`);
+      const back = /<a [^>]*href="([^"]*)"[^>]*>Go back and change it/.exec(warned.body)?.[1] as string;
+      expect(back).not.toContain("Ann");
+      expect(shows((await fast.get(back, "admin")).body, page, entry)).toBe(true);
+      const saved = await fast.post(page, fields(warned.body, page), "admin");
+      if (page.endsWith("/new")) expect(textOf(saved.body)).toContain("Setup code for");
+      else expect(saved.headers["location"]).toBe(`/admin/accounts/${handle}?done=display_name_saved`);
+    }
   });
 });
 

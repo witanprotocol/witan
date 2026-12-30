@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
-// Group and scope names on the admin page (REQ-PRIN-033 item 2, REQ-ITEM-014, 015, REQ-CRYPT-124; #277 item 9). Before sealing, every Cc, bidirectional
+// Group, scope and display names on the admin page (REQ-PRIN-026 item 5, REQ-PRIN-033 item 2, REQ-ITEM-014, 015, REQ-CRYPT-124; #277 item 9). Before sealing, every Cc, bidirectional
 // formatting and default-ignorable code point is removed and the rest is normalised to NFC; spaces are allowed. Two names are the same name when their key
 // forms are equal. The uniqueness check opens every name of the kind in memory, under `NAMES_LOCK` (the caller runs with `locks.names`), compares key
 // forms and stores nothing derived; a name that fails to open is skipped and raises the integrity alert, and never blocks. No look-alike check in slice 3.
@@ -8,6 +8,8 @@ import type { PoolClient } from "pg";
 import { BIDI, keyForm, trimWhiteSpace } from "../accounts/name.js";
 import { raiseAlert, type AlertDeps } from "../alerts/raise.js";
 import type { KeyService } from "../crypto/key-service.js";
+import { listAccounts, type ListDeps } from "../directory/list.js";
+import type { PersonHandle } from "../directory/types.js";
 import { assertScopeNameAllowed, MAX_NAME_CHARS, ReservedScopeName } from "../items/scope-names.js";
 import { openGroupNames, openScopeNames } from "../items/sealing.js";
 import type { FieldErrorKey } from "./api.js";
@@ -33,6 +35,12 @@ export function checkGroupName(raw: string): NameCheck {
   return [...name].length > MAX_NAME_CHARS ? { ok: false, key: "name_too_long" } : { ok: true, name };
 }
 
+/**
+ * A display name follows the same rule (REQ-PRIN-026 item 5, REQ-PRIN-034): 1 to 200 code points once cleaned. Default-ignorable code points go too, as they do
+ * from the other names (#107), so two names that look the same are the same.
+ */
+export const checkDisplayName = checkGroupName;
+
 /** A scope name also follows the one scope name rule of REQ-ITEM-014 (never `Private` or a look-alike of it) and REQ-ITEM-015 (1 to 200 code points). */
 export function checkScopeName(raw: string): NameCheck {
   const name = cleanName(raw);
@@ -44,6 +52,15 @@ export function checkScopeName(raw: string): NameCheck {
     return { ok: false, key: e instanceof ReservedScopeName ? "name_reserved" : "name_too_long" };
   }
   return { ok: true, name };
+}
+
+/**
+ * Whether another account of the org has this display name (REQ-PRIN-026 item 5: the admin is warned, never refused). Every record is opened in memory and
+ * nothing derived is stored; one that does not open is skipped (its open raised the alert). It takes connections of its own: never call it inside a transaction.
+ */
+export async function displayNameShared(d: ListDeps, name: string, except?: PersonHandle): Promise<boolean> {
+  const want = keyForm(name);
+  return (await listAccounts(d)).some((l) => l.handle !== except && !l.unreadable && l.record.displayName !== undefined && keyForm(l.record.displayName) === want);
 }
 
 type Db = Pick<PoolClient, "query">;

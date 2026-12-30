@@ -546,6 +546,12 @@ describe("record format 2: the password fields and the setup code", () => {
     expect(opens(noPassword)).toBe(true);
   });
 
+  it("a display name opens on either shape and only as 1 to 200 code points (REQ-PRIN-026 item 3)", () => {
+    for (const base of [withPassword, awaiting, noPassword]) expect(opens({ ...base, displayName: "\u{1F600}".repeat(200) })).toBe(true);
+    for (const bad of ["", "\u{1F600}".repeat(201), null, 7]) expect(opens({ ...withPassword, displayName: bad })).toBe(false);
+    expect(newRecord({ name: "Dana", displayName: "Dana Scully", setupCode: { hash: CODE_HASH, expiresAt: "2026-12-12T10:00:00.000Z" } }).displayName).toBe("Dana Scully");
+  });
+
   it.each([
     ["the hash alone", ["passwordLong", "passwordEpoch"]],
     ["the flag alone", ["passwordHash", "passwordEpoch"]],

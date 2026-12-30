@@ -297,7 +297,7 @@ export function registerApprovals(app: FastifyInstance, deps: ApprovalDeps): voi
       const writers = new Map<string, string>();
       for (const h of new Set(shown.map((r) => r.writer_handle))) {
         const o = await deps.accounts.openRecord(h as PersonHandle);
-        writers.set(h, o.kind === "ok" ? o.record.name : "unknown");
+        writers.set(h, o.kind === "ok" ? (o.record.displayName ?? o.record.name) : "unknown");
       }
       let markers = 0;
       const show = (s: string): Html => {
@@ -405,7 +405,9 @@ ${requests.map((r) => html`<li><a href="${declassPath(r.id)}">Content of <bdi>${
     // The writer's name is read from the writer's own sealed record, never from a column (REQ-PRIN-026, TC-POIS-051). A record that does not open shows the
     // writer as unknown, and the open raises the alert once; an outage shows unknown and raises none.
     const opened = await deps.accounts.openRecord(meta.writerHandle as PersonHandle);
-    const writer = opened.kind === "ok" ? opened.record.name : undefined;
+    // By display name where the record holds one, else by the account name, labelled as the sign-in name (REQ-WRT-021).
+    const shownName = opened.kind === "ok" ? opened.record.displayName : undefined;
+    const writer = shownName ?? (opened.kind === "ok" ? opened.record.name : undefined);
     const entry = meta.agentClientId
       ? (await q<{ status: string; redirect_hosts: string[]; level: string }>("select status, redirect_hosts, level from agents where client_id = $1", [meta.agentClientId])).rows[0]
       : undefined;
@@ -467,7 +469,7 @@ ${note}<h1 class="title">${title}</h1>
 <section class="about-version" aria-label="About this version">
 <dl class="facts">
 <dt>Target scope</dt><dd>${target}</dd>
-<dt>Written by (sign-in name)</dt><dd>${who}</dd>
+<dt>${shownName === undefined ? "Written by (sign-in name)" : "Written by"}</dt><dd>${who}</dd>
 ${agentFacts}<dt>Review status</dt><dd>${show(TRUST[meta.trustLevel] ?? meta.trustLevel)}</dd>
 ${label ? html`<dt>Label</dt><dd>${label}</dd>\n` : ""}<dt>Agent</dt>${agentLine}
 </dl>

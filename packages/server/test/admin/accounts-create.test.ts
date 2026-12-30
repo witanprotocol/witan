@@ -87,6 +87,39 @@ describe("account creation with a setup code", () => {
     }
   });
 
+  // REQ-PRIN-029 item 1, REQ-AUD-070, REQ-PRIN-026 item 5.
+  it("a display name given at creation is sealed and recorded after the creation; a bad one is a field error, and one already shown is asked about before any key is written", async () => {
+    const actor = await newActor();
+    const shown = uniq("Paul Jones ");
+    const create = async (token: FormToken, name: string, displayName: string) => createAccount(d, actor, token, { name, displayName, groups: [] });
+    const first = await create(await form(actor, "account.create", CREATE_FORM_REF), uniq("paul"), ` ${shown} `);
+    const handle = first.kind === "done" ? (first.value?.handle as PersonHandle) : ("" as PersonHandle);
+    expect((await open(handle)).displayName).toBe(shown);
+    const rows = await auditOf(handle);
+    expect(rows.map((x) => [x.action, x.attrs["change"]])).toEqual([["account.create", undefined], ["account.display_name", "set"], ["account.setup_code", "issued"]]);
+    expect(new Set(rows.map((x) => x.action_id)).size).toBe(1);
+    const before = await persons();
+    expect(await create(await form(actor, "account.create", CREATE_FORM_REF), "two words", "\u200b ")).toEqual({
+      kind: "invalid",
+      fields: { name: "name_bad_char", display_name: "name_empty" },
+      input: { name: "two words", display_name: "\u200b " },
+    });
+    const ring = new pg.Pool({ connectionString: w.k.db.cfg.keyringDatabaseUrl, max: 1 });
+    try {
+      const keys = async () => (await ring.query<{ n: string }>("select (select count(*) from person_keys) + (select count(*) from key_log) as n")).rows[0]?.n;
+      const written = await keys();
+      const name = uniq("other");
+      const asked = await create(await form(actor, "account.create", CREATE_FORM_REF), name, shown.toUpperCase());
+      expect(asked).toMatchObject({ kind: "confirm", warning: "display_name_shared" });
+      expect(await persons()).toBe(before);
+      expect(await keys()).toBe(written);
+      expect(await entryOf(name)).toBeNull();
+      expect((await create((asked as { token: FormToken }).token, name, shown.toUpperCase())).kind).toBe("done");
+    } finally {
+      await ring.end();
+    }
+  });
+
   it("a name that is taken, empty or not allowed is a field error with the input kept, and creates nothing", async () => {
     const actor = await newActor();
     const taken = uniq("Taken");

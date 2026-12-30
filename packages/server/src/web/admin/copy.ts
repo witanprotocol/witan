@@ -96,6 +96,8 @@ export const DONE: Record<DoneKey, string> = {
   account_on: "Account turned back on. This person and every administrator have been told.",
   roles_saved: "Roles saved.",
   admin_role_changed: "Roles saved. This person and every administrator have been told.",
+  display_name_saved: "Name saved. Colleagues see it on every note this person wrote.",
+  display_name_removed: "Name removed. Colleagues no longer see a name for this person.",
   group_created: "Group created.",
   group_renamed: "Group renamed.",
   members_added: "People added to the group.",
@@ -169,12 +171,12 @@ export const STALE = {
 } as const;
 
 /** The nouns a name error is about. */
-export type NameKind = "account" | "group" | "scope" | "org";
+export type NameKind = "account" | "display" | "group" | "scope" | "org";
 
 export function fieldError(key: FieldErrorKey, kind: NameKind | "other" = "other", name = ""): string {
   switch (key) {
     case "name_empty":
-      return kind === "group" ? "Enter a group name." : kind === "scope" ? "Enter a scope name." : kind === "org" ? "Enter an organisation name." : "Enter an account name.";
+      return kind === "group" ? "Enter a group name." : kind === "scope" ? "Enter a scope name." : kind === "org" ? "Enter an organisation name." : kind === "display" ? "Enter a name. It cannot be only spaces or invisible characters." : "Enter an account name.";
     case "name_bad_char":
       return kind === "account"
         ? "Account names cannot contain spaces or control characters. Use letters, digits and ASCII punctuation."
@@ -226,6 +228,13 @@ export const WARNING: Record<WarningKey, (agent: string) => { h1: string; lead: 
     text: "After this change no administrator has a working second factor, so nobody can make most changes or reset a second factor from this page until one is added. The person who runs the server can still help.",
     save: "Save roles anyway",
     back: "Cancel",
+  }),
+  display_name_shared: (shown) => ({
+    h1: "Another account already shows this name",
+    lead: "Warning:",
+    text: `another account already shows the name ${shown}. People will not be able to tell the two apart.`,
+    save: "Use this name anyway",
+    back: "Go back and change it",
   }),
 };
 
@@ -326,6 +335,16 @@ export const ACCOUNTS = {
   turnOn: "Turn account back on",
   lastAdminOff: (name: string): string => `${name} is the only administrator who can sign in. Make someone else an administrator first.`,
   ownOff: "Your own account cannot be turned off here.",
+  displaySection: "Name shown to colleagues",
+  displayNone: "None. Colleagues see \"a colleague\" instead of a name.",
+  displayAdd: "Add a name",
+  displayChange: "Change the name",
+  displayH1: (name: string): string => `Name shown to colleagues for ${name}`,
+  displayHelp: "People see this name on the notes this person writes, and AI apps get it with those notes. It is never used to sign in.",
+  displayEverywhere: (name: string): string => `A change shows on every note ${name} ever wrote, not only on new ones.`,
+  displaySave: "Save the name",
+  displayRemove: "Remove the name",
+  displayRemoveHelp: "Without a name, colleagues see \"a colleague\" on this person's notes.",
   rolesSection: "Roles",
   rolesValue: (admin: boolean): string => (admin ? "Administrator" : "Member"),
   stewardOfLabel: "Steward of",
@@ -364,6 +383,8 @@ export const ACCOUNTS = {
   createH1: "Create an account",
   nameLabel: "Account name",
   nameHelp: "People type this to sign in. Use letters and digits; you may also use . _ - and other ASCII punctuation. No spaces. Names are compared without regard to capital letters, so Carol and carol are the same name.",
+  displayLabel: "Name shown to colleagues (optional)",
+  displayCreateHelp: "People see this name on the notes this person writes, and AI apps get it with those notes. Without one, colleagues see \"a colleague\". It is never used to sign in, and you can change it later.",
   groupsLegend: "Groups (optional)",
   noGroupsYet: "No groups yet. You can add this person to groups later.",
   groupChoice: (name: string, ref: string, n: number): string => `${name} (ref ${ref}, ${n} ${n === 1 ? "person" : "people"})`,

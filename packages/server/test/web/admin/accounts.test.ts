@@ -11,7 +11,7 @@ import { makeApp, textOf, ACTOR, type Harness, type Over } from "./harness.js";
 let h: Harness | undefined;
 afterEach(async () => void (await h?.close()));
 
-const ALL: AccountDetail["forms"] = Object.fromEntries((["account.setup_code", "account.setup_code_cancel", "account.disable", "account.enable", "account.roles", "account.sessions_revoke", "account.password_reenable", "account.reset"] as AccountActionKind[]).map((k) => [k, tok(k)]));
+const ALL: AccountDetail["forms"] = Object.fromEntries((["account.setup_code", "account.setup_code_cancel", "account.disable", "account.enable", "account.roles", "account.display_name", "account.sessions_revoke", "account.password_reenable", "account.reset"] as AccountActionKind[]).map((k) => [k, tok(k)]));
 const LOCAL_ONLY = 'works only on this computer, so a colleague cannot reach it. Before you invite colleagues, give Witan a web address: see "Opening it to the network" in docs/operators.md.';
 const ISSUED: SetupCodeIssued = { handle: H.carol, code: "H7QK2M9DXW4RP3TN", expires: "2026-12-09T09:30:00.000Z" };
 const done = (line: string, value?: unknown): AdminResult<never> => ({ kind: "done", line, ...(value !== undefined ? { value } : {}) }) as never;
@@ -162,7 +162,7 @@ describe("create (wireframe 04)", () => {
   const list = vi.fn(async () => ({ accounts: [], page: 1, pages: 1, forms: { "account.create": tok("create") } }));
   const base = (create = vi.fn()): Over => ({ accounts: { list, create } as never, groups: { list: groups } as never });
 
-  it("the form has the name field with its rules, the groups as choices with their reference and size, and no password, email, display name or admin box", async () => {
+  it("the form has the name field with its rules, the groups as choices with their reference and size, an optional name shown to colleagues, and no password, email or admin box", async () => {
     const a = await app(base());
     const r = await a.get("/admin/accounts/new", "admin");
     const t = textOf(r.body);
@@ -176,7 +176,8 @@ describe("create (wireframe 04)", () => {
     expect(r.body).not.toContain('type="password"');
     expect(r.body).not.toContain('name="email"');
     expect(r.body).not.toContain('name="admin"');
-    expect(t).not.toContain("Display name");
+    expect(t).toContain("Name shown to colleagues (optional)");
+    expect(r.body).toMatch(/<input[^>]*name="display_name"/);
     expect(t).not.toContain(LOCAL_ONLY);
   });
 
@@ -199,7 +200,8 @@ describe("create (wireframe 04)", () => {
   it("a created account answers with the setup code page itself: shown once, no redirect, no done line, no Print button, the print line instead", async () => {
     const create = vi.fn(async () => done("none", ISSUED));
     const a = await app(base(create));
-    const r = await a.post("/admin/accounts/new", { token: "tok-create", name: "carol", g__GRPSALES1: "1" }, "admin");
+    const r = await a.post("/admin/accounts/new", { token: "tok-create", name: "carol", display_name: "", g__GRPSALES1: "1" }, "admin");
+    // An empty field is no name; anything typed goes to the server as typed.
     expect(create).toHaveBeenCalledWith(ACTOR, "tok-create", { name: "carol", groups: ["GRPSALES1"] });
     expect(r.status).toBe(200);
     expect(r.headers["location"]).toBeUndefined();
@@ -412,6 +414,33 @@ describe("one account (wireframe 03)", () => {
 
   it("an unknown handle is the not-found page", async () => {
     expect((await page(null)).status).toBe(404);
+  });
+
+  it("the name shown to colleagues: its value or none, as text, with a form of its own; removing it is a separate form (REQ-PRIN-026)", async () => {
+    const own = `/admin/accounts/${H.carol}/display-name`;
+    const none = await page(view({}));
+    expect(textOf(none.body)).toContain('Name shown to colleagues None. Colleagues see "a colleague" instead of a name. Add a name');
+    await h?.close();
+    const remove = vi.fn(async () => done("display_name_removed"));
+    const carol = summary(H.carol, "carol", { displayName: "Carol <i>" });
+    const a = await app(withDetail(view({}, carol), { removeDisplayName: remove, setDisplayName: vi.fn(async () => ({ kind: "invalid", fields: { display_name: "name_empty" }, input: { display_name: " " } })) }));
+    const shown = await a.get(`/admin/accounts/${H.carol}`, "admin");
+    expect(shown.body).toContain("<bdi>Carol &#60;i&#62;</bdi>");
+    expect(shown.body).toContain(`href="${own}"`);
+    const form = await a.get(own, "admin");
+    expect(form.body).toContain('value="Carol &#60;i&#62;"');
+    expect(textOf(form.body)).toContain("A change shows on every note carol ever wrote, not only on new ones.");
+    const bad = await a.post(own, { token: "tok-account.display_name", display_name: " " }, "admin");
+    expect(bad.status).toBe(400);
+    expect(bad.body).toContain('<a href="#display_name">Enter a name. It cannot be only spaces or invisible characters.');
+    const gone = await a.post(`${own}/remove`, { token: hiddenOf(form.body, `${own}/remove`, "token") as string }, "admin");
+    expect(remove).toHaveBeenCalledWith(ACTOR, "tok-account.display_name", H.carol);
+    expect(gone.headers["location"]).toBe(`/admin/accounts/${H.carol}?done=display_name_removed`);
+    await a.close();
+    // A record that does not open offers no such form (REQ-ADM-013 item 1).
+    const b = await app(withDetail(detail({ readable: false, handle: H.carol, admin: false, stewardOf: [], status: "enabled" })));
+    expect((await b.get(`/admin/accounts/${H.carol}`, "admin")).body).not.toContain("/display-name");
+    expect((await b.get(own, "admin")).status).toBe(409);
   });
 });
 

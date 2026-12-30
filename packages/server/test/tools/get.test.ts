@@ -2,7 +2,10 @@
 // Copyright 2026 The Witan Authors
 import Fastify from "fastify";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { AccountRecordStore } from "../../src/accounts/store.js";
 import { settleAlerts } from "../../src/alerts/raise.js";
+import type { PersonHandle } from "../../src/directory/types.js";
+import { makeIntegrityReporter } from "../../src/items/integrity.js";
 import { readLogStartup } from "../../src/items/read-log.js";
 import { registerTamper } from "../../src/test-seam/tamper.js";
 import { ContextRejected } from "../../src/authz/context.js";
@@ -54,6 +57,63 @@ describe("brain_get (REQ-TOOL-301, 007, 008, 009; REQ-ITEM-013, 021; REQ-RET-007
     });
     expect(JSON.stringify(w)).not.toContain("display_name");
     expect(toCallToolResult(await get(id)).content[0]).toMatchObject({ type: "text" });
+  });
+
+  // REQ-PRIN-026 item 4, REQ-PROV-009, REQ-AUTHZ-043 (display names), TC-CRYPT-028.
+  describe("the display name of the writer and the approver", () => {
+    let store: AccountRecordStore;
+    let mine: string;
+    beforeEach(async () => {
+      store = new AccountRecordStore({ pool: e.k.db.app, keys: e.k.keys, ring: e.ring, clock: e.k.clock, report: makeIntegrityReporter({ pool: e.k.db.app, ring: e.ring, clock: e.k.clock }) });
+      e.accounts.current = store;
+      mine = await e.put({ scope: e.w.scopes.priv.carol, kind: "private", writer: e.w.carol, title: "Mine", content: "blue ink" });
+    });
+    afterEach(() => void (e.accounts.current = undefined));
+    const show = (h: string, name?: string) => store.changeRecord(h as PersonHandle, (r) => (name === undefined ? void delete r.displayName : void (r.displayName = name)));
+    const writers = async () => {
+      const at = { person: e.w.carol };
+      const list = (o: ToolOutcome) => (o.structured as { results: WireItem[] }).results.map((i) => i.provenance.writer);
+      const made = await e.call("brain_remember", { title: "New", content: "green" }, at);
+      return [item(await get(mine, e.w.carol)).provenance.writer, ...list(await e.call("brain_search", { query: "blue ink" }, at)).slice(0, 1), (made.structured as { item: WireItem }).item.provenance.writer];
+    };
+
+    it("get, search, remember and propose carry it once it is set, and drop it once it is removed", async () => {
+      const bare = { id: e.w.carol, type: "user" };
+      expect(await writers()).toEqual([bare, bare, bare]);
+      await show(e.w.carol, "Carol Jones");
+      const named = { ...bare, display_name: "Carol Jones" };
+      expect(await writers()).toEqual([named, named, named]);
+      const proposed = await e.call("brain_propose", { item_id: mine, target_scope_id: e.w.scopes.org }, { person: e.w.carol });
+      expect((proposed.structured as { item: WireItem }).item.provenance.writer).toEqual(named);
+      await show(e.w.carol);
+      expect((await writers())[0]).toEqual(bare);
+    });
+
+    it("a record that does not open leaves the bare reference and one alert; no connection of the request is held while records are read", async () => {
+      const id = await org();
+      await show(e.w.carol, "Carol Jones");
+      const open = vi.spyOn(store, "openRecord").mockImplementation(async (h) => {
+        expect(e.k.db.app.totalCount - e.k.db.app.idleCount, "no connection of the pool is out").toBe(0);
+        return AccountRecordStore.prototype.openRecord.call(store, h);
+      });
+      // The approver of the seeded version has no record at all.
+      expect(item(await get(id)).provenance).toMatchObject({ writer: { display_name: "Carol Jones" }, approver: { id: "ph_approver", type: "user" } });
+      expect(item(await get(id)).provenance.approver).toEqual({ id: "ph_approver", type: "user" });
+      expect(open).toHaveBeenCalledTimes(4);
+      await settleAlerts(e.k.db.pool);
+      expect((await e.k.db.pool.query("select 1 from integrity_alerts")).rowCount).toBe(1);
+      await show(e.w.carol);
+    });
+
+    it("the key service away: get, search and propose are unavailable and change nothing; a note already stored is returned without the name", async () => {
+      e.accounts.current = { openRecord: async () => ({ kind: "unavailable" }) };
+      expect(await get(mine, e.w.carol)).toBe(UNAVAILABLE);
+      expect(await e.call("brain_search", { query: "blue ink" }, { person: e.w.carol })).toBe(UNAVAILABLE);
+      expect(await e.call("brain_propose", { item_id: mine, target_scope_id: e.w.scopes.org }, { person: e.w.carol })).toBe(UNAVAILABLE);
+      expect((await e.k.db.pool.query("select status from item_versions where id = $1", [mine])).rows).toEqual([{ status: "private" }]);
+      const made = await e.call("brain_remember", { title: "New", content: "green" }, { person: e.w.carol });
+      expect((made.structured as { item: WireItem }).item.provenance.writer).toEqual({ id: e.w.carol, type: "user" });
+    });
   });
 
   describe("REQ-TOOL-008: absent, hidden, denied and not shown are one answer", () => {

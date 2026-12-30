@@ -13,7 +13,7 @@ import { openVersions } from "../items/sealing.js";
 import type { TokenContext } from "../oauth/tokens.js";
 import { INVALID_INPUT, NOT_FOUND, UNAVAILABLE, success, type ToolOutcome } from "./result.js";
 import { validInput } from "./schemas.js";
-import { establish, renderItems, reporterOf, rowsOf, unchangedOf, type ToolDeps } from "./shared.js";
+import { establish, renderItems, reporterOf, rowsOf, unchangedOf, withNames, type ToolDeps } from "./shared.js";
 import { WIRE_STATUSES } from "./wire.js";
 
 /** A keyring call that failed. Only the class matters: `brainGet`, `brainWithdraw` and `brainReject` answer `unavailable` for it. */
@@ -87,6 +87,7 @@ export async function brainGet(d: ToolDeps, token: TokenContext, args: unknown):
     } catch (e) {
       return unavailable(d, "commit", e);
     }
+    await withNames(d, [item]);
     return success({ item });
   } catch (e) {
     if (!permitted) return unavailable(d, "before_permit", e);

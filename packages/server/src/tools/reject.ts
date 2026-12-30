@@ -18,7 +18,7 @@ import type { TokenContext } from "../oauth/tokens.js";
 import { KeyringFailure, unavailableOnFailure } from "./get.js";
 import { INVALID_INPUT, INVALID_STATE, NOT_FOUND, UNAVAILABLE, success, type ToolOutcome } from "./result.js";
 import { validInput } from "./schemas.js";
-import { establish, renderItems, reporterOf, unchangedOf, type ToolDeps } from "./shared.js";
+import { establish, renderItems, reporterOf, unchangedOf, withNames, type ToolDeps } from "./shared.js";
 import type { WireItem } from "./wire.js";
 
 export async function brainReject(d: ToolDeps, token: TokenContext, args: unknown): Promise<ToolOutcome> {
@@ -64,6 +64,14 @@ export async function brainReject(d: ToolDeps, token: TokenContext, args: unknow
   } finally {
     // Nothing was written on the request's transaction; the connection goes back before the transition takes its own.
     await ctx.abort().catch(() => undefined);
+  }
+
+  // Before the change and on no connection of the request: with the key service down nothing is changed.
+  try {
+    await withNames(d, [item]);
+  } catch (e) {
+    d.log?.(`brain_reject unavailable before the transition: ${failureClass(e)}`);
+    return UNAVAILABLE;
   }
 
   try {
