@@ -10,7 +10,7 @@ import { grantId, isDefaultCell, sameSelector, startBasis, startingEffect } from
 import { ACCESS_OPTIONS, GRANT_ACTIONS, type AccessOption, type AgentDetail, type AgentRef, type AgentSummary, type FormToken, type GrantCell } from "../../admin/api.js";
 import { html, nameBlock, text, type Html } from "../html.js";
 import { forbiddenPage, notFoundPage } from "../layout.js";
-import { accessSummary, cellName, cellText, giveAgainField, matrixTable, parseCells, reachOf, rowKey, type CellNote } from "./access-matrix.js";
+import { accessSummary, cellName, cellText, giveAgainField, matrixTable, overridden, parseCells, reachOf, rowKey, type CellNote } from "./access-matrix.js";
 import { actions, cancelLink, choice, confirmBody, factsList, focusBox, hidden, postForm } from "./components.js";
 import { AGENTS, REFUSAL, STALE, WARNING } from "./copy.js";
 import type { AdminDeps } from "./index.js";
@@ -135,15 +135,16 @@ function detailBody(ctx: AdminCtx, d: AgentDetail, extra: PageExtra): Html {
           [AGENTS.returnsTo, hostsOf(d.before.redirectHosts), hostsOf(d.now.redirectHosts)],
         ].filter(([, before, now]) => before !== now)
       : [];
-  const earlier = (effect: "allow" | "deny", lead: string, hint: string): Html | string => {
-    const cells = d.earlierGrants.filter((g) => g.effect === effect);
-    return cells.length === 0 ? "" : html`<p>${lead}</p><ul class="stack">${cells.map((g) => html`<li>${cellText(d, g)}</li>`)}</ul><p class="muted">${hint}</p>`;
-  };
+  const earlier = (cells: readonly GrantCell[], lead: string, hint?: string): Html | string =>
+    cells.length === 0 ? "" : html`<p>${lead}</p><ul class="stack">${cells.map((g) => html`<li>${cellText(d, g)}</li>`)}</ul>${hint === undefined ? "" : html`<p class="muted">${hint}</p>`}`;
+  // A right a deny took away is never listed as access the agent had, and allows given back without the denies can reach further than before (#165).
+  const allows = d.earlierGrants.filter((g) => g.effect === "allow");
+  const denies = d.earlierGrants.filter((g) => g.effect === "deny");
   const changed =
     d.before && d.now
       ? html`<section class="block" id="changed"><h2>${AGENTS.changedH}</h2><table class="data"><caption class="visually-hidden">${AGENTS.changedH}</caption><thead><tr><th scope="col"></th><th scope="col">${AGENTS.before}</th><th scope="col">${AGENTS.now}</th></tr></thead><tbody>${changedRows.map(
           ([what, before, now]) => html`<tr><th scope="row" class="rowhead" data-label="">${what}</th><td data-label="${AGENTS.before}">${before}</td><td data-label="${AGENTS.now}">${now}</td></tr>`,
-        )}</tbody></table><p>${AGENTS.becauseReset}</p>${earlier("allow", AGENTS.earlierAccess, AGENTS.giveBackHint)}${earlier("deny", AGENTS.earlierDenied, AGENTS.denyBackHint)}</section>`
+        )}</tbody></table><p>${AGENTS.becauseReset}</p>${earlier(allows.filter((g) => !overridden(g, denies)), AGENTS.earlierAccess, AGENTS.giveBackHint)}${earlier(allows.filter((g) => overridden(g, denies)), AGENTS.earlierOverridden)}${earlier(denies, AGENTS.earlierDenied, AGENTS.denyBackHint)}${allows.length > 0 && denies.length > 0 ? html`<p class="muted">${AGENTS.withoutDenies}</p>` : ""}</section>`
       : "";
   // The status sentence is read once, in the Identity row; this section keeps the buttons, and for a blocked agent the note on what unblocking does.
   const status = a.status === "blocked" ? html`<p class="muted">${d.returnsTo === "new" ? AGENTS.blockedNewNote : AGENTS.blockedNarrow(n)}</p>` : "";
@@ -164,11 +165,11 @@ function detailBody(ctx: AdminCtx, d: AgentDetail, extra: PageExtra): Html {
 /** The done lines of an approval and of a save of access. */
 const ACCESS_DONE: readonly unknown[] = ["agent_approved", "access_saved", "access_unchanged"];
 
-/** After an approval or a save, what an approved agent can now do, with the way to change it when no shared scope is open to its proposals (#153). */
+/** After an approval or a save, what an approved agent can now do, with the way to change it when something keeps it from proposing (#153). */
 function reachNote(ctx: AdminCtx, d: AgentDetail): Html | undefined {
   if (d.agent.status !== "approved" || !ACCESS_DONE.includes(ctx.query["done"])) return undefined;
   const reach = reachOf(d);
-  return html`${AGENTS.reach(reach)}${reach.propose ? "" : html` <a href="${P.agent(d.agent.ref, "/access")}">${AGENTS.reachChange}</a>`}`;
+  return html`${AGENTS.reach(reach)}${reach.propose && reach.write && reach.read ? "" : html` <a href="${P.agent(d.agent.ref, "/access")}">${AGENTS.reachChange}</a>`}`;
 }
 
 async function detailPage(ctx: AdminCtx, d: AgentDetail, extra: PageExtra = {}) {

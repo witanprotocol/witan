@@ -86,13 +86,13 @@ const pageNumber = (q: unknown): number => {
 
 // ---- The one-time setup code page -------------------------------------------------------------------------------------------------------------------
 
-/** The response to the POST that made the code: shown once, never through a redirect, no done line (REQ-ADM-014; REQ-CRYPT-111 item 6 headers come from `sendHtml`). */
 /** The warning of #155: an address of this computer only is no address to send a colleague to. */
 function localOnly(ctx: AdminCtx): Html {
   const url = ctx.deps.cfg.publicBaseUrl;
   return isLoopbackHostname(url.hostname) ? html`<div class="warning"><strong>${AGENTS.warningLead}</strong> ${ACCOUNTS.localOnly(url.origin)}</div>` : html``;
 }
 
+/** The response to the POST that made the code: shown once, never through a redirect, no done line (REQ-ADM-014; REQ-CRYPT-111 item 6 headers come from `sendHtml`). */
 export function setupCodePage(ctx: AdminCtx, name: string, issued: SetupCodeIssued, again: boolean): Promise<FastifyReply> {
   const address = new URL("/setup-account", ctx.deps.cfg.publicBaseUrl).toString();
   return ctx.page({

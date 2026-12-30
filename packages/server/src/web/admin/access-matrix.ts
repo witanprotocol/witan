@@ -109,21 +109,28 @@ export function accessSummary(d: AgentDetail): string[] {
   return [...(allowed.length > 0 ? [`${AGENTS.accessAllowed}: ${allowed.join("; ")}.`] : []), ...(denied.length > 0 ? [`${AGENTS.accessDenied}: ${denied.join("; ")}.`] : [])];
 }
 
+/** Whether a grant's selector matches a cell's, as the decision point matches them: `groups` is every group scope, never the organisation or private notes. */
+const covers = (g: GrantSelector, s: GrantSelector): boolean => sameSelector(g, s) || (g.kind === "groups" && s.kind === "scope");
+
+/** Whether an earlier deny of the same action overrode this earlier allow, so the agent did not have it (REQ-AUTHZ-016). */
+export const overridden = (allow: GrantCell, earlier: readonly GrantCell[]): boolean => earlier.some((g) => g.effect === "deny" && g.action === allow.action && covers(g.selector, allow.selector));
+
 /**
- * What an approved agent can do with its stored grants, as the decision point reads them (a matching deny wins; `groups` is every group scope, never the
- * organisation): whether it can use private notes, anything shared, and whether it can propose to some shared scope.
+ * What an approved agent can do with its stored grants, as the decision point reads them (a matching deny wins). A shared scope is the organisation or a group
+ * scope that exists now. `delete` alone uses nothing: no delete tool is built. Shared notes are in use only when one can be read. `supersede` opens no proposal
+ * yet: when `brain_supersede` is built, `read` and `supersede` on a scope will propose without `propose`, and `propose` here must count it.
  */
-export function reachOf(d: AgentDetail): { private: boolean; shared: boolean; propose: boolean } {
-  const matches = (g: GrantCell, s: GrantSelector): boolean => sameSelector(g.selector, s) || (g.selector.kind === "groups" && s.kind === "scope");
+export function reachOf(d: AgentDetail): { propose: boolean; write: boolean; read: boolean; shared: boolean } {
   const open = (s: GrantSelector, action: GrantAction): boolean => {
-    const about = d.grants.filter((g) => g.action === action && matches(g, s));
+    const about = d.grants.filter((g) => g.action === action && covers(g.selector, s));
     return about.some((g) => g.effect === "allow") && !about.some((g) => g.effect === "deny");
   };
   // The scopes themselves: the `groups` row is no scope, so a grant on it opens nothing while there is none.
   const shared = d.selectors.map((x) => x.selector).filter((s) => s.kind === "org" || s.kind === "scope");
   return {
-    private: GRANT_ACTIONS.some((a) => open({ kind: "private" }, a)),
-    shared: shared.some((s) => GRANT_ACTIONS.some((a) => open(s, a))),
     propose: shared.some((s) => open(s, "propose")),
+    write: open({ kind: "private" }, "write_private"),
+    read: open({ kind: "private" }, "read"),
+    shared: shared.some((s) => open(s, "read")),
   };
 }

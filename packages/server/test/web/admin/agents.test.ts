@@ -4,7 +4,9 @@
 import { readFileSync } from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AdminResult, AgentDetail, AgentSummary, FormToken } from "../../../src/admin/api.js";
+import { createPdp } from "../../../src/authz/pdp.js";
 import { grantId, startBasis } from "../../../src/admin/prefill.js";
+import { agentTexts } from "../../../src/test-seam/agent-texts.js";
 import { registerAdmin } from "../../../src/web/admin/index.js";
 import { H, agent, agentDetail, hiddenOf, ref, scope, tok } from "./fixtures.js";
 import { ACTOR, makeApp, textOf, type Harness, type Over } from "./harness.js";
@@ -62,9 +64,22 @@ describe("agents list (wireframe 12)", () => {
       agent("R3", { displayName: "Both", level: "A4", levelReason: "loopback_and_other", redirectHosts: ["127.0.0.1", "app.example.com"] }),
       agent("R4", { displayName: "Self", level: "A4", levelReason: "dynamic_registration" }),
       // A pre-registered client published no description, and its client ID names no site (#150).
+      agent("R6", { registration: "preregistered", level: "A3", levelReason: "loopback_only", redirectHosts: ["127.0.0.1"] }),
+      agent("R7", { registration: "preregistered", level: "A4", levelReason: "loopback_and_other", redirectHosts: ["127.0.0.1", "app.example.com"] }),
       agent("R5", { displayName: "Desk", registration: "preregistered", level: "A4", levelReason: "redirect_other_origin", address: "desk-01", clientHost: "desk-01", redirectHosts: ["desk.example.com"] }),
     ]);
-    const t = textOf((await a.get("/admin/agents", "admin")).body);
+    const body = (await a.get("/admin/agents", "admin")).body;
+    const t = textOf(body);
+    // Every warning holds exactly one declared text of its own level and none of the other (conformance section 1, "Declared agent texts").
+    const declared = agentTexts().admin.warning;
+    const cards = body.split('<div class="block">').slice(1);
+    expect(cards).toHaveLength(7);
+    for (const card of cards) {
+      const level = /<strong class="level (a3|a4)">/.exec(card)?.[1] === "a3" ? "A3" : "A4";
+      const warning = textOf(/<div class="warning">.*?<\/div>/s.exec(card)?.[0] ?? "");
+      expect(declared[level].filter((x) => warning.includes(x)), warning).toHaveLength(1);
+      expect(declared[level === "A3" ? "A4" : "A3"].filter((x) => warning.includes(x)), warning).toHaveLength(0);
+    }
     expect(t).toContain("Warning: this agent returns only to the person's own computer (127.0.0.1). Any other program on that computer could claim to be it.");
     expect(t).toContain("Warning: this agent sends people back to writer.example.com:8443, which is not where it published its description (writer.example.com). Witan cannot tell whether that address belongs to the same app.");
     expect(t).toContain("Warning: this agent returns both to the person's own computer and to a website.");
@@ -159,7 +174,7 @@ describe("one agent (wireframe 13)", () => {
     expect(t).toContain("Because of this, it was set back to New and its access was removed.");
     // A denied right is never listed as access it had; the denies are named on their own (#165).
     expect(t).toContain("Access it had before (not given back): Read in Sales Propose for sharing in Sales You can give these back one by one");
-    expect(t).toContain("Denied to it before (no longer in force): Write personal notes in Each person's private notes You can deny these again when you approve it.");
+    expect(t).toContain("Denied to it before (no longer in force): Write personal notes in Each person's private notes You can deny these again when you approve it. Giving access back without its denies can give more than it had before.");
     expect(t).toContain("New. It can use only each person's private notes.");
     expect(r.body).toContain("/approve");
     expect(r.body).toContain("/block");
@@ -173,6 +188,17 @@ describe("one agent (wireframe 13)", () => {
     const table = /<table class="data">.*?<\/table>/s.exec((await a.get("/admin/agents/TW", "admin")).body)?.[0] ?? "";
     expect(table.match(/<tr>/g)).toHaveLength(2); // the head and the one row that changed
     expect(table).not.toContain(same);
+  });
+
+  it("an allow that a wider deny overrode is not listed as access it had, and giving back without the denies is said to give more (#165)", async () => {
+    const cell = (kind: "groups" | "sales", action: string, effect: string) => ({ selector: kind === "sales" ? salesRow.selector : { kind }, action, effect });
+    // Read: allowed in Sales, denied in every group scope, so never had. Propose: the reverse, had everywhere but Sales.
+    const earlierGrants = [cell("sales", "read", "allow"), cell("groups", "read", "deny"), cell("groups", "propose", "allow"), cell("sales", "propose", "deny")] as AgentDetail["earlierGrants"];
+    const a = await one(detail(agent("TW", { reset: true }), { before: { method: "none", redirectHosts: ["a.example"] }, now: { method: "none", redirectHosts: ["b.example"] }, earlierGrants }));
+    const t = textOf((await a.get("/admin/agents/TW", "admin")).body);
+    expect(t).toContain("Access it had before (not given back): Propose for sharing in Every group scope You can give these back one by one");
+    expect(t).toContain("Allowed before, but a Deny overrode it, so it did not have it: Read in Sales Denied to it before (no longer in force): Read in Every group scope Propose for sharing in Sales");
+    expect(t).toContain("Giving access back without its denies can give more than it had before.");
   });
 
   it("an approved agent shows its access in words; a blocked one says it is blocked, narrows what can be changed, and offers Unblock and Change access", async () => {
@@ -191,28 +217,81 @@ describe("one agent (wireframe 13)", () => {
     expect(b.body).toContain("/access");
   });
 
-  const priv = { selector: { kind: "private" }, action: "read", effect: "allow" };
+  const priv = (action: string, effect = "allow") => ({ selector: { kind: "private" }, action, effect });
+  const on = (kind: "org" | "groups" | "sales", action: string, effect = "allow") => ({ selector: kind === "sales" ? salesRow.selector : { kind }, action, effect });
   const NO_SHARED = "It cannot propose to any shared scope yet.";
-  const PRIVATE_ONLY = `It can use private notes only. ${NO_SHARED}`;
+  const NO_WRITE = "It cannot propose to any shared scope yet, because it may not write personal notes.";
+  const PRIVATE_ONLY = "It can use private notes only.";
+  const NO_NOTES = "It cannot use any notes.";
   const CAN = "It can propose to a shared scope when the person belongs to it.";
+  const NEW_ONLY = "It can propose a new note as it writes it. It cannot propose a saved note, because it cannot read private notes.";
+  const rw = [priv("read"), priv("write_private")];
+
+  /** The decision point's own answer for these grants, so the sentence and the check cannot drift apart. */
+  async function decided(grants: { selector: { kind: string; scopeId?: string }; action: string; effect: string }[]) {
+    const scopes: Record<string, string> = { MINE: "private", org: "org", SCOPESALES: "group" };
+    const query = async (sql: string, args: unknown[]) => ({
+      rows: sql.includes("from agents")
+        ? [{ status: "approved" }]
+        : sql.includes("from agent_grants")
+          ? grants.map((g) => ({ selector: g.selector.kind, scope_id: g.selector.scopeId ?? null, actions: [g.action], effect: g.effect }))
+          : [{ id: args[0], org_id: "O", kind: scopes[String(args[0])], owner_handle: "P" }],
+    });
+    const pdp = createPdp({ db: { query } as never, directory: { facts: async () => ({ status: "disabled", groupIds: [] }) } as never, orgId: "O" });
+    const context = { org: "O", session: "s", freshness: "f", private_scope: "MINE" };
+    const may = async (action: "read" | "write_private" | "propose", scope: string): Promise<boolean> => {
+      const resource = { type: "item" as const, id: "i", properties: { scope, status: "private", writer: "P" } };
+      const out = (await pdp.evaluations({ options: { evaluations_semantic: "deny_on_first_deny" }, evaluations: (["agent", "user"] as const).map((type) => ({ subject: { type, id: type === "user" ? "P" : "C" }, action: { name: action }, resource, context })) })) as { evaluations: { decision: boolean }[] };
+      return out.evaluations[0]?.decision === true;
+    };
+    const propose = (await may("propose", "org")) || (await may("propose", "SCOPESALES"));
+    const write = await may("write_private", "MINE");
+    // brain_remember with a target needs write and propose; brain_propose of a saved note also needs read (REQ-AUTHZ-042).
+    return { newNote: propose && write, savedNote: propose && write && (await may("read", "MINE")) };
+  }
+
   it.each([
-    ["agent_approved", "private notes only", [priv], PRIVATE_ONLY],
-    ["access_saved", "nothing at all", [], `It cannot use any notes. ${NO_SHARED}`],
-    ["access_unchanged", "reads a shared scope", [priv, { selector: salesRow.selector, action: "read", effect: "allow" }], NO_SHARED],
-    ["agent_approved", "proposes to every group scope", [priv, { selector: { kind: "groups" }, action: "propose", effect: "allow" }], CAN],
-    ["access_saved", "proposes to the organisation", [{ selector: { kind: "org" }, action: "propose", effect: "allow" }], CAN],
-    ["access_saved", "is denied the only scope it was allowed", [priv, { selector: salesRow.selector, action: "propose", effect: "allow" }, { selector: { kind: "groups" }, action: "propose", effect: "deny" }], PRIVATE_ONLY],
-  ])("after %s, the result line says what an agent that %s can do (#153)", async (line, _what, grants, says) => {
+    ["reads and writes, proposes to the organisation", [...rw, on("org", "propose")], CAN],
+    ["reads and writes, proposes to every group scope", [...rw, on("groups", "propose")], CAN],
+    ["writes but cannot read private notes", [priv("write_private"), on("org", "propose")], NEW_ONLY],
+    ["has no private grant", [on("org", "propose")], `${NO_NOTES} ${NO_WRITE}`],
+    ["only reads private notes", [priv("read"), on("groups", "propose")], `${PRIVATE_ONLY} ${NO_WRITE}`],
+    ["is denied writing", [...rw, priv("write_private", "deny"), on("org", "propose")], `${PRIVATE_ONLY} ${NO_WRITE}`],
+    ["only reads and writes private notes", rw, `${PRIVATE_ONLY} ${NO_SHARED}`],
+    ["only deletes private notes", [priv("delete")], `${NO_NOTES} ${NO_SHARED}`],
+    ["only rejects in the organisation", [on("org", "reject")], `${NO_NOTES} ${NO_SHARED}`],
+    ["reads a shared scope", [...rw, on("sales", "read")], NO_SHARED],
+    ["is denied the only scope it was allowed", [...rw, on("sales", "propose"), on("groups", "propose", "deny")], `${PRIVATE_ONLY} ${NO_SHARED}`],
+    ["has both effects on one cell", [...rw, on("org", "propose"), on("org", "propose", "deny")], `${PRIVATE_ONLY} ${NO_SHARED}`],
+  ])("after a save, the result line is true for an agent that %s (#153)", async (_what, grants, says) => {
     const a = await one(detail(agent("A1", { status: "approved" }), { grants: grants as AgentDetail["grants"], forms: { "agent.grants": tok("g") } }));
-    const r = await a.get(`/admin/agents/A1?done=${line}`, "admin");
+    const r = await a.get("/admin/agents/A1?done=access_saved", "admin");
     const result = /<p class="success" role="status">(.*?)<\/p>/s.exec(r.body)?.[1] ?? "";
-    expect(textOf(result)).toContain(says);
-    // The way to change it, when no shared scope is open to a proposal.
+    expect(textOf(result)).toBe(`Access saved. ${says}${says === CAN ? "" : " Change its access"}`);
+    // The way to change it, whenever something keeps it from proposing.
     expect(result.includes('<a href="/admin/agents/A1/access">Change its access</a>')).toBe(says !== CAN);
-    // Without a result there is no such sentence; an approved agent with no grant is not said to use private notes (REQ-AUTHZ-044 item 2).
+    const { newNote, savedNote } = await decided(grants);
+    expect(says === CAN).toBe(savedNote);
+    expect(says === NEW_ONLY).toBe(newNote && !savedNote);
+  });
+
+  it.each(["agent_approved", "access_unchanged"])("the sentence follows %s too, and never without a result; an approved agent with no grant is not said to use private notes (#153)", async (done) => {
+    const a = await one(detail(agent("A1", { status: "approved" }), { forms: { "agent.grants": tok("g") } }));
+    expect(textOf((await a.get(`/admin/agents/A1?done=${done}`, "admin")).body)).toContain(`${NO_NOTES} ${NO_SHARED}`);
     const plain = textOf((await a.get("/admin/agents/A1", "admin")).body);
-    expect(plain).not.toContain(says);
-    if (grants.length === 0) expect(plain).toContain("It has no access to any notes.");
+    expect(plain).not.toContain(NO_SHARED);
+    expect(plain).toContain("It has no access to any notes.");
+  });
+
+  it.each(["new", "blocked"] as const)("a %s agent gets no sentence about proposing (#153)", async (status) => {
+    const a = await one(detail(agent("A1", { status }), { grants: [...rw, on("org", "propose")] as AgentDetail["grants"] }));
+    expect(textOf((await a.get("/admin/agents/A1?done=access_saved", "admin")).body)).not.toMatch(/It can(not)? propose|It can use private notes only|It cannot use any/);
+  });
+
+  it("every group scope opens nothing while there is none (#153)", async () => {
+    const grants = [...rw, on("groups", "propose")] as AgentDetail["grants"];
+    const a = await one(agentDetail(agent("A1", { status: "approved" }), { grants }));
+    expect(textOf((await a.get("/admin/agents/A1?done=access_saved", "admin")).body)).toContain(`${PRIVATE_ONLY} ${NO_SHARED}`);
   });
 
   it("changed while looking: the page with a focused box naming the agent", async () => {
