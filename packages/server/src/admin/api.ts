@@ -119,8 +119,14 @@ export interface SharedWidening {
   allowed: GrantCell[];
   noLongerDenied: GrantCell[];
 }
+/** What a new display name is also: this person's own sign-in name, another person's (which one), the display name of others (how many, and one of them). */
+export interface NameClash {
+  ownSignIn: boolean;
+  signInOf?: string;
+  others?: { count: number; first: string };
+}
 /** A warning with what its page must list. */
-export type Warned = { warning: "no_admin_factor" | "display_name_shared" } | { warning: "a3_a4_widening"; shared: SharedWidening };
+export type Warned = { warning: "no_admin_factor" } | { warning: "display_name_shared"; clash: NameClash } | { warning: "a3_a4_widening"; shared: SharedWidening };
 
 /** The fields a field error can name. */
 export const FIELD_NAMES = ["name", "display_name", "group_name", "description", "reason", "reset_tick", "window_hours", "heads", "term", "people"] as const;
@@ -624,7 +630,7 @@ export interface AdminServices {
     /** Exact full handle, spaces and case ignored, no prefix (REQ-ADM-011). */
     byHandle(actor: AdminActor, text: string): Promise<PersonHandle | null>;
     detail(actor: AdminActor, handle: PersonHandle): Promise<AccountDetail | null>;
-    /** `displayName` is absent when the field was left empty; one that another account already shows is asked about first (REQ-PRIN-026 item 5). */
+    /** `displayName` is absent when the field was left empty; one that another account shows, or that is a sign-in name, is asked about first (REQ-PRIN-026 item 5). */
     create(actor: AdminActor, token: FormToken, input: { name: string; displayName?: string; groups: GroupId[] }): Promise<AdminResult<SetupCodeIssued>>;
     issueSetupCode(actor: AdminActor, token: FormToken, handle: PersonHandle): Promise<AdminResult<SetupCodeIssued>>;
     cancelSetupCode(actor: AdminActor, token: FormToken, handle: PersonHandle): Promise<AdminResult>;

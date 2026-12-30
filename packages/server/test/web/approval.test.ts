@@ -138,13 +138,20 @@ describe("the approval page", () => {
       expect(res.headers["x-frame-options"]).toBe("DENY");
       expect(res.headers["cache-control"]).toBe("no-store");
       expect(await logged(a.e.w.carol, id)).toEqual([a.e.w.scopes.fin]);
-      // A display name takes the place of the sign-in name, on the queue too, and is shown as text (REQ-WRT-021, REQ-PRIN-026).
+      const both = async () => [(await carol.req("GET", `/approvals/${id}`)).body, (await carol.req("GET", "/approvals")).body] as const;
+      const [plainPage, plainQueue] = await both();
+      expect(plainPage).toContain("<dt>Written by (sign-in name)</dt><dd><bdi>alice</bdi></dd>\n<dt>Agent level");
+      expect(plainQueue).toContain("by <bdi>alice</bdi> (sign-in name).");
+      // A display name is not unique, so the labelled sign-in name stands beside it, on the queue too; both are shown as text (REQ-WRT-021, decision #386).
       const show = (name?: string) => a.store.changeRecord(a.e.w.alice as PersonHandle, (r) => (name === undefined ? void delete r.displayName : void (r.displayName = name)));
-      await show("Alice <b>Smith</b>");
       try {
-        const named = "<bdi>Alice &#60;b&#62;Smith&#60;/b&#62;</bdi>";
-        expect((await carol.req("GET", `/approvals/${id}`)).body).toContain(`<dt>Written by</dt><dd>${named}</dd>`);
-        expect((await carol.req("GET", "/approvals")).body).toContain(`by ${named}.`);
+        // The second one is the sign-in name of the steward who reads the page.
+        for (const [name, shown] of [["Alice <b>Smith</b>", "Alice &#60;b&#62;Smith&#60;/b&#62;"], ["carol", "carol"]] as const) {
+          await show(name);
+          const [page, queue] = await both();
+          expect(page).toContain(`<dt>Written by</dt><dd><bdi>${shown}</bdi></dd>\n<dt>Sign-in name</dt><dd><bdi>alice</bdi></dd>`);
+          expect(queue).toContain(`by <bdi>${shown}</bdi> (sign-in name: <bdi>alice</bdi>).`);
+        }
       } finally {
         await show();
       }
@@ -317,7 +324,7 @@ describe("the approval page", () => {
       expect(queue).toContain(`<a href="/approvals/${id}"><span class="written">${esc(S.title)}</span></a>`);
       expect(queue).toContain(`<dt>Name chosen by the agent</dt><dd><bdi class="chosen">${esc(S.agent)}</bdi></dd>`);
       expect(queue).toContain("For <strong><bdi>Finance</bdi></strong>. Proposed ");
-      expect(queue).toContain(" by <bdi>alice</bdi>.");
+      expect(queue).toContain(" by <bdi>alice</bdi> (sign-in name).");
       // The version page: each field in its element, the name behind its label, the facts before the sheet in the source.
       expect(version).toContain(`<h1 class="title"><span class="written">${esc(S.title)}</span></h1>`);
       expect(version).toContain(`<pre class="content written">${esc(S.content)}</pre>`);
@@ -687,9 +694,11 @@ describe("the approval page", () => {
         const before = await alerts();
         const res = await carol.req("GET", `/approvals/${id}`);
         expect(res.statusCode).toBe(200);
-        expect(res.body).toContain("unknown");
+        expect(res.body).toContain("<dt>Written by</dt><dd>unknown</dd>\n<dt>Agent level");
         expect(res.body).toContain("Forecast note");
-        expect((await carol.req("GET", "/approvals")).body).toContain(id);
+        const queue = (await carol.req("GET", "/approvals")).body;
+        expect(queue).toContain(id);
+        expect(queue).toContain("by unknown.");
         expect((await alerts()) - before).toBe(1);
       } finally {
         await pool().query("insert into account_records (person_handle, person_key_version, generation, sealed, updated_at) values ($1, $2, $3, $4, $5)", [saved.person_handle, saved.person_key_version, saved.generation, saved.sealed, saved.updated_at]);
@@ -704,7 +713,7 @@ describe("the approval page", () => {
       try {
         const res = await carol.req("GET", `/approvals/${id}`);
         expect(res.statusCode).toBe(200);
-        expect(res.body).toContain("unknown");
+        expect(res.body).toContain("<dt>Written by</dt><dd>unknown</dd>\n<dt>Agent level");
       } finally {
         open.mockRestore();
       }

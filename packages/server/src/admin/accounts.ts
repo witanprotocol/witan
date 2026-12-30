@@ -33,6 +33,7 @@ import type {
   FormKind,
   FormToken,
   Forms,
+  NameClash,
   ScopeId,
 } from "./api.js";
 import { checkUsersBound, CREATE_FORM_REF, recordMoved, type AccountAdminDeps } from "./accounts-create.js";
@@ -40,7 +41,7 @@ import { act, stale, type Body } from "./act.js";
 import { AdminAbort, type AdminTx } from "./commit.js";
 import type { DraftInput } from "./drafts.js";
 import { issueForm, type Bound } from "./forms.js";
-import { checkDisplayName, displayNameShared } from "./names.js";
+import { checkDisplayName, displayNameClash } from "./names.js";
 import { groupRefs, scopeRefs } from "./refs.js";
 
 export interface AccountServiceDeps extends AccountAdminDeps {
@@ -376,26 +377,26 @@ export async function saveRoles(d: AccountServiceDeps, actor: AdminActor, token:
   }, { admin: input.admin, stewardOf: input.stewardOf });
 }
 
-/** Sets or changes the name colleagues see (REQ-PRIN-026): warned about once when another account already shows it, never refused for that. */
+/** Sets or changes the name colleagues see (REQ-PRIN-026): asked about once when it is taken or a sign-in name (`displayNameClash`), never refused for that. */
 export async function setDisplayName(d: AccountServiceDeps, actor: AdminActor, token: FormToken, handle: PersonHandle, input: { name: string }): Promise<AdminResult> {
   const kept = { display_name: input.name };
   const checked = checkDisplayName(input.name);
   if (!checked.ok) return { kind: "invalid", fields: { display_name: checked.key }, input: kept };
   if (!d.keys.serving()) return { kind: "unavailable" };
   // Before the action's transaction: it opens every record, each on a connection of its own.
-  const shared = await displayNameShared({ pool: d.pool, accounts: d.accounts }, checked.name, handle);
-  return writeDisplayName(d, actor, token, handle, checked.name, shared, kept);
+  const clash = await displayNameClash({ pool: d.pool, accounts: d.accounts }, checked.name, { handle });
+  return writeDisplayName(d, actor, token, handle, checked.name, clash, kept);
 }
 
 /** Removes the name colleagues see: its own action, never an empty name (REQ-PRIN-026 item 5). */
 export async function removeDisplayName(d: AccountServiceDeps, actor: AdminActor, token: FormToken, handle: PersonHandle): Promise<AdminResult> {
-  return writeDisplayName(d, actor, token, handle, undefined, false);
+  return writeDisplayName(d, actor, token, handle, undefined, null);
 }
 
-function writeDisplayName(d: AccountServiceDeps, actor: AdminActor, token: FormToken, handle: PersonHandle, name: string | undefined, shared: boolean, draft?: DraftInput): Promise<AdminResult> {
+function writeDisplayName(d: AccountServiceDeps, actor: AdminActor, token: FormToken, handle: PersonHandle, name: string | undefined, clash: NameClash | null, draft?: DraftInput): Promise<AdminResult> {
   return run(d, actor, token, "account.display_name", handle, "share", async (tx, bound, collector) => {
     await checkUsersBound(tx, handle, bound);
-    if (shared && bound["confirmed"] !== "display_name_shared") return { kind: "confirm", warning: "display_name_shared" };
+    if (clash && bound["confirmed"] !== "display_name_shared") return { kind: "confirm", warning: "display_name_shared", clash };
     const line = name === undefined ? "display_name_removed" : "display_name_saved";
     const changed = await d.accounts.changeWithin(
       tx.client,

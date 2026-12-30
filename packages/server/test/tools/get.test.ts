@@ -92,27 +92,36 @@ describe("brain_get (REQ-TOOL-301, 007, 008, 009; REQ-ITEM-013, 021; REQ-RET-007
     it("a record that does not open leaves the bare reference and one alert; no connection of the request is held while records are read", async () => {
       const id = await org();
       await show(e.w.carol, "Carol Jones");
-      const open = vi.spyOn(store, "openRecord").mockImplementation(async (h) => {
+      const open = vi.spyOn(store, "openRecords").mockImplementation(async (hs) => {
         expect(e.k.db.app.totalCount - e.k.db.app.idleCount, "no connection of the pool is out").toBe(0);
-        return AccountRecordStore.prototype.openRecord.call(store, h);
+        return AccountRecordStore.prototype.openRecords.call(store, hs);
       });
       // The approver of the seeded version has no record at all.
       expect(item(await get(id)).provenance).toMatchObject({ writer: { display_name: "Carol Jones" }, approver: { id: "ph_approver", type: "user" } });
       expect(item(await get(id)).provenance.approver).toEqual({ id: "ph_approver", type: "user" });
-      expect(open).toHaveBeenCalledTimes(4);
+      expect(open).toHaveBeenCalledTimes(2);
+      // A search page reads its people in one call, and not before its own connection is back (Remy N3, N4).
+      await org("Second");
+      expect((((await e.call("brain_search", { query: "blue ink" }, { person: e.w.carol })).structured) as { results: WireItem[] }).results.length).toBeGreaterThan(1);
+      expect(open.mock.calls.slice(2).map(([hs]) => new Set(hs))).toEqual([new Set([e.w.carol, "ph_approver"])]);
       await settleAlerts(e.k.db.pool);
       expect((await e.k.db.pool.query("select 1 from integrity_alerts")).rowCount).toBe(1);
       await show(e.w.carol);
     });
 
     it("the key service away: get, search and propose are unavailable and change nothing; a note already stored is returned without the name", async () => {
-      e.accounts.current = { openRecord: async () => ({ kind: "unavailable" }) };
+      e.accounts.current = { openRecords: async (hs) => new Map(hs.map((h) => [h, { kind: "unavailable" }])) };
       expect(await get(mine, e.w.carol)).toBe(UNAVAILABLE);
       expect(await e.call("brain_search", { query: "blue ink" }, { person: e.w.carol })).toBe(UNAVAILABLE);
       expect(await e.call("brain_propose", { item_id: mine, target_scope_id: e.w.scopes.org }, { person: e.w.carol })).toBe(UNAVAILABLE);
       expect((await e.k.db.pool.query("select status from item_versions where id = $1", [mine])).rows).toEqual([{ status: "private" }]);
       const made = await e.call("brain_remember", { title: "New", content: "green" }, { person: e.w.carol });
       expect((made.structured as { item: WireItem }).item.provenance.writer).toEqual({ id: e.w.carol, type: "user" });
+      // Any other failure after the permit: `not_found` from brain_get and `unavailable` from brain_search (REQ-AUTHZ-043), with a line for the operator.
+      e.accounts.current = { openRecords: async () => Promise.reject(new Error("timeout exceeded when trying to connect")) };
+      expect(await get(mine, e.w.carol)).toBe(NOT_FOUND);
+      expect(e.logs.at(-1)).toMatch(/^brain_get not_found: names: /);
+      expect(await e.call("brain_search", { query: "blue ink" }, { person: e.w.carol })).toBe(UNAVAILABLE);
     });
   });
 

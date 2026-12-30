@@ -3,7 +3,7 @@
 // The copy deck of the admin page (Uma's ux-design.md sections 6 and 7, with the changes of her plan review I5, I8, I9 and I10). One place for every string, keyed
 // by the closed keys of `src/admin/api.ts` and by screen, so a copy test can walk them all. No pronoun is used for an account: the name is repeated or the
 // text says "they" (I8). Plain text only: a value a person or an agent supplied is passed in and escaped by the `html` tag at the page.
-import type { DoneKey, FieldErrorKey, FormLineKey, RefusalKey, WarningKey } from "../../admin/api.js";
+import type { DoneKey, FieldErrorKey, FormLineKey, NameClash, RefusalKey, WarningKey } from "../../admin/api.js";
 
 // ---- Shell (7.1) ---------------------------------------------------------------------------------------------------------------------------------
 
@@ -218,7 +218,7 @@ export function fieldError(key: FieldErrorKey, kind: NameKind | "other" = "other
   }
 }
 
-export const WARNING: Record<WarningKey, (agent: string) => { h1: string; lead: string; text: string; save: string; back: string }> = {
+export const WARNING: Record<Exclude<WarningKey, "display_name_shared">, (agent: string) => { h1: string; lead: string; text: string; save: string; back: string }> = {
   a3_a4_widening: (agent) => ({
     h1: `Give ${agent} access to shared scopes?`,
     lead: "Warning:",
@@ -233,14 +233,29 @@ export const WARNING: Record<WarningKey, (agent: string) => { h1: string; lead: 
     save: "Save roles anyway",
     back: "Cancel",
   }),
-  display_name_shared: (shown) => ({
-    h1: "Another account already shows this name",
-    lead: "Warning:",
-    text: `another account already shows the name ${shown}. People will not be able to tell the two apart.`,
-    save: "Use this name anyway",
-    back: "Go back and change it",
-  }),
 };
+
+/** The question before a name that is taken or a sign-in name (decision #386, Uma U2): one page, with every reason that applies. `person` is the sign-in name. */
+export const NAME_WARNING = {
+  h1: (shown: string, person: string): string => `Use the name "${shown}" for ${person}?`,
+  lead: "Warning:",
+  text: "check this name before you use it.",
+  reasons: (c: NameClash, person: string): string[] => [
+    ...(c.ownSignIn
+      ? [`This is the name ${person} signs in with. Everyone who can read ${person}'s notes would see it, and so would their AI apps. It is safer to keep sign-in names private. A full name, such as Alice Smith, is better.`]
+      : []),
+    ...(c.signInOf !== undefined
+      ? [`Another person signs in with this name: ${c.signInOf}. Colleagues could think that ${c.signInOf} wrote ${person}'s notes, and they would see a sign-in name that is safer kept private.`]
+      : []),
+    ...(c.others === undefined
+      ? []
+      : c.others.count === 1
+        ? [`Another person already has this name: the account ${c.others.first}. Colleagues will not be able to tell the two apart.`]
+        : [`${c.others.count} other people already have this name, among them the account ${c.others.first}. Colleagues will not be able to tell them apart.`]),
+  ],
+  save: "Use this name anyway",
+  back: "Go back and change it",
+} as const;
 
 // ---- Overview (Task 15; Uma section 4) -----------------------------------------------------------------------------------------------------------
 
@@ -340,15 +355,16 @@ export const ACCOUNTS = {
   lastAdminOff: (name: string): string => `${name} is the only administrator who can sign in. Make someone else an administrator first.`,
   ownOff: "Your own account cannot be turned off here.",
   displaySection: "Name shown to colleagues",
-  displayNone: "None. Colleagues see \"a colleague\" instead of a name.",
+  displayNone: "None. Colleagues see \"a colleague\" instead. People who approve notes see the sign-in name.",
   displayAdd: "Add a name",
   displayChange: "Change the name",
   displayH1: (name: string): string => `Name shown to colleagues for ${name}`,
-  displayHelp: "People see this name on the notes this person writes, and AI apps get it with those notes. It is never used to sign in.",
+  displayHelp: "For example Alice Smith. Do not use the sign-in name. Colleagues see this on the notes this person writes, and so do their AI apps.",
+  displayEmpty: "Enter a name. To show no name, use \"Remove the name\" below.",
   displayEverywhere: (name: string): string => `A change shows on every note ${name} ever wrote, not only on new ones.`,
   displaySave: "Save the name",
   displayRemove: "Remove the name",
-  displayRemoveHelp: "Without a name, colleagues see \"a colleague\" on this person's notes.",
+  displayRemoveHelp: "Colleagues will see \"a colleague\" on this person's notes. People who approve notes will still see the sign-in name.",
   rolesSection: "Roles",
   rolesValue: (admin: boolean): string => (admin ? "Administrator" : "Member"),
   stewardOfLabel: "Steward of",
@@ -386,9 +402,9 @@ export const ACCOUNTS = {
   // Create
   createH1: "Create an account",
   nameLabel: "Account name",
-  nameHelp: "People type this to sign in. Use letters and digits; you may also use . _ - and other ASCII punctuation. No spaces. Names are compared without regard to capital letters, so Carol and carol are the same name.",
+  nameHelp: "This is the sign-in name: people type it to sign in. Use letters and digits; you may also use . _ - and other ASCII punctuation. No spaces. Names are compared without regard to capital letters, so Carol and carol are the same name.",
   displayLabel: "Name shown to colleagues (optional)",
-  displayCreateHelp: "People see this name on the notes this person writes, and AI apps get it with those notes. Without one, colleagues see \"a colleague\". It is never used to sign in, and you can change it later.",
+  displayCreateHelp: "For example Alice Smith. Do not use the sign-in name. Colleagues see this on the notes this person writes, and so do their AI apps. If you leave it empty, they see \"a colleague\". You can change it later.",
   groupsLegend: "Groups (optional)",
   noGroupsYet: "No groups yet. You can add this person to groups later.",
   groupChoice: (name: string, ref: string, n: number): string => `${name} (ref ${ref}, ${n} ${n === 1 ? "person" : "people"})`,

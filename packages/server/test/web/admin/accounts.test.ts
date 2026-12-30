@@ -419,7 +419,7 @@ describe("one account (wireframe 03)", () => {
   it("the name shown to colleagues: its value or none, as text, with a form of its own; removing it is a separate form (REQ-PRIN-026)", async () => {
     const own = `/admin/accounts/${H.carol}/display-name`;
     const none = await page(view({}));
-    expect(textOf(none.body)).toContain('Name shown to colleagues None. Colleagues see "a colleague" instead of a name. Add a name');
+    expect(textOf(none.body)).toContain('Name shown to colleagues None. Colleagues see "a colleague" instead. People who approve notes see the sign-in name. Add a name');
     await h?.close();
     const remove = vi.fn(async () => done("display_name_removed"));
     const carol = summary(H.carol, "carol", { displayName: "Carol <i>" });
@@ -430,13 +430,25 @@ describe("one account (wireframe 03)", () => {
     const form = await a.get(own, "admin");
     expect(form.body).toContain('value="Carol &#60;i&#62;"');
     expect(textOf(form.body)).toContain("A change shows on every note carol ever wrote, not only on new ones.");
+    expect(textOf(form.body)).toContain("For example Alice Smith. Do not use the sign-in name.");
+    expect(textOf(form.body)).toContain("People who approve notes will still see the sign-in name.");
     const bad = await a.post(own, { token: "tok-account.display_name", display_name: " " }, "admin");
     expect(bad.status).toBe(400);
-    expect(bad.body).toContain('<a href="#display_name">Enter a name. It cannot be only spaces or invisible characters.');
+    expect(bad.body).toContain('<a href="#display_name">Enter a name. To show no name, use &#34;Remove the name&#34; below.');
     const gone = await a.post(`${own}/remove`, { token: hiddenOf(form.body, `${own}/remove`, "token") as string }, "admin");
     expect(remove).toHaveBeenCalledWith(ACTOR, "tok-account.display_name", H.carol);
     expect(gone.headers["location"]).toBe(`/admin/accounts/${H.carol}?done=display_name_removed`);
     await a.close();
+    // Every reason that applies is on the one page before the save, in Uma's order (decision #386).
+    for (const [clash, reasons] of [
+      [{ ownSignIn: true, signInOf: "bob", others: { count: 3, first: "annl" } }, ["This is the name carol signs in with. Everyone who can read carol's notes would see it, and so would their AI apps. It is safer to keep sign-in names private. A full name, such as Alice Smith, is better.", "Another person signs in with this name: bob. Colleagues could think that bob wrote carol's notes, and they would see a sign-in name that is safer kept private.", "3 other people already have this name, among them the account annl. Colleagues will not be able to tell them apart."]],
+      [{ ownSignIn: false, others: { count: 1, first: "annl" } }, ["Another person already has this name: the account annl. Colleagues will not be able to tell the two apart."]],
+    ] as const) {
+      const c = await app(withDetail(view({}, carol), { setDisplayName: vi.fn(async () => ({ kind: "confirm", warning: "display_name_shared", clash, token: tok("next"), draftKey: "dk" })) }));
+      const asked = await c.post(own, { token: "tok-account.display_name", display_name: "Carol" }, "admin");
+      expect(textOf(asked.body)).toContain(`Use the name "Carol" for carol? Warning: check this name before you use it. ${reasons.join(" ")} Use this name anyway Go back and change it`);
+      await c.close();
+    }
     // A record that does not open offers no such form (REQ-ADM-013 item 1).
     const b = await app(withDetail(detail({ readable: false, handle: H.carol, admin: false, stewardOf: [], status: "enabled" })));
     expect((await b.get(`/admin/accounts/${H.carol}`, "admin")).body).not.toContain("/display-name");

@@ -25,7 +25,7 @@ import type { AdminActor, AdminResult, DraftKey, FieldErrorKey, FieldName, FormK
 import { AdminAbort, precheckAdminAction, runAdminAction, type AdminTx, type RunDeps, type RunOpts } from "./commit.js";
 import { LOST_DRAFT_KEY, type DraftInput } from "./drafts.js";
 import type { Bound } from "./forms.js";
-import { checkDisplayName, displayNameShared } from "./names.js";
+import { checkDisplayName, displayNameClash } from "./names.js";
 
 /** The object reference of the account list's create form: it is bound to nothing (a new account has no generation). */
 export const CREATE_FORM_REF = "new";
@@ -84,8 +84,9 @@ export async function createAccount(d: AccountAdminDeps, actor: AdminActor, toke
     }
     if ((await d.ring.findLookupEntry(mac)) !== null) return { kind: "invalid", fields: { name: "name_taken" }, input: kept };
     // The warning too comes before any keyring write: the account is made only by the form that confirmed it.
-    if (display && (await displayNameShared({ pool: d.pool, accounts: d.accounts }, display.name))) {
-      const ask = await precheckAdminAction(d, actor, token, "account.create", CREATE_FORM_REF, opts, { warning: "display_name_shared" });
+    const clash = display && (await displayNameClash({ pool: d.pool, accounts: d.accounts }, display.name, { signInName: checked.stored }));
+    if (clash) {
+      const ask = await precheckAdminAction(d, actor, token, "account.create", CREATE_FORM_REF, opts, { warning: "display_name_shared", clash });
       if (ask) return ask;
     }
     // Keyring first, never under an item-store row lock (lock order rule 7).

@@ -316,18 +316,40 @@ describe("the accounts section", () => {
         const [ann, other] = [await w.mkUser(uniq("ann")), await w.mkUser(uniq("other"))];
         const name = uniq("Ann ");
         expect((await set(actor, ann, name)).kind).toBe("done");
-        for (const same of [`${name} `, `\u200b${name.toUpperCase()}`]) {
+        const nameOfAnn = (await w.store.openRecord(ann)) as { record: PersonRecord };
+        const clash = { ownSignIn: false, others: { count: 1, first: nameOfAnn.record.name } };
+        for (const same of [`${name} `, `\u200b${name.toUpperCase()}`, name.replace(" ", "  "), name.replace(" ", ""), name.replace(" ", "\u2028")]) {
           const asked = await set(actor, other, same);
-          expect(asked).toMatchObject({ kind: "confirm", warning: "display_name_shared" });
+          expect(asked).toMatchObject({ kind: "confirm", warning: "display_name_shared", clash });
           expect(await nameOf(other)).toBeUndefined();
         }
         const asked = await set(actor, other, name);
         expect(await setDisplayName(d, actor, (asked as { token: FormToken }).token, other, { name })).toEqual({ kind: "done", line: "display_name_saved" });
         expect(await nameOf(other)).toBe(name);
+        // The name it already has is not asked about again (Remy N1).
+        expect(await set(actor, other, `${name} `)).toEqual({ kind: "done", line: "display_name_saved" });
         expect(await changes(other)).toEqual(["set"]);
         // The account's own name is not another account's.
         expect((await set(actor, ann, `${name}a`)).kind).toBe("done");
         expect((await set(actor, ann, `${name}A`)).kind).toBe("done");
+      });
+
+      it("a name that is a sign-in name, one's own or another's, is asked about once with every reason, and then saved (decision #386)", async () => {
+        const actor = await newAdmin();
+        const [own, bobs] = [uniq("own"), uniq("bob")];
+        const [h, bob, x, y] = [await w.mkUser(own), await w.mkUser(bobs), await w.mkUser(uniq("x")), await w.mkUser(uniq("y"))];
+        const once = async (who: PersonHandle, name: string, clash: unknown) => {
+          const asked = await set(actor, who, name);
+          expect(asked).toEqual({ kind: "confirm", warning: "display_name_shared", clash, token: expect.any(String), draftKey: expect.any(String) });
+          expect(await setDisplayName(d, actor, (asked as { token: FormToken }).token, who, { name })).toEqual({ kind: "done", line: "display_name_saved" });
+        };
+        await once(h, own.toUpperCase(), { ownSignIn: true });
+        await once(x, bobs, { ownSignIn: false, signInOf: bobs });
+        const first = ((await w.store.openRecord(x)) as { record: PersonRecord }).record.name;
+        await once(y, bobs, { ownSignIn: false, signInOf: bobs, others: { count: 1, first } });
+        await once(bob, bobs, { ownSignIn: true, others: { count: 2, first: expect.any(String) } });
+        // Spaces inside a name do not count against a sign-in name: "Alice Smith" for the account `alicesmith` is not asked about.
+        expect((await set(actor, h, `${own.slice(0, 2)} ${own.slice(2)}`)).kind).toBe("done");
       });
     });
 

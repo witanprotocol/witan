@@ -166,6 +166,16 @@ export class AccountRecordStore {
     }
   }
 
+  /** The key of every version and the floor of several people, in one keyring statement, by handle and version. Throws `Away` for an outage. */
+  private async keysAndFloors(handles: readonly PersonHandle[]): Promise<Map<string, NonNullable<KeyAndFloor>>> {
+    try {
+      if (!this.d.keys.serving()) throw new Away();
+      return new Map((await this.d.ring.personKeysAndFloors(handles)).map((kf) => [`${kf.key.handle} ${kf.key.version}`, kf]));
+    } catch (e) {
+      throw this.outage(e);
+    }
+  }
+
   /**
    * Opens the sealed value of one row against the key and floor read in the same window. Throws `Away` for an outage; a record that does not open comes
    * back as a reason (the caller alerts). A generation below the floor does not open (REQ-CRYPT-128 item 3).
@@ -202,9 +212,12 @@ export class AccountRecordStore {
     return e;
   }
 
-  private async lockedRow(tx: PoolClient, handle: PersonHandle, lock: "share" | "update"): Promise<RecordRow | null> {
+  private lockedRow(tx: PoolClient, handle: PersonHandle, lock: "share" | "update"): Promise<RecordRow | null> {
+    return this.selectRow(tx, handle, lock === "share" ? " for share" : " for update");
+  }
+
+  private async selectRow(tx: PoolClient, handle: PersonHandle, suffix: "" | " for share" | " for update"): Promise<RecordRow | null> {
     await tx.query("select set_config('witan.account', $1, true)", [handle]);
-    const suffix = lock === "share" ? " for share" : " for update";
     const { rows } = await tx.query<RecordRow>(`select person_key_version, generation, sealed from account_records where person_handle = $1${suffix}`, [handle]);
     return rows[0] ?? null;
   }
@@ -299,6 +312,46 @@ export class AccountRecordStore {
       if (e instanceof Away) return { kind: "unavailable" };
       throw e;
     }
+  }
+
+  /**
+   * Opens the records of several accounts for a page that names many people: one keyring read for all their keys and floors, then every row on one
+   * connection, with no row lock. The floors are read before the rows, so a change that commits in between leaves a record above its floor, never below it.
+   * Whatever does not open here is opened again by `openRecord`, which decides and alerts. An item store failure is thrown.
+   */
+  async openRecords(handles: readonly PersonHandle[]): Promise<Map<PersonHandle, OpenOutcome>> {
+    const people = [...new Set(handles)];
+    const out = new Map<PersonHandle, OpenOutcome>();
+    if (people.length === 0) return out;
+    try {
+      const keys = await this.keysAndFloors(people);
+      const rows = new Map<PersonHandle, RecordRow>();
+      const tx = await this.d.pool.connect();
+      try {
+        await tx.query("begin");
+        for (const handle of people) {
+          const row = await this.selectRow(tx, handle, "");
+          if (row) rows.set(handle, row);
+        }
+      } finally {
+        await rollbackAndRelease(tx);
+      }
+      for (const handle of people) {
+        const row = rows.get(handle);
+        const kf = row && keys.get(`${handle} ${row.person_key_version}`);
+        const res = row && kf ? this.openRow(handle, row, kf, parseRecord) : null;
+        if (!kf || !res || !("record" in res)) {
+          out.set(handle, await this.openRecord(handle));
+          continue;
+        }
+        if (res.record.generation > kf.floor) await this.raiseFloorAfterCommit(handle, res.record.generation);
+        out.set(handle, { kind: "ok", record: res.record });
+      }
+    } catch (e) {
+      if (e instanceof Away) return new Map(people.map((h) => [h, { kind: "unavailable" }]));
+      throw e;
+    }
+    return out;
   }
 
   /**

@@ -75,11 +75,11 @@ describe("brain_reject", () => {
     const id = await a.proposal({ target: w().scopes.org, kind: "org" });
     try {
       for (const name of ["brain_reject", "brain_withdraw"] as const) {
-        a.e.accounts.current = { openRecord: async () => ({ kind: "unavailable" }) };
+        a.e.accounts.current = { openRecords: async (hs) => new Map(hs.map((h) => [h, { kind: "unavailable" }])) };
         expect(await a.e.call(name, { item_id: id }, { person: name === "brain_reject" ? a.admin : w().alice, agent: "ag-rej" })).toBe(UNAVAILABLE);
         expect(await status(id)).toBe("pending");
       }
-      a.e.accounts.current = { openRecord: async () => ({ kind: "ok", record: { displayName: "Alice Smith" } }) as never };
+      a.e.accounts.current = { openRecords: async (hs) => new Map(hs.map((h) => [h, { kind: "ok", record: { displayName: "Alice Smith" } } as never])) };
       const other = await a.proposal({ target: w().scopes.org, kind: "org" });
       for (const o of [await reject(other, a.admin), await a.e.call("brain_withdraw", { item_id: await a.proposal({ target: w().scopes.org, kind: "org" }) }, { person: w().alice, agent: "ag-rej" })]) {
         expect((o.structured as { item: WireItem }).item.provenance.writer).toEqual({ id: w().alice, type: "user", display_name: "Alice Smith" });

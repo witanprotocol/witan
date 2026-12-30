@@ -4,7 +4,7 @@
 // find by reference (both POST: the term and the reference never go in a URL, REQ-ADM-004), the create form and the one-time setup code page, and the roles page.
 // An account whose record does not open is named by its reference, and only the narrowing actions are offered (REQ-ADM-013). No email column or section (Uma N6).
 import type { FastifyInstance, FastifyReply } from "fastify";
-import type { AccountDetail, AccountSummary, FormToken, GroupId, PersonHandle, ScopeId, SetupCodeIssued } from "../../admin/api.js";
+import type { AccountDetail, AccountSummary, FormToken, GroupId, NameClash, PersonHandle, ScopeId, SetupCodeIssued } from "../../admin/api.js";
 import { CREATE_FORM_REF } from "../../admin/accounts-create.js";
 import { cleanName } from "../../admin/names.js";
 import { isLoopbackHostname } from "../../config.js";
@@ -12,7 +12,7 @@ import { html, type Html } from "../html.js";
 import { notFoundPage, forbiddenPage } from "../layout.js";
 import { whenText } from "../time.js";
 import { actions, cancelLink, choice, dataTable, errorSummary, factsList, field, focusBox, hidden, link, pager, postForm, reference, setupCode, statusChip, textControl, type Column } from "./components.js";
-import { ACCOUNTS, AGENTS, COMMON, PAGER, STALE, WARNING, fieldError } from "./copy.js";
+import { ACCOUNTS, AGENTS, COMMON, NAME_WARNING, PAGER, STALE, WARNING, fieldError } from "./copy.js";
 import type { AdminDeps } from "./index.js";
 import { P } from "./paths.js";
 import { adminRoute, type AdminCtx, type PageExtra } from "./route.js";
@@ -107,22 +107,23 @@ export function setupCodePage(ctx: AdminCtx, name: string, issued: SetupCodeIssu
 
 // ---- Create --------------------------------------------------------------------------------------------------------------------------------------
 
-/** The step before a name that another account already shows (REQ-PRIN-026 item 5): the same entries in hidden fields, with the new single-use token. */
-function sharedNamePage(ctx: AdminCtx, confirm: NonNullable<PageExtra["confirm"]>, o: { formPath: string; shown: string; carried: Html }) {
-  const w = WARNING.display_name_shared(o.shown);
+/** The step before a name that is taken or a sign-in name (REQ-PRIN-026 item 5): the same entries in hidden fields, with the new single-use token. */
+function nameWarningPage(ctx: AdminCtx, confirm: { clash: NameClash; token: FormToken; draftKey: string }, o: { formPath: string; person: string; carried: Html }) {
+  const w = NAME_WARNING;
+  const shown = ctx.form?.get("display_name") ?? "";
   return ctx.page({
-    h1: w.h1,
+    h1: w.h1(cleanName(shown), o.person),
     section: SECTION,
     narrow: true,
-    body: html`<div class="warning"><strong>${w.lead}</strong> ${w.text}</div>${postForm({ action: o.formPath, csrf: ctx.csrf, token: confirm.token, children: html`${o.carried}${actions(html`<button type="submit">${w.save}</button>`, cancelLink(`${o.formPath}?draft=${confirm.draftKey}`, w.back))}` })}`,
+    body: html`<div class="warning"><strong>${w.lead}</strong> ${w.text}<ul>${w.reasons(confirm.clash, o.person).map((r) => html`<li>${r}</li>`)}</ul></div>${postForm({ action: o.formPath, csrf: ctx.csrf, token: confirm.token, children: html`${o.carried}${hidden("display_name", shown)}${actions(html`<button type="submit">${w.save}</button>`, cancelLink(`${o.formPath}?draft=${confirm.draftKey}`, w.back))}` })}`,
   });
 }
 
 async function createPage(ctx: AdminCtx, extra: PageExtra = {}) {
-  if (extra.confirm) {
-    const shown = ctx.form?.get("display_name") ?? "";
+  if (extra.confirm?.warning === "display_name_shared") {
+    const name = ctx.form?.get("name") ?? "";
     const ticked = Object.keys(ctx.form?.withPrefix("g__") ?? {});
-    return sharedNamePage(ctx, extra.confirm, { formPath: P.accountNew, shown: cleanName(shown), carried: html`${hidden("name", ctx.form?.get("name") ?? "")}${hidden("display_name", shown)}${ticked.map((id) => hidden(`g__${id}`, "1"))}` });
+    return nameWarningPage(ctx, extra.confirm, { formPath: P.accountNew, person: name.trim(), carried: html`${hidden("name", name)}${ticked.map((id) => hidden(`g__${id}`, "1"))}` });
   }
   const [list, groups] = await Promise.all([ctx.services.accounts.list(ctx.actor, { page: 1 }), ctx.services.groups.list(ctx.actor)]);
   const token = list.forms["account.create"];
@@ -220,15 +221,13 @@ async function displayNamePage(ctx: AdminCtx, d: AccountDetail, extra: PageExtra
   const back = P.account(a.handle);
   const formPath = P.account(a.handle, "/display-name");
   const token = d.forms["account.display_name"];
-  if (extra.confirm) {
-    const shown = ctx.form?.get("display_name") ?? "";
-    return sharedNamePage(ctx, extra.confirm, { formPath, shown: cleanName(shown), carried: hidden("display_name", shown) });
-  }
+  if (extra.confirm?.warning === "display_name_shared") return nameWarningPage(ctx, extra.confirm, { formPath, person: name, carried: html`` });
   if (!a.readable || token === undefined) return ctx.fixed(409, ACCOUNTS.displayH1(name), ACCOUNTS.notOffered, { href: back, label: ACCOUNTS.backTo(name) });
   const drafted = await ctx.draft({ kind: "account.display_name", objectRef: a.handle, token, subject: ACCOUNTS.displayH1(name) });
   const kept = extra.kept ?? drafted.kept;
   const box = extra.box ?? drafted.box;
-  const error = extra.errors?.display_name ? fieldError(extra.errors.display_name, "display") : undefined;
+  const errorKey = extra.errors?.display_name;
+  const error = errorKey === "name_empty" && a.displayName !== undefined ? ACCOUNTS.displayEmpty : errorKey ? fieldError(errorKey, "display") : undefined;
   return ctx.page({
     h1: ACCOUNTS.displayH1(name),
     section: SECTION,
@@ -270,8 +269,8 @@ async function rolesPage(ctx: AdminCtx, d: AccountDetail, extra: PageExtra = {})
   const readable = a.readable;
 
   // The warning step: the same choices carried in hidden fields, with the new single-use token (REQ-PRIN-031 item 4).
-  if (extra.confirm) {
-    const w = WARNING[extra.confirm.warning](name);
+  if (extra.confirm?.warning === "no_admin_factor") {
+    const w = WARNING.no_admin_factor(name);
     const carried = html`${isAdmin ? hidden("admin", "1") : ""}${[...postedStewards].map((id) => hidden(`s__${id}`, "1"))}`;
     return ctx.page({
       h1: w.h1,

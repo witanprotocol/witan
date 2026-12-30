@@ -12,7 +12,7 @@ import { listAccounts, type ListDeps } from "../directory/list.js";
 import type { PersonHandle } from "../directory/types.js";
 import { assertScopeNameAllowed, MAX_NAME_CHARS, ReservedScopeName } from "../items/scope-names.js";
 import { openGroupNames, openScopeNames } from "../items/sealing.js";
-import type { FieldErrorKey } from "./api.js";
+import type { FieldErrorKey, NameClash } from "./api.js";
 import { scopeNameFailed } from "./refs.js";
 
 const REMOVED = /^[\p{Cc}\p{Default_Ignorable_Code_Point}]$/u;
@@ -54,13 +54,27 @@ export function checkScopeName(raw: string): NameCheck {
   return { ok: true, name };
 }
 
+/** The key form of a display name for telling two of them apart: spaces inside it are ignored too, since people overlook them (Kai M1). */
+const displayForm = (name: string): string => keyForm(name).replace(/\p{White_Space}+/gu, "");
+
 /**
- * Whether another account of the org has this display name (REQ-PRIN-026 item 5: the admin is warned, never refused). Every record is opened in memory and
- * nothing derived is stored; one that does not open is skipped (its open raised the alert). It takes connections of its own: never call it inside a transaction.
+ * What else in the org has this display name (REQ-PRIN-026 item 5, decision #386): the display name of other accounts, and the sign-in name of any account,
+ * the person's own included. The admin is asked about it, never refused. Null: nothing, or the account shows this very name already. `who` is the account,
+ * or the sign-in name of one that is being created. Every record is opened in memory and nothing derived is stored; one that does not open is skipped (its
+ * open raised the alert). It takes connections of its own: never call it inside a transaction.
  */
-export async function displayNameShared(d: ListDeps, name: string, except?: PersonHandle): Promise<boolean> {
-  const want = keyForm(name);
-  return (await listAccounts(d)).some((l) => l.handle !== except && !l.unreadable && l.record.displayName !== undefined && keyForm(l.record.displayName) === want);
+export async function displayNameClash(d: ListDeps, name: string, who: { handle: PersonHandle } | { signInName: string }): Promise<NameClash | null> {
+  const all = (await listAccounts(d)).filter((l) => !l.unreadable);
+  const own = "handle" in who ? all.find((l) => l.handle === who.handle) : undefined;
+  if (own?.record.displayName === name) return null;
+  const others = all.filter((l) => l !== own);
+  const [signIn, shown] = [keyForm(name), displayForm(name)];
+  const ownName = "signInName" in who ? who.signInName : own?.name;
+  const ownSignIn = ownName !== undefined && keyForm(ownName) === signIn;
+  const signInOf = others.find((l) => keyForm(l.name) === signIn)?.name;
+  const same = others.filter((l) => l.record.displayName !== undefined && displayForm(l.record.displayName) === shown);
+  if (!ownSignIn && signInOf === undefined && !same[0]) return null;
+  return { ownSignIn, ...(signInOf !== undefined ? { signInOf } : {}), ...(same[0] ? { others: { count: same.length, first: same[0].name } } : {}) };
 }
 
 type Db = Pick<PoolClient, "query">;

@@ -4,7 +4,7 @@
 // (a), (b), TC-AUTH-031 admin create path, TC-CRYPT-034 (a) admin page clause.
 import { randomUUID } from "node:crypto";
 import pg from "pg";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { keyForm } from "../../src/accounts/name.js";
 import { setupCodeMatches, SETUP_CODE_LIFETIME_MS } from "../../src/accounts/setup-code.js";
 import { cancelAccountSetupCode, createAccount, CREATE_FORM_REF, reissueSetupCode, type AccountAdminDeps } from "../../src/admin/accounts-create.js";
@@ -110,7 +110,10 @@ describe("account creation with a setup code", () => {
       const written = await keys();
       const name = uniq("other");
       const asked = await create(await form(actor, "account.create", CREATE_FORM_REF), name, shown.toUpperCase());
-      expect(asked).toMatchObject({ kind: "confirm", warning: "display_name_shared" });
+      expect(asked).toMatchObject({ kind: "confirm", warning: "display_name_shared", clash: { ownSignIn: false, others: { count: 1 } } });
+      // The sign-in name being created counts as the account's own.
+      const own = uniq("own");
+      expect(await create(await form(actor, "account.create", CREATE_FORM_REF), own, own.toUpperCase())).toMatchObject({ kind: "confirm", clash: { ownSignIn: true } });
       expect(await persons()).toBe(before);
       expect(await keys()).toBe(written);
       expect(await entryOf(name)).toBeNull();
@@ -202,6 +205,22 @@ describe("account creation with a setup code", () => {
       expect(await keys()).toBe(before);
     } finally {
       await ring.end();
+    }
+    // A group deleted after that check is found under the locks, with the same answer, and nothing is made.
+    const actor = await newActor();
+    const last = (await insertGroup(w.k.db.pool, uniq("Last"))) as GroupId;
+    const insert = d.ring.insertLookupEntry.bind(d.ring);
+    const during = vi.spyOn(d.ring, "insertLookupEntry").mockImplementation(async (...a) => {
+      await w.k.db.pool.query("delete from groups where id = $1", [last]);
+      return insert(...a);
+    });
+    try {
+      const made = await persons();
+      expect(await createAccount(d, actor, await form(actor, "account.create", CREATE_FORM_REF), { name: uniq("Last"), groups: [last] })).toMatchObject({ kind: "invalid", fields: { group_name: "group_gone" } });
+      expect(during).toHaveBeenCalledTimes(1);
+      expect(await persons()).toBe(made);
+    } finally {
+      during.mockRestore();
     }
   });
 

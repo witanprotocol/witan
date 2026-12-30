@@ -277,6 +277,33 @@ describe("the sealed person record", () => {
     expect(await alerts()).toBe(before);
   });
 
+  it("many records are opened with one keyring read and one connection, whatever changes in between; one that does not open is decided by openRecord, with its alert", async () => {
+    const [a, b, none] = [await newPerson(), await newPerson(), newPersonHandle()];
+    const before = await alerts();
+    const connect = vi.spyOn(k.db.app, "connect");
+    const [one, read] = [vi.spyOn(ring, "personKeyAndFloor"), vi.spyOn(ring, "personKeysAndFloors")];
+    expect([...(await store.openRecords([a, b, a]))].map(([h, o]) => [h, o.kind])).toEqual([[a, "ok"], [b, "ok"]]);
+    expect([connect.mock.calls.length, read.mock.calls.length, one.mock.calls.length]).toEqual([1, 1, 0]);
+    // A change that commits between the keyring read and the rows opens, with its new content and no alert.
+    const real = ring.personKeysAndFloors.bind(ring);
+    read.mockImplementationOnce(async (hs) => {
+      const got = await real(hs);
+      await add(a, "between");
+      return got;
+    });
+    const moved = (await store.openRecords([a, b])).get(a);
+    expect(moved?.kind === "ok" && moved.record.passkeys.map((p) => p.ref)).toEqual(["between"]);
+    expect(await alerts()).toBe(before);
+    // A person with no record, and a record below its floor.
+    await ring.raiseFloor(b, 9);
+    expect([...(await store.openRecords([a, none, b])).values()].map((o) => o.kind)).toEqual(["ok", "unreadable", "unreadable"]);
+    expect((await alerts()) - before).toBe(2);
+    k.clock.advanceMinutes(20);
+    expect([...(await store.openRecords([a, b])).values()]).toEqual([{ kind: "unavailable" }, { kind: "unavailable" }]);
+    await k.keys.refresh();
+    expect(await store.openRecords([])).toEqual(new Map());
+  });
+
   // BP-26 fix round 1, item 9 (Rex I3, Cass N2): only an outage is "unavailable"; a defect propagates, and both leave a content-free line.
   describe("what an open that fails maps to", () => {
     const logs: string[] = [];
