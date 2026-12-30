@@ -138,7 +138,7 @@ async function createPage(ctx: AdminCtx, extra: PageExtra = {}) {
   const displayError = extra.errors?.display_name ? fieldError(extra.errors.display_name, "display") : undefined;
   // A ticked group that was removed since, during a step-up too: said, and the others stay ticked (#186).
   const gone = extra.errors?.group_name ?? (Object.keys(posted).some((id) => !groups.groups.some((g) => g.id === id)) ? "group_gone" : undefined);
-  const groupError = gone ? fieldError(gone, "group") : undefined;
+  const groupError = gone ? fieldError(gone, "account") : undefined;
   const errors = [...(nameError ? [{ id: "name", text: nameError }] : []), ...(displayError ? [{ id: "display_name", text: displayError }] : []), ...(groupError ? [{ id: "groups", text: groupError }] : [])];
   const groupChoices = groups.groups.map((g) =>
     choice({ id: `g-${g.id}`, type: "checkbox", name: `g__${g.id}`, value: "1", label: ACCOUNTS.groupChoice(g.name ?? COMMON.unknown, g.shortRef, g.members), checked: posted[g.id] !== undefined }),

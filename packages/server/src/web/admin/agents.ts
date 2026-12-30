@@ -143,7 +143,7 @@ function detailBody(ctx: AdminCtx, d: AgentDetail, extra: PageExtra): Html {
     d.before && d.now
       ? html`<section class="block" id="changed"><h2>${AGENTS.changedH}</h2><table class="data"><caption class="visually-hidden">${AGENTS.changedH}</caption><thead><tr><th scope="col"></th><th scope="col">${AGENTS.before}</th><th scope="col">${AGENTS.now}</th></tr></thead><tbody>${changedRows.map(
           ([what, before, now]) => html`<tr><th scope="row" class="rowhead" data-label="">${what}</th><td data-label="${AGENTS.before}">${before}</td><td data-label="${AGENTS.now}">${now}</td></tr>`,
-        )}</tbody></table><p>${AGENTS.becauseReset}</p>${earlier(allows.filter((g) => deniedPart(g, denies) !== "overridden"), AGENTS.earlierAccess, AGENTS.giveBackHint)}${earlier(allows.filter((g) => deniedPart(g, denies) === "overridden"), AGENTS.earlierOverridden)}${earlier(denies, AGENTS.earlierDenied, AGENTS.denyBackHint)}${allows.length > 0 && denies.length > 0 ? html`<p class="muted">${AGENTS.withoutDenies}</p>` : ""}</section>`
+        )}</tbody></table><p>${AGENTS.becauseReset}</p>${earlier(allows.filter((g) => deniedPart(g, denies) !== "overridden"), AGENTS.earlierAccess, AGENTS.giveBackHint)}${earlier(allows.filter((g) => deniedPart(g, denies) === "overridden"), AGENTS.earlierOverridden)}${earlier(denies, AGENTS.earlierDenied, AGENTS.denyBackHint)}${allows.some((g) => deniedPart(g, denies)) ? html`<p class="muted">${AGENTS.withoutDenies}</p>` : ""}</section>`
       : "";
   // The status sentence is read once, in the Identity row; this section keeps the buttons, and for a blocked agent the note on what unblocking does.
   const status = a.status === "blocked" ? html`<p class="muted">${d.returnsTo === "new" ? AGENTS.blockedNewNote : AGENTS.blockedNarrow(n)}</p>` : "";
@@ -247,7 +247,7 @@ async function accessPage(ctx: AdminCtx, d: AgentDetail, mode: Mode, extra: Page
           unavailable: !d.presetAllowed,
         })}${choice({ id: "access-choose", type: "radio", name: "access", value: "choose", label: AGENTS.modeChoose, help: AGENTS.modeChooseHelp, checked: modeNow === "choose" })}</fieldset>${
           d.earlierGrants.length > 0 ? html`<fieldset><legend>${AGENTS.earlierH}</legend>${
-            d.earlierGrants.some((g) => g.effect === "allow") && d.earlierGrants.some((g) => g.effect === "deny") ? html`<p class="muted">${AGENTS.withoutDenies}</p>` : ""
+            d.earlierGrants.some((g) => deniedPart(g, d.earlierGrants)) ? html`<p class="muted">${AGENTS.withoutDenies}</p>` : ""
           }${d.earlierGrants.map((g, i) => {
             const part = deniedPart(g, d.earlierGrants);
             return choice({ id: `ga-${i}`, type: "checkbox", name: giveAgainField(g), value: "1", label: AGENTS.giveAgain(g.effect, cellText(d, g)), ...(part ? { help: AGENTS.deniedPartHelp[part] } : {}), checked: gaPosted.has(giveAgainField(g).slice("ga__".length)) });
@@ -376,7 +376,7 @@ export function registerAgents(app: FastifyInstance, deps: AdminDeps): void {
       const body =
         kind === "block"
           ? [AGENTS.blockBody(agentRef(d.agent, true))]
-          : [d.returnsTo === "approved" ? AGENTS.unblockApproved(agentRef(d.agent, true)) : AGENTS.unblockNew(agentRef(d.agent, true)), ...(d.returnsTo === "approved" ? accessSummary(d) : [])];
+          : [d.returnsTo === "approved" ? AGENTS.unblockApproved(agentRef(d.agent, true)) : AGENTS.unblockNew(agentRef(d.agent, true)), ...accessSummary(d).filter((s) => s !== AGENTS.accessNone)];
       return ctx.page({
         h1,
         section: SECTION,

@@ -174,7 +174,7 @@ describe("every form that keeps input, on the real pages and services", () => {
 describe("a new account and its ticked groups (#186)", () => {
   it("a group removed during the step-up, or before a save, is said to be gone and the other one stays ticked; saving again makes the account", async () => {
     const page = "/admin/accounts/new";
-    const GONE = "A group you ticked no longer exists. Check the groups that are still ticked, then save again.";
+    const GONE = 'A group you ticked no longer exists and is not in the list any more. Check the groups, then choose "Create account" again.';
     const [kept, first, second] = [await made("/admin/groups/new", uniq("G")), await made("/admin/groups/new", uniq("G")), await made("/admin/groups/new", uniq("G"))];
     const entry = { name: uniq("new"), display_name: uniq("New ") };
     const up = await send(slow, page, { ...entry, [`g__${kept}`]: "1", [`g__${first}`]: "1" });
@@ -219,6 +219,40 @@ describe("a name another account already shows (REQ-PRIN-026 item 5)", () => {
       if (page.endsWith("/new")) expect(textOf(saved.body)).toContain("Setup code for");
       else expect(saved.headers["location"]).toBe(`/admin/accounts/${handle}?done=display_name_saved`);
     }
+  });
+});
+
+// Not in the table above: the form for a new scope is about no object, so nothing it is about can change; only the chosen group can go away.
+describe("a new scope and its chosen group (#180)", () => {
+  const page = "/admin/scopes/new";
+  const GONE = "The group you chose no longer exists. Choose another one.";
+  it("keeps the choice across a step-up; a group removed meanwhile is named as gone, on the way back and on a save, which saves nothing", async () => {
+    const group = await made("/admin/groups/new", uniq("G"));
+    const stepUp = async (entry: Record<string, string>) => {
+      const up = await send(slow, page, entry);
+      return () => slow.get(`${page}?draft=${/draft=([^&]*)/.exec(String(up.headers["location"]))?.[1]}&stepped=1`, "admin");
+    };
+    for (const choice of [group, "new:same-name", ""]) {
+      const entry = { name: uniq("S"), description: "Deals", group: choice };
+      const back = await (await stepUp(entry))();
+      expect(textOf(back.body)).toContain("You confirmed it is you");
+      expect(shows(back.body, page, entry), choice).toBe(true);
+      expect(textOf(back.body)).not.toContain(GONE);
+    }
+    const entry = { name: uniq("S"), description: "Deals", group };
+    const reopen = await stepUp(entry);
+    const opened = fields((await fast.get(page, "admin")).body, page);
+    await meanwhile(`/admin/groups/${group}/delete`, {});
+    const back = await reopen();
+    expect(textOf(back.body)).toContain(GONE);
+    expect(shows(back.body, page, { ...entry, group: "" })).toBe(true);
+    const count = async () => (await w.k.db.pool.query("select count(*)::int as n from scopes")).rows[0];
+    const before = await count();
+    const saved = await fast.post(page, { ...opened, ...entry }, "admin");
+    expect(saved.status).toBe(400);
+    expect(textOf(saved.body)).toContain(GONE);
+    expect(shows(saved.body, page, { ...entry, group: "" })).toBe(true);
+    expect(await count()).toEqual(before);
   });
 });
 

@@ -131,9 +131,12 @@ export function registerScopes(app: FastifyInstance, deps: AdminDeps): void {
     const line = extra.line ?? drafted.line;
     const errs = extra.errors ?? {};
     const nameErr = errs.name ? fieldError(errs.name, "scope") : undefined;
-    const groupErr = errs.group_name ? fieldError(errs.group_name, "group") : undefined;
+    // After a step-up the choice comes from the draft: a group by its ID, or the new group by its name (#180).
+    const chosen = ctx.form?.get("group") ?? kept?.groups?.[0] ?? (kept?.group_name !== undefined ? NEW_GROUP : "");
+    const gone = chosen !== "" && chosen !== NEW_GROUP && !groups.groups.some((g) => g.id === chosen);
+    const groupKey = errs.group_name ?? (gone ? "group_gone" : undefined);
+    const groupErr = groupKey ? fieldError(groupKey, "group") : undefined;
     const problems = [...(nameErr ? [{ id: "name", text: nameErr }] : []), ...(groupErr ? [{ id: "group", text: groupErr }] : [])];
-    const chosen = ctx.form?.get("group") ?? "";
     return ctx.page({
       h1: SCOPES.createH1,
       section: SECTION,
