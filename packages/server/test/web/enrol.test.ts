@@ -195,6 +195,7 @@ describe("enrolment of second factors and recovery codes (BP-26 Task 12)", () =>
       // A wrong code binds nothing and shows no secret; the pending secret stays for a right code.
       const wrong = await b.req("POST", `${FACTORS}/totp/confirm`, { code: "000000" });
       expect(wrong.statusCode).toBe(401);
+      expect(wrong.body).toContain('<button type="submit" class="secondary">Start again</button>');
       expect(encodings(secret).some((e) => wrong.body.includes(e))).toBe(false);
       expect((await rec(h))?.totp ?? null).toBeNull();
       const ok = await b.req("POST", `${FACTORS}/totp/confirm`, { code: w.code(secret.toString("base64url")) });
@@ -204,6 +205,9 @@ describe("enrolment of second factors and recovery codes (BP-26 Task 12)", () =>
       expectUnlinkedMark(ok.body);
       // With a factor bound, nothing on the factors page is shown once: the band links to the start again.
       expect((await b.req("GET", FACTORS)).body).toContain('<a class="brand" href="/">');
+      // With a factor bound the page has other work to offer, and no one button of it leads (#157).
+      const bound = (await b.req("GET", FACTORS)).body;
+      for (const label of ["Replace your authenticator app", "Make a new set of recovery codes"]) expect(bound).toContain(`<button type="submit" class="secondary">${label}</button>`);
       const codes = codesOf(ok.body);
       expect(codes).toHaveLength(10);
       expect(new Set(codes).size).toBe(10);

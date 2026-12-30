@@ -4,6 +4,19 @@
 body.admin .narrow { max-width: 36rem; }
 /* A form is one card. */
 body.admin .narrow form:not(.inline) { padding: var(--s3) var(--s4) var(--s4); background: var(--surface); border: 1px solid var(--card-line); border-radius: var(--panel-r); box-shadow: var(--lift); }
+body.admin .narrow form:not(:has(.field, .choice, fieldset)) > .actions { margin-top: 0; }
+/* The card already frames a group of choices: no second box round it. A group with a mistake keeps its red edge. */
+body.admin .narrow fieldset { border: 0; padding: 0; }
+body.admin .narrow fieldset legend { padding: 0; }
+body.admin .narrow fieldset.invalid { border: 2px solid var(--err); padding: var(--s2); }
+body.admin .narrow form > input[type=hidden] + fieldset { margin-top: 0; }
+/* On a phone a form of choices is not a card as well: every box round a choice costs it words per line, and the page height. */
+@media (max-width: 39.99rem) {
+  body.admin .narrow form:not(.inline):has(.choice) { padding: 0; background: none; border: 0; box-shadow: none; }
+  .choice { margin-top: var(--s1); padding-inline: var(--s2) var(--s3); }
+  /* After choices, and for a removal, the button and the way out of it share a line. */
+  body.admin .narrow form:has(.choice) > .actions > :is(button, a.cancel), .actions:has(> .danger) > :is(button, a.cancel) { flex: 0 1 auto; }
+}
 body.admin h3 { font-size: 1rem; line-height: 1.4; }
 body.admin h1, body.admin h2, body.admin h3, body.admin li, body.admin dd, body.admin dt, body.admin code, body.admin summary, body.admin .banner, body.admin .help, body.admin .field-error { overflow-wrap: anywhere; }
 /* A long host in the agent page heading breaks only where a word does not fit, not in the middle of its port (Ivy). */
@@ -29,6 +42,7 @@ body.admin main p { margin-block: 0 var(--s3); }
 .change-status.banner { color: var(--fg); }
 /* The banners and the change status sit between the band and main, outside it: they line up with the page's own left edge. */
 body.app > .banner, body.app > .change-status { margin: var(--s2) var(--pad) 0 var(--gutter); }
+body.app > .banner { margin-bottom: var(--s2); }
 
 /* Forms (Ivy 7). witan.css holds the fields and the buttons; here they take the whole width of their form. */
 body.admin input:not([type=checkbox]):not([type=radio]):not([type=file]):not([type=hidden]), body.admin select, body.admin textarea { width: 100%; min-height: 2.75rem; }
@@ -64,6 +78,7 @@ fieldset.invalid { border: 2px solid var(--err); }
 body.admin button + button, body.admin form + form { margin-left: 0; }
 form.inline { display: inline; margin: 0; }
 body.admin main form.inline + p { margin-top: var(--s2); }
+body.admin main label:has(+ select) { margin-bottom: var(--s1); }
 /* A button in a row of a list or a table is small, and still 44 px to touch. */
 ul.stack form.inline button, ul.alerts form.inline button, table.data button, .row-actions button { min-height: 2.25rem; margin: var(--s1) 0; padding: var(--s1) var(--s3); font-size: var(--step--1); }
 ul.stack form.inline button::after, ul.alerts form.inline button::after, table.data button::after, .row-actions button::after { content: ""; position: absolute; inset: calc(-.25rem - 1px); }
@@ -83,6 +98,9 @@ p.row-actions a { display: inline-flex; align-items: center; min-height: 2.75rem
 ul.stack { list-style: none; padding: 0; margin: var(--s2) 0 var(--s3); }
 ul.stack > li { padding: var(--s2) 0; border-bottom: 1px solid var(--line); }
 ul.stack > li:first-child { border-top: 1px solid var(--line); }
+/* A row with a link and its own button: the two stand close, so the link keeps to one line's height (24 px) and the button its distance. */
+body main ul.stack > li:has(> form) > a { padding-block: .1875rem; }
+body main ul.stack > li > form.inline > button { margin: var(--s2) 0 0 var(--s1); }
 ul.alerts { list-style: none; padding: 0; }
 ul.alerts > li { padding: var(--s3) var(--s4); background: var(--surface); border: 1px solid var(--card-line); border-left-width: 4px; border-radius: var(--panel-r); box-shadow: var(--lift); }
 ul.alerts > li.unseen { border-color: var(--warn-line); background: var(--warn-bg); }
@@ -130,9 +148,12 @@ table.data tbody { display: block; background: var(--surface); border: 1px solid
 table.data tr { display: block; margin: 0; padding: var(--s3) var(--s4); border-top: 1px solid var(--line); }
 table.data tr:first-child { border-top: 0; }
 table.data td, table.data th.rowhead { display: block; padding: 0; text-align: left; }
-table.data th.rowhead { font-weight: 600; margin-bottom: var(--s1); }
-/* A name that is a link answers to 44 px without making its row taller. */
+table.data th.rowhead { font-weight: 600; margin-bottom: var(--s2); }
+/* A name that is a link answers to a larger area without making its row taller, and never reaches the row beside it. */
 table.data th.rowhead a { display: inline-block; min-width: 2.75rem; margin-block: -.625rem; padding-block: .625rem; }
+table.data tr:has(button) th.rowhead a { margin-block: -.25rem; padding-block: .25rem; }
+/* In a row of columns the link is plain inline text, so that the cells line up on its first line and not on its last. */
+@media (min-width: 40rem) { table.data th.rowhead a, table.data tr:has(button) th.rowhead a { display: inline; margin: 0 -.25rem; padding: .5rem .25rem; } }
 table.data td::before { content: attr(data-label) ": "; content: attr(data-label) ": " / ""; font-weight: 600; }
 /* A column with no header (a lone button) shows no ": " in front of it (Ivy). */
 table.data td[data-label=""]::before { content: none; }
@@ -146,7 +167,7 @@ table.data td select { width: auto; min-width: max-content; }
   table.data:not(.matrix) thead { position: static; width: auto; height: auto; overflow: visible; clip-path: none; display: table-header-group; }
   table.data:not(.matrix) tbody { display: table-row-group; background: none; border: 0; box-shadow: none; }
   table.data:not(.matrix) tr { display: table-row; margin: 0; padding: 0; border: 0; }
-  table.data:not(.matrix) th, table.data:not(.matrix) td { display: table-cell; padding: var(--s2) var(--s4); vertical-align: top; border-bottom: 1px solid var(--line); min-width: 9rem; }
+  table.data:not(.matrix) th, table.data:not(.matrix) td { display: table-cell; padding: var(--s2) var(--s4); vertical-align: baseline; border-bottom: 1px solid var(--line); min-width: 9rem; }
   table.data:not(.matrix) tbody tr:last-child > * { border-bottom: 0; }
   table.data:not(.matrix) thead th { font-size: .8125rem; font-weight: 600; color: var(--muted); background: var(--soft); vertical-align: bottom; }
   table.data:not(.matrix) thead th:first-child { border-start-start-radius: calc(var(--panel-r) - 1px); }

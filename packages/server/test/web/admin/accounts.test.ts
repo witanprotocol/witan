@@ -484,6 +484,8 @@ describe("roles (wireframe 07)", () => {
     const t = textOf(r.body);
     expect(t).toContain("No administrator would have a working second factor");
     expect(t).toContain("Save roles anyway");
+    // Saving loses nothing: the warning above carries the message, so the button is the plain one (#157).
+    expect(r.body).toContain('<button type="submit">Save roles anyway</button>');
     expect(hiddenOf(r.body, `/admin/accounts/${H.carol}/roles`, "token")).toBe("tok-new");
     expect(hiddenOf(r.body, `/admin/accounts/${H.carol}/roles`, "admin")).toBe("1");
     expect(hiddenOf(r.body, `/admin/accounts/${H.carol}/roles`, "s__s1")).toBe("1");

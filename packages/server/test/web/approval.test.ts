@@ -94,6 +94,8 @@ describe("the approval page", () => {
       const second = await a.proposal({ title: "Second note" });
       const again = await a.browserFor(a.e.w.carol);
       const page2 = await again.req("GET", `/approvals/${second}`);
+      // Red is only for what is lost: returning a note to its writer loses nothing (#157).
+      expect(page2.body).toContain('<button type="submit" class="secondary">Reject and return to the writer</button>');
       const rejectForm = formFields(page2.body, `/approvals/${second}/reject`);
       expect(rejectForm["csrf"]).toBe(again.jar.get(CSRF_COOKIE));
       const rejected = await again.req("POST", `/approvals/${second}/reject`, rejectForm);

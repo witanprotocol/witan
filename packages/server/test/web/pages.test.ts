@@ -232,6 +232,10 @@ describe("human pages", () => {
     expect(assetUrl("witan.css")).toMatch(/^\/assets\/witan\.css\?v=[0-9a-f]{12}$/);
     expect(assetUrl("witan.css")).toBe(`/assets/witan.css?v=${createHash("sha256").update(css.body).digest("hex").slice(0, 12)}`);
     expect((await env.app.inject({ method: "GET", url: assetUrl("witan.css") })).body).toBe(css.body);
+    // An address of another build is answered with what this one holds, and must not be kept under that name (#157).
+    for (const [url, cache] of [[assetUrl("witan.css"), "public, max-age=3600"], ["/assets/witan.css?v=000000000000", "no-store"], ["/assets/witan.css?v=", "no-store"]] as const) {
+      expect((await env.app.inject({ method: "GET", url })).headers["cache-control"], url).toBe(cache);
+    }
     expect(signin.body).not.toMatch(/<style|\sstyle=/i);
   });
 

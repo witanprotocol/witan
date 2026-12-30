@@ -7,7 +7,7 @@ const witanCss = readFileSync(new URL("../../src/web/assets/witan.css", import.m
 const vars = (css: string): Record<string, string> => Object.fromEntries([...css.matchAll(/(--[\w-]+): ([^;{}]+);/g)].reverse().map((m) => [m[1] as string, (m[2] as string).trim()]));
 
 describe("the style sheets", () => {
-  it("uses only the spacing scale for the gap variables", () => {
+  it("defines the spacing scale", () => {
     expect(vars(witanCss)).toMatchObject({ "--s1": ".25rem", "--s2": ".5rem", "--s3": ".75rem", "--s4": "1rem", "--s5": "1.5rem" });
   });
 

@@ -22,14 +22,16 @@ const read = (f: { file: string }): Buffer => readFileSync(new URL(`./assets/${f
 /** Read once: the address a page names and the bytes the route serves come from the same build. */
 const loaded = new Map<string, Buffer>(Object.entries(FILES).map(([name, f]) => [name, read(f)]));
 
+const digest = (body: Buffer): string => createHash("sha256").update(body).digest("hex").slice(0, 12);
+
 /**
  * The address a page names a sheet or a script by: the name and a digest of its content. A browser keeps an asset for an hour, so without it a page served just after
- * an upgrade would wear the old sheet. The route looks up the name alone and ignores the query.
+ * an upgrade would wear the old sheet. The route looks up the name alone; the query only decides whether the answer may be kept.
  */
 export function assetUrl(name: string): string {
   const body = loaded.get(name);
   if (!body) throw new Error(`unknown asset: ${name}`);
-  return `/assets/${name}?v=${createHash("sha256").update(body).digest("hex").slice(0, 12)}`;
+  return `/assets/${name}?v=${digest(body)}`;
 }
 
 export function registerAssets(app: FastifyInstance): void {
@@ -37,13 +39,15 @@ export function registerAssets(app: FastifyInstance): void {
   app.get("/favicon.ico", async (_req, reply) => reply.code(204).header("cache-control", "public, max-age=86400").send());
   app.get("/assets/:name", async (req, reply) => {
     const name = (req.params as { name: string }).name;
+    // A page of another build names a digest this one does not hold: it gets these bytes, but no browser may keep them under that name.
+    const v = (req.query as { v?: unknown }).v;
     const entry = Object.hasOwn(FILES, name) ? FILES[name] : undefined;
     const body = loaded.get(name);
     if (!entry || !body) return reply.code(404).header("content-type", "text/plain; charset=utf-8").header("x-content-type-options", "nosniff").send("not found");
     return reply
       .code(200)
       .header("content-type", entry.type)
-      .header("cache-control", "public, max-age=3600")
+      .header("cache-control", v === undefined || v === digest(body) ? "public, max-age=3600" : "no-store")
       .header("x-content-type-options", "nosniff")
       .send(body);
   });
