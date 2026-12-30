@@ -59,6 +59,7 @@ describe("alerts page (wireframe 17)", () => {
       alert("P1", { kind: "passkey_counter", subject: person }),
       alert("P2", { kind: "passkey_counter", count: 1 }),
       alert("D1", { kind: "directory_plaintext", count: 1 }),
+      alert("R1", { kind: "read_audit", count: 1 }),
     ]);
     const r = await a.get("/admin/alerts", "admin");
     const t = textOf(r.body);
@@ -69,6 +70,7 @@ describe("alerts page (wireframe 17)", () => {
     // Task 5: plaintext directory columns after an upgrade have their own text, not the keyring's.
     expect(t).toContain("After the last upgrade, some account data was still found stored without encryption.");
     expect(t).not.toContain("could not open the key that protects this organisation");
+    expect(t).toContain("A record of who opened which notes could not be opened. It may have been changed. Ask the person who runs the server to look at it.");
     const cards = r.body.split('<div class="block">');
     const note = cards.find((c) => c.includes("A stored note"))!;
     expect(note).not.toMatch(/reference|<a href/);

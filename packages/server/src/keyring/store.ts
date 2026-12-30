@@ -562,16 +562,16 @@ export class KeyringStore {
   }
 
   /**
-   * Reserves `uses` seals under a period key of this week and returns the key (REQ-CRYPT-023, 074). With none that has room, `make` gives a new one for the
+   * Reserves `uses` seals under a period key of this week and returns the key (REQ-CRYPT-023, 074). A key of `except` (one that did not open) is passed over. With none that has room, `make` gives a new one for the
    * current shared epoch, stored with its `created` entry in one transaction under a lock: of two first requests of a week, the second finds the key of the first.
    */
-  async reserveReadAuditKey(week: string, uses: number, make: (epoch: number) => ReadAuditKeyRecord, created: { at: Date; orgId: string }): Promise<ReadAuditKeyRecord> {
+  async reserveReadAuditKey(week: string, uses: number, make: (epoch: number) => ReadAuditKeyRecord, created: { at: Date; orgId: string }, except: readonly string[] = []): Promise<ReadAuditKeyRecord> {
     const reserve = async (db: Pick<PoolClient, "query">): Promise<ReadAuditKeyRecord | null> => {
       const { rows } = await db.query<{ key_id: string; week: string; wrapped: Buffer; epoch: number }>(
         `update read_audit_period_keys set use_count = use_count + $2
-          where key_id = (select key_id from read_audit_period_keys where week = $1::date and use_count + $2 < $3 order by key_id limit 1) and use_count + $2 < $3
+          where key_id = (select key_id from read_audit_period_keys where week = $1::date and use_count + $2 < $3 and key_id <> all($4::text[]) order by key_id limit 1) and use_count + $2 < $3
           returning key_id, week::text, wrapped, epoch`,
-        [week, uses, MAX_KEY_USES],
+        [week, uses, MAX_KEY_USES, except],
       );
       const r = rows[0];
       return r ? { keyId: r.key_id, week: r.week, wrapped: r.wrapped, epoch: r.epoch } : null;

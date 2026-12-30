@@ -1,14 +1,15 @@
 -- SPDX-License-Identifier: Apache-2.0
 -- Up Migration
 -- The read audit period keys (REQ-CRYPT-074): one random key for each calendar week (UTC, from Monday), wrapped by the shared key of `epoch`. `week` is not
--- unique: after a restore of the keyring a week can need a second key. `use_count` counts the seals reserved under the key (REQ-CRYPT-023).
+-- unique: after a restore of the keyring, or when its key does not open, a week can need a second key. `use_count` counts the seals reserved under the key (REQ-CRYPT-023).
 create table read_audit_period_keys (
   key_id text primary key,
   week date not null check (extract(isodow from week) = 1),
   wrapped bytea not null,
   epoch int not null,
   use_count bigint not null check (use_count >= 0 and use_count < 2147483648)
-);
+-- The table holds about 14 rows, so the usual threshold would leave a destroyed key in its file for months. Zero has every autovacuum pass free it.
+) with (autovacuum_vacuum_threshold = 0, autovacuum_vacuum_scale_factor = 0);
 create index read_audit_period_keys_week on read_audit_period_keys (week);
 
 -- A key goes once every record sealed under it has passed its retention: 90 full days after the last day of its week, so 97 days after its Monday. The date

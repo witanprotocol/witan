@@ -78,8 +78,8 @@ export interface RequestCtx extends PepContext {
   /** Notes every version the request decrypts; the opener takes it. */
   audit: ReadAudit;
   /**
-   * Commits the request's transaction (the read log entry is in it, so this happens before the result is sent), releases the connection, and writes the
-   * read audit record with what the result shows. If either fails it throws, and no item data may be sent.
+   * Writes the read audit record with what the result shows, and commits the request's transaction, which holds it and the read log entry, so this happens
+   * before the result is sent. Then releases the connection. If either fails it throws, and no item data may be sent.
    */
   commit(shown: ShownVersions): Promise<void>;
   /** Rolls back, releases, and records what was decrypted as not shown. Safe to call after `commit`. */
@@ -147,34 +147,47 @@ export async function privateScopeOf(pool: Pool, orgId: string, handle: string):
 }
 
 /**
- * Ends a request's transaction, gives its connection back, and then writes the read audit record on a connection of its own (a request never holds two).
- * A transaction that did not commit shows nothing, so its record says so. A failed record after a commit throws; after a rollback nothing is sent anyway,
- * and the sink has told the operator.
+ * Ends a request's transaction and gives its connection back. At a commit the read audit record is the transaction's last statement: one durable commit, no
+ * second connection. When the record or the commit fails this throws, and the caller sends no item data. A request that did not commit then leaves a record
+ * that says nothing was shown, on a connection of its own (a request never holds two); if that fails too, the sink has told the operator.
  */
 export async function endRequest(client: PoolClient, sql: "commit" | "rollback", audit: ReadAudit, shown: ShownVersions): Promise<void> {
+  let failure: unknown;
+  let end = sql;
+  if (sql === "commit") {
+    try {
+      await audit.write(shown, client);
+    } catch (e) {
+      failure = e;
+      end = "rollback";
+    }
+  }
   let unsound: Error | undefined;
   try {
-    await client.query(sql);
+    await client.query(end);
   } catch (e) {
     // The commit or rollback did not finish: the connection may still be inside the transaction, so it is destroyed instead of returned.
     unsound = e instanceof Error ? e : new Error("query failed");
+    failure ??= unsound;
   }
   client.release(unsound);
-  if (sql === "commit" && !unsound) return audit.write(shown);
-  await audit.write(null).catch(() => undefined);
-  if (unsound) throw unsound;
+  if (end === "commit" && !unsound) return;
+  await audit.writeNotShown().catch(() => undefined);
+  if (failure !== undefined) throw failure;
 }
 
 export async function establishContext(deps: ContextDeps, token: TokenContext, needs: Needs = {}): Promise<RequestCtx> {
   const { pool, directory, keys, clock } = deps;
   let orgId: string;
   let privateScopeId: string;
+  let agentRef: string;
   try {
     orgId = await getOrgId(pool);
     if (token.orgId !== orgId) throw new ContextRejected();
     if ((await directory.facts(token.handle)).status !== "active") throw new ContextRejected();
-    const agent = await pool.query<{ status: string }>("select status from agents where client_id = $1 and org_id = $2", [token.clientId, orgId]);
+    const agent = await pool.query<{ status: string; ref: string }>("select status, ref from agents where client_id = $1 and org_id = $2", [token.clientId, orgId]);
     if (agent.rows[0] === undefined || agent.rows[0].status === "blocked") throw new ContextRejected();
+    agentRef = agent.rows[0].ref;
     if (!keys.serving()) throw new ContextUnavailable("key_service");
     if (needs.embedder && deps.health?.embedder && !(await deps.health.embedder())) throw new ContextUnavailable("embedder");
     if (needs.projection && deps.health?.projection && !(await deps.health.projection())) throw new ContextUnavailable("projection");
@@ -194,7 +207,7 @@ export async function establishContext(deps: ContextDeps, token: TokenContext, n
   }
   let open = true;
   const later: Array<() => Promise<void>> = [];
-  const audit = new ReadAudit(deps.readAudit, { person: token.handle, agent: token.clientId, session: token.sessionId });
+  const audit = new ReadAudit(deps.readAudit, { person: token.handle, agent: { ref: agentRef, clientId: token.clientId }, session: token.sessionId });
   const finish = async (sql: "commit" | "rollback", shown: ShownVersions = null): Promise<void> => {
     if (!open) return;
     open = false;

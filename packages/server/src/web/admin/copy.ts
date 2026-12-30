@@ -766,6 +766,10 @@ export const ALERT_KIND: Record<string, { short: string; text: (subject: string,
     text: () =>
       "After the last upgrade, some account data was still found stored without encryption. Tell the person who runs the server: the upgrade has to finish, and backups made before it still hold that data.",
   },
+  read_audit: {
+    short: "record of who opened which notes could not be opened",
+    text: () => "A record of who opened which notes could not be opened. It may have been changed. Ask the person who runs the server to look at it.",
+  },
   keyring: {
     short: "organisation key could not be opened",
     text: () => "Witan could not open the key that protects this organisation's data. Tell the person who runs the server now.",

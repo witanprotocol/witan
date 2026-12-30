@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { ReadAudit } from "../../src/items/read-audit.js";
 import { HUMAN_PAGES } from "../../src/web/pages.js";
 import { startApprovalEnv, type ApprovalEnv } from "../helpers/approval.js";
 import type { Browser } from "../helpers/factors.js";
@@ -368,7 +369,10 @@ describe("the Brain pages", () => {
         await a.e.cite(id, [other1, org, other2, fin]);
         await a.e.cite(own1, [id]);
         for (const x of [other1, other2, own1]) await spoil(x);
+        const audit = vi.spyOn(ReadAudit.prototype, "write");
         const body = (await get(alice, note(id))).body;
+        expect(audit.mock.calls.map(([shown]) => shown)).toEqual([new Map([[org, "title"], [fin, "title"], [id, "content"]])]);
+        audit.mockRestore();
         expect(side(body, "based")).toEqual(["A note in People (1) Open it to see its title", "Org one In Acme", "A note in People (2) Open it to see its title", "Fin one In Finance"]);
         expect(side(body, "used")).toEqual(["One of your own notes Not shared"]);
         expect([drawn(body, "based"), drawn(body, "used")]).toEqual([4, 1]);

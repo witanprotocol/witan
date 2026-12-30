@@ -4,14 +4,17 @@
 // without its record, the stored form, the period keys, the retention, and the local operator's command.
 import pg from "pg";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { settleAlerts } from "../../src/alerts/raise.js";
+import { createServer } from "../../src/bootstrap.js";
 import { parseReadAuditArgs, ReadAuditUsage, runReadAudit } from "../../src/cli/read-audit.js";
 import { runtimeConfig } from "../../src/db/roles.js";
-import { ReadAudit, createReadAuditSink, expireReadAudit, weekOf, type ReadRecord } from "../../src/items/read-audit.js";
+import { ReadAudit, createReadAuditSink, expireReadAudit, startReadAuditMaintenance, weekOf, type ReadRecord } from "../../src/items/read-audit.js";
 import { createKeyringStore } from "../../src/keyring/store.js";
 import { brainGet } from "../../src/tools/get.js";
 import { UNAVAILABLE } from "../../src/tools/result.js";
 import { startApprovalEnv, type ApprovalEnv } from "../helpers/approval.js";
-import type { Browser } from "../helpers/factors.js";
+import { Browser } from "../helpers/factors.js";
+import { APP_TEST_PASSWORD } from "../helpers/testdb.js";
 
 const NOW = "2026-12-03T10:00:00.000Z";
 
@@ -19,10 +22,13 @@ describe("the read audit", () => {
   let a: ApprovalEnv;
   let carol: Browser;
   let ring: pg.Pool;
+  /** The registry reference of the agent `ag-all`. */
+  let agRef: string;
   beforeAll(async () => {
     a = await startApprovalEnv();
     ring = new pg.Pool({ connectionString: a.e.k.db.cfg.keyringDatabaseUrl, max: 2 });
     carol = await a.browserFor(a.e.w.carol);
+    agRef = (await pool().query<{ ref: string }>("select ref from agents where client_id = 'ag-all'")).rows[0]?.ref as string;
   });
   afterAll(async () => {
     await ring?.end();
@@ -31,6 +37,8 @@ describe("the read audit", () => {
   beforeEach(async () => {
     await a.e.reset();
     await pool().query("delete from proposals");
+    await settleAlerts(a.e.k.db.app);
+    await pool().query("delete from integrity_alerts");
   });
   afterEach(async () => {
     await pool().query("drop trigger if exists refuse_read_audit on read_audit");
@@ -51,6 +59,11 @@ describe("the read audit", () => {
   }
   const records = async () => (await command()).lines;
   const rows = async () => (await pool().query<{ record_id: string; person_handle: string; day: string; key_id: string; sealed: Buffer }>("select record_id, person_handle, day::text, key_id, sealed from read_audit")).rows;
+  const alerts = async () => {
+    await settleAlerts(a.e.k.db.app);
+    return (await pool().query("select kind, subject_type, subject, operator_ref, occurrences::int as count from integrity_alerts")).rows;
+  };
+  const ALERT = { kind: "read_audit", subject_type: "none", subject: null, operator_ref: null };
   /** Every insert into the read audit fails, as when its table cannot be written. */
   async function breakWrites() {
     await pool().query("create or replace function refuse_read_audit() returns trigger language plpgsql as $$ begin raise exception 'no'; end $$");
@@ -63,7 +76,7 @@ describe("the read audit", () => {
       expect((await get(id)).isError).toBe(false);
       const [r, ...rest] = await records();
       expect(rest).toEqual([]);
-      expect(r).toEqual({ record_id: expect.stringMatching(/^ra_/), time: NOW, person: a.e.w.bob, agent: "ag-all", session: "sess-1", versions: [{ id, shown: "content" }], day: "2026-12-03", key_id: expect.stringMatching(/^rk_/) });
+      expect(r).toEqual({ record_id: expect.stringMatching(/^ra_/), time: NOW, person: a.e.w.bob, agent: agRef, client_id: "ag-all", session: "sess-1", versions: [{ id, shown: "content" }], day: "2026-12-03", key_id: expect.stringMatching(/^rk_/) });
     });
 
     it("a request that decrypts nothing records nothing", async () => {
@@ -86,7 +99,7 @@ describe("the read audit", () => {
     it("brain_propose: the version it returns", async () => {
       const id = await mine();
       expect((await a.e.call("brain_propose", { item_id: id, target_scope_id: fin() }, { person: a.e.w.alice })).isError).toBe(false);
-      expect(await records()).toMatchObject([{ person: a.e.w.alice, agent: "ag-all", versions: [{ id, shown: "content" }] }]);
+      expect(await records()).toMatchObject([{ person: a.e.w.alice, agent: agRef, versions: [{ id, shown: "content" }] }]);
     });
 
     it("the approval queue shows titles, the version page content; neither names an agent, and both name the page session by its record ID", async () => {
@@ -122,16 +135,44 @@ describe("the read audit", () => {
 
     it("a commit that fails leaves a record that says nothing was shown", async () => {
       const id = await org();
-      const written: ReadRecord[] = [];
+      const written: Array<ReadRecord & { inTransaction: boolean }> = [];
       const deps = a.e.depsFor();
       const failing = { query: deps.context.pool.query.bind(deps.context.pool), connect: async () => {
         const c = await deps.context.pool.connect();
         const query = c.query.bind(c) as (...x: unknown[]) => unknown;
         return new Proxy(c, { get: (t, p) => (p === "query" ? (sql: unknown, ...rest: unknown[]) => (sql === "commit" ? Promise.reject(new Error("gone")) : query(sql, ...rest)) : p === "release" ? t.release.bind(t) : Reflect.get(t, p)) });
       } } as unknown as typeof deps.context.pool;
-      const o = await brainGet({ ...deps, context: { ...deps.context, pool: failing, readAudit: { write: async (r) => void written.push(r) } } }, a.e.token(a.e.w.bob), { item_id: id });
+      const o = await brainGet({ ...deps, context: { ...deps.context, pool: failing, readAudit: { write: async (r, db) => void written.push({ inTransaction: db !== undefined, ...r }) } } }, a.e.token(a.e.w.bob), { item_id: id });
       expect(o).toBe(UNAVAILABLE);
-      expect(written).toEqual([{ person: a.e.w.bob, agent: "ag-all", session: "sess-1", versions: [{ id, shown: "none" }] }]);
+      const who = { person: a.e.w.bob, agent: { ref: agRef, clientId: "ag-all" }, session: "sess-1" };
+      expect(written).toEqual([
+        { inTransaction: true, ...who, versions: [{ id, shown: "content" }] }, // gone with the transaction
+        { inTransaction: false, ...who, versions: [{ id, shown: "none" }] },
+      ]);
+    });
+
+    it("the record of an answer goes with the request's own commit: no second connection and no second commit", async () => {
+      const id = await org();
+      const app = a.e.k.db.app;
+      const connections: string[] = [];
+      const spy = (c: pg.PoolClient) => {
+        const query = c.query.bind(c) as (...x: unknown[]) => unknown;
+        (c as unknown as { query: unknown }).query = (sql: unknown, ...rest: unknown[]) => {
+          if (typeof sql === "string" && (/^(begin|commit)/.test(sql) || sql.includes("into read_audit"))) connections.push(sql.includes("read_audit") ? "record" : sql.slice(0, 6).trim());
+          return query(sql, ...rest);
+        };
+      };
+      const connect = app.connect.bind(app);
+      const wrapped = new WeakSet<object>();
+      const pooled = new Proxy(app, {
+        get: (t, k) =>
+          k === "connect" ? async () => { const c = await connect(); if (!wrapped.has(c)) { wrapped.add(c); spy(c); } return c; }
+          : k === "query" ? (sql: unknown, ...rest: unknown[]) => { if (typeof sql === "string" && sql.includes("into read_audit")) connections.push("record on its own"); return (t.query as (...x: unknown[]) => unknown)(sql, ...rest); }
+          : Reflect.get(t, k),
+      });
+      const deps = a.e.depsFor();
+      expect((await brainGet({ ...deps, context: { ...deps.context, pool: pooled } }, a.e.token(a.e.w.bob), { item_id: id })).isError).toBe(false);
+      expect(connections).toEqual(["begin", "record", "commit"]);
     });
 
     it("reads go on, and are recorded, while writes are paused after a restore", async () => {
@@ -176,13 +217,21 @@ describe("the read audit", () => {
       expect(() => late.decrypted("v2")).toThrow();
       await late.write({ ids: ["v1"], as: "content" });
       expect(seen).toHaveLength(1);
-      // A page that shows one version in full and others by title alone (REQ-BRAIN-013).
-      const mixed = make();
-      for (const v of ["v1", "v2", "v3"]) mixed.decrypted(v);
-      await mixed.write([{ ids: ["v1"], as: "content" }, { ids: ["v2", "v1"], as: "title" }]);
-      expect(seen[1]?.versions).toEqual([{ id: "v1", shown: "content" }, { id: "v2", shown: "title" }, { id: "v3", shown: "none" }]);
-      await expect(make().write([{ ids: [], as: "content" }, { ids: ["v9"], as: "title" }])).rejects.toThrow();
-      await expect(make().write({ ids: ["v9"], as: "content" })).rejects.toThrow();
+      // A wrong list stores nothing itself; the end of the request then records what was opened, as not shown.
+      const wrong = make();
+      wrong.decrypted("v1");
+      await expect(wrong.write({ ids: ["v9"], as: "content" })).rejects.toThrow();
+      expect(seen).toHaveLength(1);
+      await wrong.writeNotShown();
+      expect(seen[1]?.versions).toEqual([{ id: "v1", shown: "none" }]);
+    });
+
+    it("an answer can show the text of one version and the title of another", async () => {
+      const seen: ReadRecord[] = [];
+      const page = new ReadAudit({ write: async (r) => void seen.push(r) }, { person: "p", agent: null, session: "s" });
+      for (const v of ["v1", "v2", "v3"]) page.decrypted(v);
+      await page.write(new Map([["v1", "content"], ["v2", "title"]]));
+      expect(seen[0]?.versions).toEqual([{ id: "v1", shown: "content" }, { id: "v2", shown: "title" }, { id: "v3", shown: "none" }]);
     });
   });
 
@@ -200,12 +249,34 @@ describe("the read audit", () => {
       }
       const priv = await pool().query<{ g: string }>("select a.privilege_type as g from pg_class c, aclexplode(c.relacl) a where c.relname = 'read_audit' and a.grantee = 'witan_app'::regrole");
       expect(priv.rows).toEqual([{ g: "INSERT" }]);
+      // Nor a row of another form than the server writes: what it holds in clear is printed by the command.
+      const insert = (id: string, person: string, key: string) => a.e.k.db.app.query("insert into read_audit values ($1, $2, '2026-12-03', $3, '\\x00')", [id, person, key]);
+      const good = [`ra_${"0".repeat(26)}`, a.e.w.bob, `rk_${"0".repeat(26)}`] as const;
+      await expect(insert("ra_\u202e", good[1], good[2])).rejects.toMatchObject({ code: "23514" });
+      await expect(insert(good[0], "alice", good[2])).rejects.toMatchObject({ code: "23514" });
+      await expect(insert(good[0], good[1], "rk_\u009b")).rejects.toMatchObject({ code: "23514" });
+      await insert(...good);
+    });
+
+    it("the size of a row does not show the agent or how many versions were opened, and a client ID of any length does not make it grow", async () => {
+      const versions = (n: number) => Array.from({ length: n }, (_, i) => ({ id: `iv_${String(i).padStart(26, "0")}`, shown: "content" as const }));
+      const sink = createReadAuditSink({ pool: a.e.k.db.app, ring: a.e.ring, keys: a.e.k.keys, clock: a.e.k.clock });
+      const session = "0b9d5f0e-1f0f-4a59-9c39-3b8f7b3d6c11";
+      const long = `https://client.example/${"x".repeat(10_000)}`;
+      await sink.write({ person: a.e.w.bob, agent: null, session, versions: versions(1) });
+      await sink.write({ person: a.e.w.bob, agent: { ref: agRef, clientId: "ag-all" }, session, versions: versions(1) });
+      await sink.write({ person: a.e.w.bob, agent: { ref: agRef, clientId: long }, session, versions: versions(10) });
+      expect(new Set((await rows()).map((r) => r.sealed.length)).size).toBe(1);
+      const cut = (await records()).find((r) => r["client_id_cut"]);
+      expect(cut).toMatchObject({ agent: agRef, client_id: long.slice(0, 200), client_id_cut: true });
+      expect((await records()).filter((r) => "client_id_cut" in r)).toHaveLength(1);
     });
 
     it.each([
-      ["the person", "update read_audit set person_handle = 'ph_other'"],
+      ["the person", "update read_audit set person_handle = repeat('a', 26)"],
       ["the day", "update read_audit set day = day - 1"],
-      ["the record ID", "update read_audit set record_id = 'ra_other'"],
+      ["the day, to before every date", "update read_audit set day = '-infinity'"],
+      ["the record ID", "update read_audit set record_id = 'ra_' || repeat('0', 26)"],
       ["the sealed bytes", "update read_audit set sealed = set_byte(sealed, length(sealed) - 1, get_byte(sealed, length(sealed) - 1) # 1)"],
     ])("a row whose %s was changed is reported as damaged, also when the command is limited to another person or time", async (_what, sql) => {
       await get(await org());
@@ -218,10 +289,40 @@ describe("the read audit", () => {
         expect(r.err).toContain("1 damaged record");
       }
     });
+
+    it("a run that finds damaged rows raises one alert that names nobody; a run that finds none raises nothing; without the alert every line is still written", async () => {
+      const id = await org();
+      for (const person of [a.e.w.bob, a.e.w.alice]) await a.e.call("brain_get", { item_id: id }, { person });
+      await command();
+      expect(await alerts()).toEqual([]);
+      await pool().query("update read_audit set day = day - 1");
+      expect((await command()).lines).toHaveLength(2);
+      expect(await alerts()).toEqual([{ ...ALERT, count: 1 }]);
+      await pool().query("create or replace function refuse_alert() returns trigger language plpgsql as $$ begin raise exception 'no'; end $$");
+      await pool().query("create trigger refuse_alert before insert or update on integrity_alerts for each row execute function refuse_alert()");
+      try {
+        const r = await command();
+        expect([r.code, r.lines.length]).toEqual([1, 2]);
+      } finally {
+        await pool().query("drop trigger refuse_alert on integrity_alerts");
+      }
+    });
+
+    it("what a row holds is written as plain ASCII, whatever a database writer put there", async () => {
+      await get(await org());
+      await pool().query("alter table read_audit drop constraint read_audit_record_id_check");
+      try {
+        await pool().query("update read_audit set record_id = $1", ["ra_\u202e\u009b"]);
+        expect((await command()).out).toEqual(['{"record_id":"ra_\\u202e\\u009b","damaged":true,"reason":"bad_record"}']);
+      } finally {
+        await pool().query("delete from read_audit");
+        await pool().query("alter table read_audit add constraint read_audit_record_id_check check (record_id ~ '^ra_[0-9a-z]{26}$')");
+      }
+    });
   });
 
   describe("period keys (REQ-CRYPT-023, 074)", () => {
-    const record: ReadRecord = { person: "ph_x", agent: null, session: "s", versions: [{ id: "iv_x", shown: "none" }] };
+    const record: ReadRecord = { person: "x".repeat(26), agent: null, session: "s", versions: [{ id: "iv_x", shown: "none" }] };
     const at = (iso: string) => ({ now: () => new Date(iso) });
     const sinkAt = (iso: string, store = a.e.ring) => createReadAuditSink({ pool: a.e.k.db.app, ring: store, keys: a.e.k.keys, clock: at(iso) });
     const keysOf = async (week: string) => (await ring.query<{ key_id: string; use_count: string }>("select key_id, use_count from read_audit_period_keys where week = $1", [week])).rows;
@@ -254,17 +355,36 @@ describe("the read audit", () => {
       expect((await command()).lines).toHaveLength(2);
     });
 
-    it("a key that does not open stops the write and is logged once; a missing key makes its records damaged", async () => {
+    it("a key that does not open is passed over for a second one of the week, with one alert and one key log entry; its records are damaged, the new ones open", async () => {
+      const spoil = (id: string | undefined) => ring.query("update read_audit_period_keys set wrapped = set_byte(wrapped, length(wrapped) - 1, get_byte(wrapped, length(wrapped) - 1) # 1) where key_id = $1", [id]);
       await sinkAt("2026-11-04T08:00:00Z").write(record);
-      const [key] = await keysOf("2026-11-02");
-      await ring.query("update read_audit_period_keys set wrapped = set_byte(wrapped, length(wrapped) - 1, get_byte(wrapped, length(wrapped) - 1) # 1) where key_id = $1", [key?.key_id]);
+      const [first] = await keysOf("2026-11-02");
+      await spoil(first?.key_id);
       const sink = sinkAt("2026-11-04T09:00:00Z");
-      await expect(sink.write(record)).rejects.toThrow();
-      await expect(sink.write(record)).rejects.toThrow();
-      expect((await ring.query("select reason from key_log where key_id = $1 and event = 'unwrap_failed'", [key?.key_id])).rows).toEqual([{ reason: "auth_failed" }]);
-      expect((await command()).lines).toMatchObject([{ damaged: true, reason: "bad_key" }]);
-      await ring.query("delete from read_audit_period_keys where key_id = $1", [key?.key_id]);
-      expect((await command()).lines).toMatchObject([{ damaged: true, reason: "missing_key" }]);
+      await sink.write(record);
+      await sink.write(record);
+      expect(await alerts()).toEqual([{ ...ALERT, count: 1 }]);
+      expect((await ring.query("select reason from key_log where key_id = $1 and event = 'unwrap_failed'", [first?.key_id])).rows).toEqual([{ reason: "auth_failed" }]);
+      // Another process, which has not met the damaged key, ends on the same second key.
+      await sinkAt("2026-11-04T10:00:00Z").write(record);
+      expect(await keysOf("2026-11-02")).toHaveLength(2);
+      const lines = (await command()).lines;
+      expect(lines.filter((l) => l["damaged"])).toMatchObject([{ reason: "bad_key" }]);
+      expect(new Set(lines.filter((l) => !l["damaged"]).map((l) => l["key_id"])).size).toBe(1);
+      expect(lines).toHaveLength(4);
+      await ring.query("delete from read_audit_period_keys where key_id = $1", [first?.key_id]);
+      expect((await command()).lines.filter((l) => l["damaged"])).toMatchObject([{ reason: "missing_key" }]);
+      // Two that do not open: nothing is stored, and so nothing is shown.
+      const before = (await rows()).length;
+      await spoil((await keysOf("2026-11-02"))[0]?.key_id);
+      const alwaysDamaged = { log: a.e.ring.log.bind(a.e.ring), reserveReadAuditKey: (...[week, uses, make, created]: Parameters<typeof a.e.ring.reserveReadAuditKey>) => a.e.ring.reserveReadAuditKey(week, uses, make, created) };
+      const never = createReadAuditSink({ pool: a.e.k.db.app, ring: alwaysDamaged, keys: a.e.k.keys, clock: at("2026-11-04T11:00:00Z") });
+      await expect(never.write(record)).rejects.toThrow("did not open");
+      expect(await rows()).toHaveLength(before);
+    });
+
+    it("a destroyed key leaves the keyring's files with the next autovacuum pass, not after fifty more", async () => {
+      expect((await ring.query("select reloptions from pg_class where relname = 'read_audit_period_keys'")).rows[0]?.reloptions).toEqual(["autovacuum_vacuum_threshold=0", "autovacuum_vacuum_scale_factor=0"]);
     });
 
     it("nothing is written while the key service does not serve", async () => {
@@ -301,14 +421,55 @@ describe("the read audit", () => {
     it("the server's pass deletes by the date of the database, also rows and keys a restore brought back, and logs each destroyed key", async () => {
       await get(await org());
       const old = createReadAuditSink({ pool: a.e.k.db.app, ring: a.e.ring, keys: a.e.k.keys, clock: { now: () => new Date("2020-01-01T00:00:00Z") } });
-      await old.write({ person: "ph_x", agent: null, session: "s", versions: [{ id: "iv_x", shown: "none" }] });
+      for (let i = 0; i < 3; i++) await old.write({ person: "x".repeat(26), agent: null, session: "s", versions: [{ id: "iv_x", shown: "none" }] });
       const key = (await ring.query<{ key_id: string }>("select key_id from read_audit_period_keys where week = '2019-12-30'")).rows[0]?.key_id;
       // Not yet deleted, past its retention: no live record, so the command leaves it out, with or without its key.
       expect((await command()).lines).toMatchObject([{ person: a.e.w.bob }]);
-      await expireReadAudit({ pool: a.e.k.db.app, ring: a.e.ring, clock: a.e.k.clock });
+      await expireReadAudit({ pool: a.e.k.db.app, ring: a.e.ring, clock: a.e.k.clock }, 2); // three rows, two at a time
       expect((await rows()).map((r) => r.person_handle)).toEqual([a.e.w.bob]);
       expect((await ring.query("select 1 from read_audit_period_keys where key_id = $1", [key])).rows).toEqual([]);
       expect((await ring.query("select event, reason from key_log where key_id = $1 order by id", [key])).rows).toEqual([{ event: "created", reason: null }, { event: "destroyed", reason: "retention" }]);
+    });
+
+    const expired = async () => {
+      await createReadAuditSink({ pool: a.e.k.db.app, ring: a.e.ring, keys: a.e.k.keys, clock: { now: () => new Date("2020-01-01T00:00:00Z") } }).write({ person: "x".repeat(26), agent: null, session: "s", versions: [{ id: "iv_x", shown: "none" }] });
+    };
+    const oldRows = async () => (await rows()).filter((r) => r.day.startsWith("2020")).length;
+    const oldKeys = async () => (await ring.query("select 1 from read_audit_period_keys where week < '2021-01-01'")).rowCount;
+
+    it("the timer runs the pass again, and a failed pass is told and tried again", async () => {
+      const failures: unknown[] = [];
+      let fail = false;
+      const query = ((...x: unknown[]) => (fail ? Promise.reject(new Error("gone")) : (a.e.k.db.app.query as (...y: unknown[]) => unknown)(...x))) as pg.Pool["query"];
+      const m = await startReadAuditMaintenance({ pool: { query }, ring: a.e.ring, clock: a.e.k.clock }, (e) => failures.push(e), 20);
+      try {
+        fail = true;
+        await expired();
+        await expect.poll(() => failures.length).toBeGreaterThan(0);
+        expect(await oldRows()).toBe(1);
+        fail = false;
+        await expect.poll(async () => [await oldRows(), await oldKeys()]).toEqual([0, 0]);
+      } finally {
+        m.stop();
+      }
+    });
+
+    it("a server deletes expired records and keys before it serves, and records what is read through it", async () => {
+      const id = await a.proposal();
+      await expired();
+      expect([await oldRows(), await oldKeys()]).toEqual([1, 1]);
+      const { cfg } = a.e.k.db;
+      const srv = await createServer({ WITAN_PUBLIC_BASE_URL: "http://localhost:3000", DATABASE_URL: cfg.databaseUrl, WITAN_KEYRING_DATABASE_URL: cfg.keyringDatabaseUrl, WITAN_KEK_FILE: a.e.k.kf.path, WITAN_APP_DB_PASSWORD: APP_TEST_PASSWORD, PORT: "0" }, a.e.k.clock, { log: () => undefined });
+      try {
+        expect([await oldRows(), await oldKeys()]).toEqual([0, 0]);
+        const b = new Browser(() => srv.app);
+        for (const [k, v] of carol.jar) b.jar.set(k, v);
+        expect((await b.req("GET", `/approvals/${id}`)).body).toContain("Numbers for the quarter");
+        expect(await records()).toMatchObject([{ person: a.e.w.carol, versions: [{ id, shown: "content" }] }]);
+      } finally {
+        await srv.app.close();
+        await srv.pool.end();
+      }
     });
   });
 

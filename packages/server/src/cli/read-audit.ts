@@ -6,6 +6,7 @@
 // damaged whatever the range and the person asked for: its handle and its day cannot be trusted, so neither may hide it, and the handle is not shown.
 import { pathToFileURL } from "node:url";
 import { LocalOperatorUnavailable } from "../audit/actor.js";
+import { writeAlertNow } from "../alerts/raise.js";
 import { actions, AuditUnavailable, localOperatorActor, withAuditedTx } from "../audit/index.js";
 import { openSetupAudit } from "../audit/setup.js";
 import { isRfc3339 } from "../audit/vocabulary.js";
@@ -61,6 +62,8 @@ export interface ReadAuditDeps {
 }
 
 class Refused extends Error {}
+/** One line of plain ASCII: a damaged row holds whatever its writer put there, and it must not reach the operator's terminal as control or bidi characters. */
+const lineOf = (v: object): string => JSON.stringify(v).replace(/[\u007f-\uffff]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
 const PAGE = 1000;
 
 /** Runs the command and returns the process exit status: 0 done, 1 refused, failed or a damaged row found, 64 usage. */
@@ -105,7 +108,7 @@ export async function runReadAudit(argv: readonly string[], deps: ReadAuditDeps)
     const from = cmd.from === undefined ? -Infinity : Date.parse(cmd.from);
     const to = cmd.to === undefined ? Infinity : Date.parse(cmd.to);
     let damaged = 0;
-    let after: { day: string; id: string } = { day: "0001-01-01", id: "" };
+    let after: { day: string; id: string } = { day: "-infinity", id: "" };
     for (;;) {
       // Every row is read and opened, and the range and the person are applied to what opened: a filter in the query would trust the fields a damaged row holds.
       const { rows } = await pool.query<{ record_id: string; person_handle: string; day: string; key_id: string; sealed: Buffer; expired: boolean }>(
@@ -119,12 +122,15 @@ export async function runReadAudit(argv: readonly string[], deps: ReadAuditDeps)
         if (r.expired && (o.ok || o.reason === "missing_key")) continue;
         if (!o.ok) {
           damaged += 1;
-          deps.out(JSON.stringify({ record_id: r.record_id, damaged: true, reason: o.reason }));
+          deps.out(lineOf({ record_id: r.record_id, damaged: true, reason: o.reason }));
+          // REQ-CRYPT-002: the admins hear of it too, once for the run, and not whose record it is or how many there are.
+          if (damaged === 1) await writeAlertNow(pool, { kind: "read_audit", subject: { type: "none" } }, deps.clock.now()).catch(() => deps.err("read-audit: the alert for the admins could not be written"));
           continue;
         }
-        const at = Date.parse(o.time);
+        const b = o.body;
+        const at = Date.parse(b.time);
         if (at < from || at >= to || (cmd.person !== undefined && r.person_handle !== cmd.person)) continue;
-        deps.out(JSON.stringify({ record_id: r.record_id, time: o.time, person: r.person_handle, agent: o.agent, session: o.session, versions: o.versions, day: r.day, key_id: r.key_id }));
+        deps.out(lineOf({ record_id: r.record_id, time: b.time, person: r.person_handle, agent: b.agent, ...(b.client_id !== undefined ? { client_id: b.client_id } : {}), ...(b.client_id_cut ? { client_id_cut: true } : {}), session: b.session, versions: b.versions, day: r.day, key_id: r.key_id }));
       }
       const last = rows[rows.length - 1];
       if (!last || rows.length < PAGE) break;
