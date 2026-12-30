@@ -1,19 +1,10 @@
 # Open issues
 
-Informative. Choices this draft needs that no ruling has yet settled. Requirements that depend on one are marked **Provisional** and name the issue. Identifiers are stable; resolved issues stay listed with the ruling. Issues OI-01 to OI-17 were resolved on 2026-11-28, OI-18 to OI-24 on 2026-12-03, OI-29 to OI-33 on 2026-12-04, OI-25, OI-28, OI-34, OI-35 and OI-36 on 2026-12-05, OI-26, OI-27 and OI-37 on 2026-12-06, OI-38 on 2026-12-11, OI-39 and OI-40 on 2026-12-15, and OI-41 to OI-47 on 2026-12-30. OI-48 is open.
+Informative. Choices this draft needs that no ruling has yet settled. Requirements that depend on one are marked **Provisional** and name the issue. Identifiers are stable; resolved issues stay listed with the ruling. Issues OI-01 to OI-17 were resolved on 2026-11-28, OI-18 to OI-24 on 2026-12-03, OI-29 to OI-33 on 2026-12-04, OI-25, OI-28, OI-34, OI-35 and OI-36 on 2026-12-05, OI-26, OI-27 and OI-37 on 2026-12-06, OI-38 on 2026-12-11, OI-39 and OI-40 on 2026-12-15, and OI-41 to OI-48 on 2026-12-30. No issue is open.
 
 ## Open
 
-### OI-48. Titles of linked notes in other scopes
-
-Raised by the links on a note page (`spec/brain-page.md` REQ-BRAIN-015). A person opens a note, and a note in another scope they are a member of is linked to it. Does the page show the title of that other note? Both choices are safe.
-
-| Choice | For | Against |
-|---|---|---|
-| A, as written: the scope's name only ("A note in Sales"); one click opens it | Opening a note never makes a later note wait for the stewards of a scope the person did not visit | Less readable; a source in another scope loses its title too |
-| B: every title | Easier to read | Opening one note can make later notes wait for stewards the person did not expect (REQ-SEC-084), until they set the titles aside with a second factor (REQ-SEC-085) |
-
-Under B, REQ-BRAIN-015 and TC-LEAK-108 change; the rest stays.
+No issue is open.
 
 The audit log mechanics that slice 2b relies on are specified in `spec/audit-log.md` (BP-27), on the three conditions set for them: an action and its audit record commit together or not at all (REQ-AUD-020); TC-CRYPT-013 verifies the chain through the setup CLI's verification command, or in a test build the inspection hook, until the admin page exists (REQ-AUD-041); and the audit log is built before any slice 2b task that writes an audit record.
 
@@ -21,7 +12,7 @@ The audit log mechanics that slice 2b relies on are specified in `spec/audit-log
 
 ### Resolved on 2026-12-30
 
-OI-41 to OI-47 were raised by step 1 of the Brain page (`spec/brain-page.md`). OI-41, OI-44 and OI-46 were ruled by the owner (decision #365). OI-42, OI-43, OI-45 and OI-47 were settled by Cora on the review of the security model owner, with that of the crypto architect for OI-42, as following from rulings #359 and #360 and the rules already in force. Those four are not separate rulings of the owner, who may overrule.
+OI-41 to OI-47 were raised by step 1 of the Brain page (`spec/brain-page.md`). OI-41, OI-44 and OI-46 were ruled by the owner (decision #365). OI-42, OI-43, OI-45 and OI-47 were settled by Cora on the review of the security model owner, with that of the crypto architect for OI-42, as following from rulings #359 and #360 and the rules already in force. Those four are not separate rulings of the owner, who may overrule. OI-48 was raised by the links on a note page and ruled by the owner (decision #368).
 
 | Issue | Ruling | Reason |
 |---|---|---|
@@ -32,6 +23,7 @@ OI-41 to OI-47 were raised by step 1 of the Brain page (`spec/brain-page.md`). O
 | OI-45. Titles in the approval list | A title in the list of REQ-WRT-024 is recorded as `listed` wherever the list is shown (REQ-SEC-070 item 5); opening a version is a full read. | Follows from #360: the same list must not have two rules, and a full record would send back unrelated notes of a steward who only saw a title (REQ-SEC-051). This narrows the ruling on OI-20, for titles in lists and for sources named by title only. |
 | OI-46. When a person without a second factor is asked to add one | Only where it is needed, next to setting titles aside, with waiting for the approver as an equal choice (REQ-BRAIN-023, REQ-SEC-085). Asking everyone at the first sign-in, and hiding the choice, were not taken. | No extra step for most people, and nobody is pushed: the note can always wait. |
 | OI-47. Whether version 0.1 requires the Brain pages | No. A server may leave them out, and their cases gate only a server that offers them (REQ-BRAIN-001). | Keeps the v0.1 release gate as it is. A server that offers the pages meets every requirement of them, those of #359 and #360 included. |
+| OI-48. Titles of linked notes in other scopes | Option A: a linked note in another scope the person is a member of shows only the name of its scope ("A note in Sales"), without its title; opening the link shows the note (REQ-BRAIN-015). Option B, every title, was not taken; it can come later. | Both are safe. Under A, opening a note never makes a later note wait for the stewards of a scope the person did not visit; under B it could (REQ-SEC-084), until they set the titles aside with a second factor (REQ-SEC-085). Cost: less readable, and a source in another scope loses its title too. |
 
 ### Resolved on 2026-12-15
 

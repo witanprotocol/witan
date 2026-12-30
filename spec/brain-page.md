@@ -2,7 +2,7 @@
 
 Requirement prefix: `REQ-BRAIN-`. Test cases: `TC-LEAK-` and `TC-POIS-` in `spec/security/conformance-cases.md`. Schemas: `schemas/provenance.schema.json` (the events the page records), `schemas/audit-log.schema.json` (the record of setting titles aside).
 
-Status: draft, 2026-12-30 (decisions #356, #357, #359, #360, #361, #365, #366 and #367), step 1: seeing what is in the brain, asking to share one's own private note, and taking the request back. The design is approved (decision #366). Moving a note that is already shared (step 2) is not specified here. Reviewed by the security model owner and the crypto architect the same day; their changes are in. The links on a note page (`REQ-BRAIN-014` to `REQ-BRAIN-017`, decision #367) came after that review and follow rules the security model owner set; `REQ-BRAIN-015` is Provisional (`spec/open-issues.md` OI-48).
+Status: draft, 2026-12-30 (decisions #356, #357, #359, #360, #361 and #365 to #368), step 1: seeing what is in the brain, asking to share one's own private note, and taking the request back. The design is approved (decision #366). Moving a note that is already shared (step 2) is not specified here. Reviewed by the security model owner and the crypto architect the same day; their changes are in. The links on a note page (`REQ-BRAIN-014` to `REQ-BRAIN-017`, decisions #367 and #368) came after that review; the security model owner set their rules and reviewed them the same day.
 
 ## Purpose
 
@@ -78,7 +78,7 @@ A request opened from Waiting for you is a page of the approval page (`spec/writ
 5. A link that is left out MUST NOT be marked, counted or hinted at in any way: not in the text, the page source, the accessible names, or the size or layout of the picture. A side without links MUST be left out, with no text that says it is empty (`REQ-RET-007`).
 6. Links MUST NOT affect ranking, trust level, access or approval, and the server MUST NOT tell the writer of a version that another version names it.
 
-**REQ-BRAIN-015.** (**Provisional**, `spec/open-issues.md` OI-48.) Titles on links. The page MUST show the title of a linked version only when at least one of these holds:
+**REQ-BRAIN-015.** (`spec/open-issues.md` OI-48, resolved 2026-12-30.) Titles on links. The page MUST show the title of a linked version only when at least one of these holds:
 
 1. the linked version is in the org scope;
 2. the version shown is in a group scope and the linked version is in the same scope;
