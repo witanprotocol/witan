@@ -29,9 +29,9 @@ import {
   type ScopeId,
 } from "./api.js";
 import { AdminAbort, type AdminTx } from "./commit.js";
-import { formTarget, issueForm, type Bound } from "./forms.js";
+import { issueForm, type Bound } from "./forms.js";
 import { grantDiffWidens } from "./freshness.js";
-import { DEFAULT_ACTIONS, grantId, isDefaultCell, startBasis, startingEffect } from "./prefill.js";
+import { DEFAULT_ACTIONS, grantId, isDefaultCell, startingEffect } from "./prefill.js";
 import { scopeRefs } from "./refs.js";
 import { snapshotOf } from "./scopes.js";
 
@@ -356,22 +356,14 @@ async function dropFromSnapshot(tx: AdminTx, clientId: string, cell: GrantCell):
 }
 
 /**
- * What a step-up keeps of a submission (REQ-ADM-005 item 6): the basis of the state the form token is bound to (the entry's generation and the earlier grants
- * offered), taken from the token and never from what is read at submit, and the cells that differ from their starting value in that state, since the page shows
- * every other cell at its starting value. When the entry is no longer in that state, no cell is kept: the page after the step-up finds the basis changed and
- * says that the agent changed, and a token without the binding keeps a basis that names no generation, which the page never matches.
+ * The cells a step-up keeps of an approval: those that differ from their starting value, since the page shows every other cell at its starting value. When the
+ * entry is no longer in the state the form token is bound to, the page after the step-up shows none of them (REQ-ADM-005 item 6).
  */
-async function keptChoices(db: Db, actor: AdminActor, token: FormToken, ref: AgentRef, cells: readonly GrantSetting[]): Promise<{ cells: GrantSetting[]; basis: string[] }> {
-  const form = await formTarget(db, actor.pageSessionId, token);
-  const generation = form?.kind === "agent.approve" && form.objectRef === ref ? form.bound["agents"] : undefined;
-  const offered = stringsOf(form?.bound["earlier"]);
-  if (typeof generation !== "number" || !offered) return { cells: [], basis: [] };
-  const basis = startBasis(generation, offered);
+async function changedCells(db: Db, ref: AgentRef, cells: readonly GrantSetting[]): Promise<GrantSetting[]> {
   const r = await agentRow(db, ref);
-  if (!r) return { cells: [], basis };
+  if (!r) return [];
   const state = { status: r.status, grants: cellsOf(await grantRows(db, r.client_id)), earlierGrants: await earlierGrants(db, r.client_id) };
-  if (!sameStrings(basis, startBasis(Number(r.generation), state.earlierGrants.map(grantId)))) return { cells: [], basis };
-  return { cells: cells.filter((c) => c.effect !== startingEffect(state, c.selector, c.action)), basis };
+  return cells.filter((c) => c.effect !== startingEffect(state, c.selector, c.action));
 }
 
 /**
@@ -382,10 +374,8 @@ async function keptChoices(db: Db, actor: AdminActor, token: FormToken, ref: Age
  * not offer; every stale check comes first. Clears the reset's earlier values and its snapshot.
  */
 export async function approveAgent(d: AgentServiceDeps, actor: AdminActor, token: FormToken, ref: AgentRef, input: AgentApproveInput): Promise<AdminResult> {
-  // The step-up keeps the option, the cells that differ from their starting value (the page fills the rest the same way), the grants to give again (Quinn Q1),
-  // and the state the form token is bound to, so a change before or during the step-up is shown as one, never as the admin's own entries.
-  const kept = d.drafts ? await keptChoices(d.pool, actor, token, ref, input.cells) : { cells: input.cells, basis: [] };
-  const draft = { ...(input.access !== null ? { access: input.access } : {}), cells: kept.cells, giveAgain: input.giveAgain, basis: kept.basis };
+  // The step-up keeps the option, the cells that differ from their starting value and the grants to give again (Quinn Q1).
+  const draft = { ...(input.access !== null ? { access: input.access } : {}), cells: d.drafts ? await changedCells(d.pool, ref, input.cells) : input.cells, giveAgain: input.giveAgain };
   /** Whether the submission carries a cell on a group scope the form did not show: the token is bound to the scopes shown (item 6.7). */
   const unshown = (bound: Bound): boolean => {
     const offeredScopes = stringsOf(bound["scopes"]);

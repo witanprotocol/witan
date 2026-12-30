@@ -108,10 +108,12 @@ export function setupCodePage(ctx: AdminCtx, name: string, issued: SetupCodeIssu
 
 async function createPage(ctx: AdminCtx, extra: PageExtra = {}) {
   const none: Awaited<ReturnType<AdminCtx["draft"]>> = {};
-  const [list, groups, drafted] = await Promise.all([ctx.services.accounts.list(ctx.actor, { page: 1 }), ctx.services.groups.list(ctx.actor), extra.kept || ctx.form ? Promise.resolve(none) : ctx.draft({ kind: "account.create", objectRef: CREATE_FORM_REF })]);
+  const [list, groups] = await Promise.all([ctx.services.accounts.list(ctx.actor, { page: 1 }), ctx.services.groups.list(ctx.actor)]);
+  const token = list.forms["account.create"];
+  const drafted = extra.kept || ctx.form ? none : await ctx.draft({ kind: "account.create", objectRef: CREATE_FORM_REF, token, subject: ACCOUNTS.createH1 });
   const kept = extra.kept ?? drafted.kept;
   const line = extra.line ?? drafted.line;
-  const token = list.forms["account.create"];
+  const box = extra.box ?? drafted.box;
   // The groups ticked in the post, or kept across a step-up (Quinn Q1).
   const posted = ctx.form?.withPrefix("g__") ?? Object.fromEntries((kept?.groups ?? []).map((g) => [g, "1"]));
   const nameValue = ctx.form?.get("name") ?? kept?.name ?? "";
@@ -125,7 +127,7 @@ async function createPage(ctx: AdminCtx, extra: PageExtra = {}) {
     narrow: true,
     line,
     ...(extra.status ? { status: extra.status } : {}),
-    body: html`${extra.box ? focusBox(extra.box === STALE.used ? html`${STALE.created.before}<a href="${P.accounts}">${STALE.created.link}</a>${STALE.created.after}` : extra.box) : ""}${localOnly(ctx)}${nameError ? errorSummary([{ id: "name", text: nameError }]) : ""}${postForm({
+    body: html`${box ? focusBox(box === STALE.used ? html`${STALE.created.before}<a href="${P.accounts}">${STALE.created.link}</a>${STALE.created.after}` : box) : ""}${localOnly(ctx)}${nameError ? errorSummary([{ id: "name", text: nameError }]) : ""}${postForm({
       action: `${P.accountNew}`,
       csrf: ctx.csrf,
       ...(token ? { token } : {}),
@@ -202,7 +204,8 @@ async function rolesPage(ctx: AdminCtx, d: AccountDetail, extra: PageExtra = {})
   const groupScopes = scopes.scopes.filter((s) => s.scope.kind === "group");
   const heldIds = new Set(a.stewardOf.map((s) => s.id));
   // The boxes as posted, or as a step-up kept them (Quinn Q1), else as stored.
-  const drafted = extra.line === undefined && ctx.form === null && !extra.confirm ? await ctx.draft({ kind: "account.roles", objectRef: a.handle }) : {};
+  const drafted = extra.line === undefined && ctx.form === null && !extra.confirm ? await ctx.draft({ kind: "account.roles", objectRef: a.handle, token, subject: ACCOUNTS.rolesWarningFor(name) }) : {};
+  const box = extra.box ?? drafted.box;
   const kept = drafted.kept?.admin !== undefined ? drafted.kept : undefined;
   const posted = ctx.form !== null || kept !== undefined;
   const postedAdmin = ctx.form ? ctx.form.get("admin") !== undefined : kept?.admin === true;
@@ -259,7 +262,7 @@ async function rolesPage(ctx: AdminCtx, d: AccountDetail, extra: PageExtra = {})
     narrow: true,
     line: extra.line ?? drafted.line,
     ...(extra.status ? { status: extra.status } : {}),
-    body: html`${extra.box ? focusBox(extra.box) : ""}${!readable ? html`<p>${ACCOUNTS.unreadableRolesOnly}</p>` : ""}${postForm({
+    body: html`${box ? focusBox(box) : ""}${!readable ? html`<p>${ACCOUNTS.unreadableRolesOnly}</p>` : ""}${postForm({
       action: P.account(a.handle, "/roles"),
       csrf: ctx.csrf,
       token,

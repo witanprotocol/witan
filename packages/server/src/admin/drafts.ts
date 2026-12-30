@@ -5,7 +5,7 @@
 // leaves it. It is never written to a URL, a log line or a store, and never submitted by itself: the admin posts the refilled form.
 import type { Clock } from "../clock.js";
 import { ACCESS_OPTIONS, FIELD_NAMES, GRANT_ACTIONS, type DraftKey, type FieldName, type FormKind, type KeptChoices, type KeptInput } from "./api.js";
-import { randomToken } from "./forms.js";
+import { randomToken, type Bound } from "./forms.js";
 
 /** The fields a draft may hold. No field of the contract is a secret; the reset tick is the one that is never kept (REQ-ADM-015). */
 export type DraftField = Exclude<FieldName, "reset_tick">;
@@ -35,7 +35,6 @@ const CHOICES: Readonly<Record<keyof KeptChoices, (v: unknown) => boolean>> = {
   access: (v) => (ACCESS_OPTIONS as readonly unknown[]).includes(v),
   cells: isCells(["allow", "deny", "unset"]),
   giveAgain: isCells(["allow", "deny"]),
-  basis: isStrings,
 };
 export const DRAFT_TTL_MS = 30 * 60_000;
 /** The key of a draft that could not be kept: it has the shape of a key and names no draft, so the form shown after the step-up says its entries were not kept. */
@@ -47,6 +46,7 @@ interface Draft {
   kind: FormKind;
   objectRef: string;
   input: DraftInput;
+  bound: Bound;
   at: number;
 }
 
@@ -54,6 +54,8 @@ export interface KeptDraft {
   kind: FormKind;
   objectRef: string;
   input: KeptInput;
+  /** What the submitted form token was bound to: the draft is shown again only while the object is still in that state (REQ-ADM-005 item 6). */
+  bound: Bound;
 }
 
 export class DraftStore {
@@ -64,9 +66,9 @@ export class DraftStore {
   /**
    * Keeps `input` for the page session `sessionId`, without the reset tick if one came past the type (it is never refilled). Null, keeping nothing, when
    * the input holds any other field a draft may not hold (a password, a code, a token), a text field that is not one string, a choice not of its shape,
-   * more than 16 KiB, or when the session already holds 20 live drafts.
+   * more than 16 KiB, or when the session already holds 20 live drafts. `bound` is what the submitted form token was bound to.
    */
-  keep(sessionId: string, kind: FormKind, objectRef: string, input: DraftInput): DraftKey | null {
+  keep(sessionId: string, kind: FormKind, objectRef: string, input: DraftInput, bound: Bound): DraftKey | null {
     const kept: Record<string, unknown> = {};
     for (const [field, value] of Object.entries(input)) {
       if (field === "reset_tick" || value === undefined) continue;
@@ -80,7 +82,7 @@ export class DraftStore {
     const drafts = this.bySession.get(sessionId) ?? new Map<string, Draft>();
     if (drafts.size >= MAX_DRAFTS_PER_SESSION) return null;
     const key = randomToken();
-    drafts.set(key, { kind, objectRef, input: kept as DraftInput, at: now });
+    drafts.set(key, { kind, objectRef, input: kept as DraftInput, bound, at: now });
     this.bySession.set(sessionId, drafts);
     return key as DraftKey;
   }
@@ -97,7 +99,7 @@ export class DraftStore {
       this.drop(sessionId, key);
       return null;
     }
-    return { kind: d.kind, objectRef: d.objectRef, input: structuredClone(d.input) };
+    return { kind: d.kind, objectRef: d.objectRef, input: structuredClone(d.input), bound: d.bound };
   }
 
   /** Drops a draft at submit (REQ-ADM-005: a draft is used for one refill and one submit at most). */

@@ -6,13 +6,13 @@
 // (REQ-ADM-002 item 4) other than an accessible name, which the `html` tag escapes. An agent of identity level A3 or A4 carries the reason in a warning box, and a save that would widen it to
 // every shared scope goes through a warning page first (REQ-ADM-042).
 import type { FastifyInstance } from "fastify";
-import { grantId, isDefaultCell, sameSelector, startBasis, startingEffect } from "../../admin/prefill.js";
+import { isDefaultCell, sameSelector, startingEffect } from "../../admin/prefill.js";
 import { ACCESS_OPTIONS, GRANT_ACTIONS, type AccessOption, type AgentDetail, type AgentRef, type AgentSummary, type FormToken, type GrantCell } from "../../admin/api.js";
 import { html, nameBlock, text, type Html } from "../html.js";
 import { forbiddenPage, notFoundPage } from "../layout.js";
 import { accessSummary, cellName, cellText, deniedPart, giveAgainField, matrixTable, parseCells, reachOf, rowKey, type CellNote } from "./access-matrix.js";
 import { actions, cancelLink, choice, confirmBody, factsList, focusBox, hidden, postForm } from "./components.js";
-import { AGENTS, REFUSAL, STALE, WARNING } from "./copy.js";
+import { AGENTS, REFUSAL, WARNING } from "./copy.js";
 import type { AdminDeps } from "./index.js";
 import { P } from "./paths.js";
 import { adminRoute, type AdminCtx, type PageExtra, type ResultHandlers } from "./route.js";
@@ -20,7 +20,6 @@ import { adminRoute, type AdminCtx, type PageExtra, type ResultHandlers } from "
 const SECTION = "agents" as const;
 type Drafted = Awaited<ReturnType<AdminCtx["draft"]>>;
 const NONE: Drafted = {};
-const sameList = (a: readonly string[] | null, b: readonly string[]): boolean => a !== null && a.length === b.length && a.every((x, i) => x === b[i]);
 
 /** Whether an administrator gave the name when registering the client, so it is not the agent's own claim (Uma N1). */
 const nameGiven = (a: AgentSummary): boolean => a.registration === "preregistered" && a.displayName !== undefined;
@@ -174,7 +173,7 @@ function reachNote(ctx: AdminCtx, d: AgentDetail): Html | undefined {
 
 async function detailPage(ctx: AdminCtx, d: AgentDetail, extra: PageExtra = {}) {
   // No agent form keeps a draft: a draft key here is only ever another form's, so it shows as expired.
-  const drafted: Drafted = extra.line === undefined && ctx.form === null ? await ctx.draft({ kind: d.agent.status === "blocked" ? "agent.unblock" : "agent.block", objectRef: d.agent.ref }) : NONE;
+  const drafted: Drafted = extra.line === undefined && ctx.form === null ? await ctx.draft() : NONE;
   const line = extra.line ?? drafted.line;
   return ctx.page({ h1: agentHeading(d.agent), section: SECTION, line, doneNote: reachNote(ctx, d), ...(extra.status ? { status: extra.status } : {}), body: detailBody(ctx, d, extra) });
 }
@@ -205,18 +204,9 @@ async function accessPage(ctx: AdminCtx, d: AgentDetail, mode: Mode, extra: Page
   if (token === undefined) return ctx.fixed(409, h1, AGENTS.notOffered, back);
 
   const sameCell = (x: GrantCell, y: GrantCell): boolean => rowKey(x.selector) === rowKey(y.selector) && x.action === y.action && x.effect === y.effect;
-  // A stale answer shows the current state from its starting values, never the option, cells or ticks of the stale submission (REQ-AUTHZ-044 item 6.3, Kai I-1).
-  const form = extra.stale === true ? null : ctx.form;
-  const fetched: Drafted = extra.line === undefined && ctx.form === null ? await ctx.draft({ kind: mode === "approve" ? "agent.approve" : "agent.grants", objectRef: d.agent.ref }) : NONE;
-  // An approval draft keeps only the cells that differ from their starting value, so it is shown again only while the entry is in the state the submitted form
-  // was bound to (its generation and the earlier grants offered, as the new form is bound to them) and every kept tick is still offered. Otherwise the page shows
-  // the current state and says it changed, never a changed page as the admin's own entries (REQ-ADM-005 item 6).
-  const moved =
-    mode === "approve" &&
-    fetched.kept !== undefined &&
-    (!sameList(fetched.kept.basis ?? null, startBasis(d.generation, d.earlierGrants.map(grantId))) || !(fetched.kept.giveAgain ?? []).every((k) => d.earlierGrants.some((g) => sameCell(k, g))));
-  const drafted: Drafted = moved ? NONE : fetched;
-  const box = extra.box ?? (moved ? STALE.changed(agentRef(a, true)) : undefined);
+  const form = ctx.form;
+  const drafted: Drafted = extra.line === undefined && form === null ? await ctx.draft({ kind: mode === "approve" ? "agent.approve" : "agent.grants", objectRef: a.ref, token, subject: agentRef(a, true) }) : NONE;
+  const box = extra.box ?? drafted.box;
   const line = extra.line ?? drafted.line;
   // The choices as posted, or as a step-up kept them (Quinn Q1), else as stored.
   const kept = form === null ? drafted.kept : undefined;

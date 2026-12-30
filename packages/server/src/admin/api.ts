@@ -129,8 +129,6 @@ export interface KeptChoices {
   readonly access?: AccessOption;
   readonly cells?: readonly GrantSetting[];
   readonly giveAgain?: readonly GrantCell[];
-  /** What the approval form's starting values came from when its draft was kept (`startBasis`); the draft is shown again only while it is unchanged. */
-  readonly basis?: readonly string[];
 }
 
 /** The admin's own entries, given back to the page after a field error or a step-up so it can show them again. Never a secret (REQ-ADM-005 item 2). */
@@ -674,8 +672,11 @@ export interface AdminServices {
     rotate(actor: AdminActor, token: FormToken, input: { reason: SigningKeyReason | null }): Promise<AdminResult>;
     revoke(actor: AdminActor, token: FormToken, keyId: SigningKeyId, input: { reason: SigningKeyReason | null }): Promise<AdminResult>;
   };
-  /** The values a step-up kept for this form (its kind and object), or null when none, expired or kept for another form (REQ-ADM-005, Task 3). */
-  draft(actor: AdminActor, key: DraftKey, form: { kind: FormKind; objectRef: string }): Promise<KeptInput | null>;
+  /**
+   * The values a step-up kept for this form (its kind and object), or null when none, expired or kept for another form (REQ-ADM-005, Task 3). `changed`: the
+   * object is no longer in the state they were submitted in, by what `token`, the form token the page is about to show, is bound to (item 6).
+   */
+  draft(actor: AdminActor, key: DraftKey, form: { kind: FormKind; objectRef: string; token: FormToken | undefined }): Promise<KeptInput | "changed" | null>;
 }
 
 // ---- The setup page service (Task 7; the page is track B) ---------------------------------------------------------------------------------------

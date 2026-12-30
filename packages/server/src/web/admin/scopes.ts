@@ -81,7 +81,7 @@ async function scopeBody(ctx: AdminCtx, d: ScopeDetail, extra: PageExtra): Promi
 }
 
 async function scopePage(ctx: AdminCtx, d: ScopeDetail, extra: PageExtra = {}) {
-  const drafted: Drafted = extra.line === undefined && ctx.form === null ? await ctx.draft({ kind: "steward.add", objectRef: d.scope.id }) : NONE;
+  const drafted: Drafted = extra.line === undefined && ctx.form === null ? await ctx.draft() : NONE;
   const line = extra.line ?? drafted.line;
   const body = await scopeBody(ctx, d, extra);
   return ctx.page({ h1: scopeName(d.scope), section: SECTION, line, ...(extra.status ? { status: extra.status } : {}), body });
@@ -124,7 +124,8 @@ export function registerScopes(app: FastifyInstance, deps: AdminDeps): void {
 
   const createPage = async (ctx: AdminCtx, extra: PageExtra = {}) => {
     const [list, groups] = await Promise.all([ctx.services.scopes.list(ctx.actor), ctx.services.groups.list(ctx.actor)]);
-    const drafted: Drafted = extra.kept || ctx.form ? NONE : await ctx.draft({ kind: "scope.create", objectRef: NEW_SCOPE_REF });
+    const drafted: Drafted = extra.kept || ctx.form ? NONE : await ctx.draft({ kind: "scope.create", objectRef: NEW_SCOPE_REF, token: list.forms["scope.create"], subject: SCOPES.createH1 });
+    const box = extra.box ?? drafted.box;
     const kept = extra.kept ?? drafted.kept;
     const line = extra.line ?? drafted.line;
     const errs = extra.errors ?? {};
@@ -138,7 +139,7 @@ export function registerScopes(app: FastifyInstance, deps: AdminDeps): void {
       narrow: true,
       line,
       ...(extra.status ? { status: extra.status } : {}),
-      body: html`${extra.box ? focusBox(extra.box) : ""}${errorSummary(problems)}${postForm({
+      body: html`${box ? focusBox(box) : ""}${errorSummary(problems)}${postForm({
         action: `${P.scopes}/new`,
         csrf: ctx.csrf,
         ...(list.forms["scope.create"] ? { token: list.forms["scope.create"] } : {}),
@@ -210,7 +211,8 @@ export function registerScopes(app: FastifyInstance, deps: AdminDeps): void {
     const name = scopeName(d.scope);
     const h1 = kind === "rename" ? SCOPES.renameH1(name) : SCOPES.describeH1(name);
     if (token === undefined) return ctx.fixed(409, h1, ACCOUNTS.notOffered, back(d));
-    const drafted: Drafted = extra.kept || ctx.form ? NONE : await ctx.draft({ kind: kind === "rename" ? "scope.rename" : "scope.describe", objectRef: d.scope.id });
+    const drafted: Drafted = extra.kept || ctx.form ? NONE : await ctx.draft({ kind: kind === "rename" ? "scope.rename" : "scope.describe", objectRef: d.scope.id, token, subject: name });
+    const box = extra.box ?? drafted.box;
     const kept = extra.kept ?? drafted.kept;
     const line = extra.line ?? drafted.line;
     const key = kind === "rename" ? "name" : "description";
@@ -223,7 +225,7 @@ export function registerScopes(app: FastifyInstance, deps: AdminDeps): void {
       narrow: true,
       line,
       ...(extra.status ? { status: extra.status } : {}),
-      body: html`${extra.box ? focusBox(extra.box) : ""}${err ? errorSummary([{ id: key, text: err }]) : ""}${postForm({
+      body: html`${box ? focusBox(box) : ""}${err ? errorSummary([{ id: key, text: err }]) : ""}${postForm({
         action: P.scope(d.scope.id, `/${kind === "rename" ? "rename" : "describe"}`),
         csrf: ctx.csrf,
         token,

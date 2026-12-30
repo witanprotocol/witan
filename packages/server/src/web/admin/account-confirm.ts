@@ -120,6 +120,9 @@ const SPECS: ConfirmSpec[] = [
   },
 ];
 
+/** What "changed while you were looking at it" is said of: the heading without its question mark. */
+const subjectOf = (spec: ConfirmSpec, name: string): string => spec.h1(name).replace(/\?$/, "");
+
 async function confirmPage(ctx: AdminCtx, spec: ConfirmSpec, d: AccountDetail, extra: PageExtra = {}) {
   const a = d.account;
   const name = displayName(a);
@@ -133,7 +136,8 @@ async function confirmPage(ctx: AdminCtx, spec: ConfirmSpec, d: AccountDetail, e
   const token = d.forms[spec.kind];
   if (token === undefined) return ctx.fixed(409, spec.h1(name), ACCOUNTS.notOffered, back);
 
-  const drafted: Awaited<ReturnType<AdminCtx["draft"]>> = extra.kept || ctx.form ? {} : await ctx.draft({ kind: spec.kind, objectRef: a.handle });
+  const drafted: Awaited<ReturnType<AdminCtx["draft"]>> = extra.kept || ctx.form ? {} : await ctx.draft({ kind: spec.kind, objectRef: a.handle, token, subject: subjectOf(spec, name) });
+  const box = extra.box ?? drafted.box;
   const kept = extra.kept ?? drafted.kept;
   const line = extra.line ?? drafted.line;
   const problems = [
@@ -147,7 +151,7 @@ async function confirmPage(ctx: AdminCtx, spec: ConfirmSpec, d: AccountDetail, e
     narrow: true,
     line,
     ...(extra.status ? { status: extra.status } : {}),
-    body: html`${extra.box ? focusBox(extra.box) : ""}${errorSummary(problems)}${confirmBody({
+    body: html`${box ? focusBox(box) : ""}${errorSummary(problems)}${confirmBody({
       consequences: spec.body(name, d),
       form: { action: P.account(a.handle, `/${spec.slug}`), csrf: ctx.csrf, token, label: spec.button, ...(spec.danger ? { danger: true } : {}), ...(spec.fields ? { fields: spec.fields(ctx, d, withKept) } : {}) },
       cancelHref: back.href,
@@ -181,7 +185,7 @@ export function registerAccountConfirm(app: FastifyInstance, deps: AdminDeps): v
           return fresh === null ? notFoundPage(ctx.reply) : confirmPage(ctx, spec, fresh, extra);
         },
         names: { name },
-        subject: spec.h1(name).replace(/\?$/, ""),
+        subject: subjectOf(spec, name),
         back: { href: P.account(handle), label: ACCOUNTS.backTo(name) },
       });
     });

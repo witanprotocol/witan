@@ -5,11 +5,11 @@ import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { AccountServiceDeps } from "../../src/admin/accounts.js";
 import { agentDetail, approveAgent, blockAgent, giveAgentGrantAgain, listAgents, saveAgentGrants, unblockAgent } from "../../src/admin/agents.js";
-import type { AdminActor, AgentDetail, AgentRef, FormToken, GrantCell } from "../../src/admin/api.js";
+import type { AdminActor, AdminResult, AgentDetail, AgentRef, DraftKey, FormToken, GrantCell } from "../../src/admin/api.js";
 import { DraftStore, LOST_DRAFT_KEY } from "../../src/admin/drafts.js";
 import { issueForm } from "../../src/admin/forms.js";
-import { grantId, startBasis } from "../../src/admin/prefill.js";
 import { createScope, NEW_SCOPE_REF } from "../../src/admin/scopes.js";
+import { buildAdminServices, type AdminServiceDeps } from "../../src/admin/services.js";
 import { recordRedemption } from "../../src/agents/registry.js";
 import { resolveClient, type Client } from "../../src/oauth/clients.js";
 import { NO_WAIT, startFactorWorld, type FactorWorld } from "../helpers/factors.js";
@@ -115,11 +115,9 @@ describe("the agents section", () => {
       });
     return { ...d, pool: wrap(d.pool, async () => wrap(await d.pool.connect())) };
   };
-  /** The basis the page compares a kept approval draft with: the entry's generation and the earlier grants its new form is bound to. */
-  const pageBasis = async (ref: AgentRef): Promise<string[]> => {
-    const det = (await agentDetail(d, a, ref)) as AgentDetail;
-    return startBasis(det.generation, det.earlierGrants.map(grantId));
-  };
+  /** What the page gets back of a kept draft, with the form token it is about to show (REQ-ADM-005 item 6). */
+  const refill = async (drafts: DraftStore, held: AdminResult<unknown>, ref: AgentRef, actor: AdminActor, kind: "agent.approve" | "agent.grants" = "agent.approve", token?: FormToken) =>
+    buildAdminServices({ ...d, drafts } as unknown as AdminServiceDeps).draft(actor, held.kind === "stepup" ? held.draftKey : ("" as DraftKey), { kind, objectRef: ref, token: token ?? (await form(ref, kind, actor)) });
 
   it("an entry carries the name its metadata document gives and its document address, so two agents of one host differ (Uma M1)", async () => {
     const host = `${uniq("same")}.example`;
@@ -507,7 +505,7 @@ describe("the agents section", () => {
     const view = [allow("private", "read"), deny("private", "write_private"), allow("private", "delete"), unset("groups", "read")];
     const held = await approveAgent({ ...d, drafts }, slow, await form(s.ref, "agent.approve", slow), s.ref, { access: "choose", cells: view, giveAgain: [] });
     expect(held).toMatchObject({ kind: "stepup" });
-    expect(drafts.get(slow.pageSessionId, held.kind === "stepup" ? held.draftKey : "")?.input).toEqual({ access: "choose", cells: [deny("private", "write_private")], giveAgain: [], basis: await pageBasis(s.ref) });
+    expect(await refill(drafts, held, s.ref, slow)).toEqual({ access: "choose", cells: [deny("private", "write_private")], giveAgain: [] });
     // More changed cells than 16 KiB holds: nothing is kept, and the key is the one that names no draft. The access form of an approved entry, since an approval
     // form shows no row for scopes that do not exist and ends a cell on one as stale before any step-up.
     const many = Array.from({ length: 400 }, (_, i) => ({ selector: { kind: "scope" as const, scopeId: `sc_${String(i).padStart(26, "0")}` as never }, action: "read" as const, effect: "allow" as const }));
@@ -517,7 +515,7 @@ describe("the agents section", () => {
     expect(drafts.get(slow.pageSessionId, LOST_DRAFT_KEY)).toBeNull();
   });
 
-  it("a step-up draft of the approval is bound to the state its form token is bound to, as the page computes it: a change before or during the step-up changes it (REQ-ADM-005 item 6)", async () => {
+  it("a step-up draft of the approval is bound to the state its form token is bound to: after a change before or during the step-up the page gets none of it (REQ-ADM-005 item 6)", async () => {
     const { c, ref } = await approved();
     await saveAgentGrants(d, a, await form(ref, "agent.grants"), ref, { cells: [deny("private", "read")] });
     await redeem({ ...c, redirectUris: [`https://${hostOf(c)}:8087/cb`] });
@@ -526,47 +524,41 @@ describe("the agents section", () => {
     const submit = async (r: AgentRef, token: FormToken, cells: Parameters<typeof approveAgent>[4]["cells"]) => {
       const held = await approveAgent({ ...d, drafts }, slow, token, r, { access: "personal", cells, giveAgain: [] });
       expect(held).toMatchObject({ kind: "stepup" });
-      return drafts.get(slow.pageSessionId, held.kind === "stepup" ? held.draftKey : "")?.input;
+      return held;
     };
     // Personal notes read left at Not set, its starting value under the earlier deny: the draft holds no cell for it, only the state it was compared with.
     const kept = await submit(ref, await form(ref, "agent.approve", slow), [unset("private", "read"), allow("private", "write_private"), allow("private", "delete")]);
-    expect(kept).toMatchObject({ access: "personal", cells: [], giveAgain: [] });
-    expect(kept?.basis).toEqual(await pageBasis(ref));
-    expect(kept?.basis).toContain("earlier|private:|read|deny");
+    expect(await refill(drafts, kept, ref, slow)).toEqual({ access: "personal", cells: [], giveAgain: [] });
     // The earlier deny expires during the step-up.
     await pool().query("delete from agent_grants_before_reset where client_id = $1 and effect = 'deny'", [c.clientId]);
-    expect(await pageBasis(ref)).not.toEqual(kept?.basis);
+    expect(await refill(drafts, kept, ref, slow)).toBe("changed");
     expect(await statusOf(c)).toBe("new");
 
-    // Rex: the deny expired between the page load and the submit. The basis is the one the token was bound to (with the deny), not the state at submit, so the
-    // page after the step-up says the agent changed instead of showing Not set as the admin's choice over a cell that now starts at Allow; no cell is kept.
+    // Rex: the deny expired between the page load and the submit. The draft is bound to what the token was bound to (with the deny), not to the state at submit, so the
+    // page after the step-up says the agent changed instead of showing Not set as the admin's choice over a cell that now starts at Allow.
     const { c: c2, ref: ref2 } = await approved();
     await saveAgentGrants(d, a, await form(ref2, "agent.grants"), ref2, { cells: [deny("private", "read")] });
     await redeem({ ...c2, redirectUris: [`https://${hostOf(c2)}:8089/cb`] });
     const loaded = await form(ref2, "agent.approve", slow);
-    const atLoad = await pageBasis(ref2);
     await pool().query("delete from agent_grants_before_reset where client_id = $1 and effect = 'deny'", [c2.clientId]);
     const late = await submit(ref2, loaded, [unset("private", "read"), allow("private", "write_private"), allow("private", "delete")]);
-    expect(late).toMatchObject({ cells: [] });
-    expect(late?.basis).toEqual(atLoad);
-    expect(await pageBasis(ref2)).not.toEqual(late?.basis);
+    expect(await refill(drafts, late, ref2, slow)).toBe("changed");
 
     // R2-A: an entry with no grants and no earlier grants is reset by the agent itself during the step-up (new redirect hosts). The grants and the earlier
     // grants stay empty, but the generation moves, so the draft is not shown again as the admin's entries for an identity they never reviewed.
     const s = await seen();
     const plain = await submit(s.ref, await form(s.ref, "agent.approve", slow), [allow("private", "read"), allow("private", "write_private"), allow("private", "delete")]);
-    expect(plain?.basis).toEqual(await pageBasis(s.ref));
+    expect(await refill(drafts, plain, s.ref, slow)).toEqual({ access: "personal", cells: [], giveAgain: [] });
     await redeem({ ...s.c, redirectUris: [`https://${uniq("moved")}.example/cb`] });
     expect(await statusOf(s.c)).toBe("new");
     expect((await agentDetail(d, a, s.ref))?.earlierGrants).toEqual([]);
-    expect(await pageBasis(s.ref)).not.toEqual(plain?.basis);
+    expect(await refill(drafts, plain, s.ref, slow)).toBe("changed");
 
     // R4-1 (Rex, round 3): another admin approves the entry with personal notes read at Deny between the page's read of the entry and its read of the
     // grants. The page reads one snapshot, so it shows the entry as its new form is bound to it, with none of the other admin's cells: the kept draft
     // (no cell, every one left at its starting value) is never shown over a Deny the admin did not enter, and the next submission is stale.
     const t = await seen();
     const left = await submit(t.ref, await form(t.ref, "agent.approve", slow), [allow("private", "read"), allow("private", "write_private"), allow("private", "delete")]);
-    expect(left).toMatchObject({ cells: [] });
     const other = await admin();
     const otherForm = await form(t.ref, "agent.approve", other);
     const between = () => approveAgent(d, other, otherForm, t.ref, { access: "choose", cells: [deny("private", "read"), allow("private", "write_private"), allow("private", "delete")], giveAgain: [] });
@@ -575,7 +567,7 @@ describe("the agents section", () => {
     expect(await grants(t.c)).toContain("private:read:deny");
     expect(det.agent.status).toBe("new");
     expect(det.grants).toEqual([]);
-    expect(startBasis(det.generation, det.earlierGrants.map(grantId))).toEqual(left?.basis);
+    expect(await refill(drafts, left, t.ref, slow, "agent.approve", det.forms["agent.approve"])).toEqual({ access: "personal", cells: [], giveAgain: [] });
     // The admin steps up, as the page sent them to, and submits the refilled form: it is bound to the snapshot's generation, so it is stale.
     await pool().query("update page_sessions set second_factor_at = $2 where id = $1", [slow.pageSessionId, w.clock.now()]);
     const again = await approveAgent({ ...d, drafts }, slow, det.forms["agent.approve"] as FormToken, t.ref, { access: "personal", cells: [], giveAgain: [] });
@@ -620,13 +612,17 @@ describe("the agents section", () => {
     const cells = [unset("private", "delete"), allow("groups", "read"), { selector: { kind: "org" as const }, action: "read" as const, effect: "deny" as const }];
     const up = await saveAgentGrants({ ...d, drafts }, slow, await form(ref, "agent.grants", slow), ref, { cells });
     expect(up).toMatchObject({ kind: "stepup" });
-    expect(drafts.get(slow.pageSessionId, up.kind === "stepup" ? up.draftKey : "", { kind: "agent.grants", objectRef: ref })?.input).toEqual({ cells });
+    expect(await refill(drafts, up, ref, slow, "agent.grants")).toEqual({ cells });
+    // #110: another admin denies groups read during the step-up. The page gets none of the kept cells, so the old allow is never shown over that deny.
+    expect(await saveAgentGrants(d, a, await form(ref, "agent.grants"), ref, { cells: [deny("groups", "read")] })).toEqual({ kind: "done", line: "access_saved" });
+    expect(await refill(drafts, up, ref, slow, "agent.grants")).toBe("changed");
+    expect(await saveAgentGrants(d, a, await form(ref, "agent.grants"), ref, { cells: [unset("groups", "read")] })).toEqual({ kind: "done", line: "access_saved" });
     // So does an approval: the mode, the cells and the grants to give again.
     const fresh = await seen();
     const chosen = { cells: [allow("groups", "read")], access: "choose" as const, giveAgain: [{ selector: { kind: "private" as const }, action: "read" as const, effect: "allow" as const }] };
     const held = await approveAgent({ ...d, drafts }, slow, await form(fresh.ref, "agent.approve", slow), fresh.ref, chosen);
     expect(held).toMatchObject({ kind: "stepup" });
-    expect(drafts.get(slow.pageSessionId, held.kind === "stepup" ? held.draftKey : "")?.input).toEqual({ access: "choose", cells: chosen.cells, giveAgain: chosen.giveAgain, basis: await pageBasis(fresh.ref) });
+    expect(await refill(drafts, held, fresh.ref, slow)).toEqual({ access: "choose", cells: chosen.cells, giveAgain: chosen.giveAgain });
     expect(await saveAgentGrants(d, slow, await form(ref, "agent.grants", slow), ref, { cells: [unset("private", "delete")] })).toEqual({ kind: "done", line: "access_saved" });
     expect(await grants(c)).toEqual(["private:read:allow", "private:write_private:allow"]);
   });

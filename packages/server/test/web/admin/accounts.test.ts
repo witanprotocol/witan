@@ -254,7 +254,7 @@ describe("create (wireframe 04)", () => {
     expect(r.status).toBe(303);
     expect(r.headers["location"]).toBe(`/stepup?return_to=${encodeURIComponent("/admin/accounts/new")}&draft=dk1`);
     const back = await a.get("/admin/accounts/new?draft=dk1&stepped=1", "admin");
-    expect(draft).toHaveBeenLastCalledWith(expect.anything(), "dk1", { kind: "account.create", objectRef: "new" });
+    expect(draft).toHaveBeenLastCalledWith(expect.anything(), "dk1", { kind: "account.create", objectRef: "new", token: "tok-create" });
     expect(back.body).toContain('value="carol"');
     // The ticked group comes back too (Quinn Q1).
     expect(back.body).toMatch(/name="g__GRPSALES1"[^>]*checked/);
@@ -470,6 +470,14 @@ describe("roles (wireframe 07)", () => {
     expect(r.body).toMatch(/name="admin"[^>]*checked/);
     expect(r.body).toMatch(/name="s__s2"[^>]*checked/);
     expect(r.body).not.toMatch(/name="s__s1"[^>]*checked/);
+    await a.close();
+    // Another admin changed the roles during the step-up: the stored roles with the box, and no line about the entries (#110).
+    const b = await app({ ...withDetail(body(), { saveRoles: vi.fn() }), scopes: { list: scopes } as never, draft: vi.fn(async () => "changed") as never });
+    const c = await b.get(`/admin/accounts/${H.carol}/roles?draft=dkr&stepped=1`, "admin");
+    expect(textOf(c.body)).toContain("Roles for carol changed while you were looking at it. Nothing was changed.");
+    expect(textOf(c.body)).not.toContain("You confirmed it is you");
+    expect(c.body).not.toMatch(/name="admin"[^>]*checked/);
+    expect(c.body).toMatch(/name="s__s1"[^>]*checked/);
   });
 
   it("an account waiting for setup has no roles form, only the sentence", async () => {
@@ -526,6 +534,9 @@ describe("roles (wireframe 07)", () => {
     const a = await setup(body(), vi.fn(async () => ({ kind: "stale", why: "changed" }) as AdminResult<never>));
     const r = await a.post(`/admin/accounts/${H.carol}/roles`, { token: "t", admin: "1" }, "admin");
     expect(r.status).toBe(409);
+    // The stored roles, never the boxes of the stale submission (REQ-SEC-049, #110).
+    expect(r.body).not.toMatch(/name="admin"[^>]*checked/);
+    expect(r.body).toMatch(/name="s__s1"[^>]*checked/);
     expect(r.body).toMatch(/id="focus-box"[^>]*autofocus/);
     expect(textOf(r.body)).toContain("Roles for carol changed while you were looking at it. Nothing was changed.");
   });
@@ -659,6 +670,14 @@ describe("the confirmation pages (wireframes 05, 06, 24)", () => {
       expect(r.body).toMatch(/name="reason"[^>]*value="factors_lost"[^>]*checked/);
       expect(r.body).not.toMatch(/name="tick"[^>]*checked/);
       expect(textOf(r.body)).toContain("You confirmed it is you");
+      await a.close();
+      // The account changed since the reason was chosen: during the step-up, or before the submit (#110).
+      const b = await setup(resetDetail(), { reset: vi.fn(async () => ({ kind: "stale", why: "changed" }) as AdminResult) }, { draft: vi.fn(async () => "changed") as never });
+      for (const c of [await b.get(url("reset") + "?draft=k&stepped=1", "admin"), await b.post(url("reset"), { token: "tok-reset", reason: "factors_lost", tick: "1" }, "admin")]) {
+        expect(textOf(c.body)).toContain("changed while you were looking at it. Nothing was changed.");
+        expect(textOf(c.body)).not.toContain("You confirmed it is you");
+        expect(c.body).not.toMatch(/name="(reason|tick)"[^>]*checked/);
+      }
     });
 
     it("your own account, an account with no factor, an account waiting for setup and an unreadable one each get their one sentence", async () => {
