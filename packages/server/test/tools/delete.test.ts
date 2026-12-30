@@ -1,0 +1,96 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Witan Authors
+import { randomBytes } from "node:crypto";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { brainDelete } from "../../src/tools/delete.js";
+import { INVALID_INPUT, NOT_FOUND, UNAVAILABLE } from "../../src/tools/result.js";
+import { validOutput } from "../../src/tools/schemas.js";
+import { addAgent, addGrant } from "../helpers/authz.js";
+import { startApprovalEnv, type ApprovalEnv } from "../helpers/approval.js";
+
+// What `brain_delete` answers, and to whom (REQ-TOOL-901, 007 to 009, 012, REQ-AUTHZ-042). The change itself is in `test/items/erase.test.ts`.
+describe("brain_delete", () => {
+  let a: ApprovalEnv;
+  beforeAll(async () => {
+    a = await startApprovalEnv();
+    const { pool } = a.e.k.db;
+    await addAgent(pool, a.e.w.orgId, "ag-brand-new", "new");
+    // Everything but `delete`; and `delete` without `read`.
+    await addAgent(pool, a.e.w.orgId, "ag-nodelete", "approved", { defaults: false });
+    await addGrant(pool, "ag-nodelete", { selector: "private", actions: ["read", "write_private"], effect: "allow" });
+    await addAgent(pool, a.e.w.orgId, "ag-delonly", "approved", { defaults: false });
+    await addGrant(pool, "ag-delonly", { selector: "private", actions: ["delete"], effect: "allow" });
+    await addAgent(pool, a.e.w.orgId, "ag-denied", "new");
+    await addGrant(pool, "ag-denied", { selector: "private", actions: ["delete"], effect: "deny" });
+  });
+  afterAll(async () => {
+    await a.stop();
+  });
+  beforeEach(async () => {
+    a.e.audit.current = a.audit.audit;
+    await a.e.reset();
+  });
+
+  const w = () => a.e.w;
+  const del = (args: unknown, person = w().alice, agent = "ag-brand-new") => a.e.call("brain_delete", args, { person, agent });
+  const unknown = () => `iv_${randomBytes(13).toString("hex").slice(0, 26)}`;
+  const note = (status: "private" | "superseded" = "private") => a.e.put({ scope: w().scopes.priv.alice, kind: "private", status, writer: w().alice, title: "A private note", content: "The secret text" });
+  const statusOf = async (id: string) => (await a.stateOf(id)).status;
+
+  it("erases the caller's own private, pending or superseded version; after that it is an unknown ID to every tool", async () => {
+    for (const id of [await note(), await a.proposal(), await note("superseded")]) {
+      const out = await del({ item_id: id, reason: "Wrote it against the wrong policy." });
+      expect(out.structured).toEqual({ item_id: id, outcome: "erased" });
+      expect([out.isError, validOutput("brain_delete", out.structured)]).toEqual([false, true]);
+      expect(await statusOf(id)).toBe("erased");
+      for (const again of [await del({ item_id: id }), await a.e.call("brain_get", { item_id: id }, { person: w().alice }), await a.e.call("brain_withdraw", { item_id: id }, { person: w().alice })]) expect(again).toEqual(NOT_FOUND);
+    }
+    const kept = JSON.stringify([(await a.e.k.db.pool.query("select refs, attrs, detail from audit_records")).rows, a.e.logs]);
+    expect(kept).not.toContain("wrong policy");
+  });
+
+  it("another person's version, a shared one and an unknown ID get the same answer, from its writer and its steward too, and nothing changes", async () => {
+    const pending = await a.proposal();
+    const own = await note();
+    const shared = await a.e.put({ scope: w().scopes.fin, kind: "group", writer: w().alice, title: "Published", content: "x" });
+    const none = JSON.stringify(await del({ item_id: unknown() }));
+    expect(none).toBe(JSON.stringify(NOT_FOUND));
+    for (const person of [w().carol, w().bob, a.admin]) for (const id of [pending, own, shared]) expect(JSON.stringify(await del({ item_id: id }, person, "ag-all"))).toBe(none);
+    for (const agent of ["ag-all", "ag-brand-new"]) expect(JSON.stringify(await del({ item_id: shared }, w().alice, agent))).toBe(none);
+    expect([await statusOf(pending), await statusOf(own), await statusOf(shared)]).toEqual(["pending", "private", "published"]);
+  });
+
+  it("both principals count: an agent without delete, or without read, on private gets not_found", async () => {
+    const id = await note();
+    for (const agent of ["ag-nodelete", "ag-delonly", "ag-denied", "ag-nopriv"]) expect(await del({ item_id: id }, w().alice, agent), agent).toEqual(NOT_FOUND);
+    expect(await statusOf(id)).toBe("private");
+  });
+
+  it("wrong arguments are invalid_input, whatever the ID", async () => {
+    const id = await note();
+    for (const args of [{}, { item_id: 7 }, { item_id: id, extra: 1 }, { item_id: id, reason: 7 }, null]) expect(await del(args)).toEqual(INVALID_INPUT);
+    expect(await statusOf(id)).toBe("private");
+  });
+
+  it("a note whose content and key wraps are gone or damaged can be deleted", async () => {
+    const id = await note();
+    await a.e.k.db.pool.query("update item_versions set body = '\\x00' where id = $1", [id]);
+    await a.e.kr.query("delete from item_data_keys where dek_id = (select $1)", [(await a.e.k.db.pool.query("select dek_id from item_versions where id = $1", [id])).rows[0]?.dek_id]);
+    expect((await del({ item_id: id })).isError).toBe(false);
+    expect(await statusOf(id)).toBe("erased");
+  });
+
+  it("is unavailable when the audit log is down (nothing changed) and when the key could not be destroyed at once (the note is gone)", async () => {
+    const id = await note();
+    a.e.audit.current = { ...a.audit.audit, append: () => Promise.reject(new Error("fault before the append")) };
+    expect(await del({ item_id: id })).toEqual(UNAVAILABLE);
+    a.e.audit.current = undefined;
+    expect(await del({ item_id: id })).toEqual(UNAVAILABLE);
+    expect(await statusOf(id)).toBe("private");
+    a.e.audit.current = a.audit.audit;
+    const d = a.e.depsFor(undefined, (ring) => new Proxy(ring, { get: (t, k) => (k === "eraseDataKey" ? () => Promise.reject(new Error("keyring down")) : (Reflect.get(t, k) as unknown)) }));
+    expect(await brainDelete(d, a.e.token(w().alice, "ag-brand-new"), { item_id: id })).toEqual(UNAVAILABLE);
+    expect(await statusOf(id)).toBe("erased");
+    expect(await del({ item_id: id })).toEqual(NOT_FOUND);
+  });
+});

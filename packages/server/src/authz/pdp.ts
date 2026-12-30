@@ -11,7 +11,7 @@ import { qualifyingStewards } from "../items/declass.js";
 
 type Db = Pick<Pool | PoolClient, "query">;
 
-export type ActionName = "read" | "write_private" | "propose" | "supersede" | "reject";
+export type ActionName = "read" | "write_private" | "propose" | "supersede" | "reject" | "delete";
 /** Actions of the human pages: evaluated for the user only, so a tool can never obtain them (REQ-AUTHZ-002 table). */
 export type PageActionName = "approve_read" | "declassify_read";
 
@@ -178,6 +178,7 @@ export function createPdp(deps: { db: Db; directory: Directory; orgId: string; o
         if (props.status === "superseded") return scope.kind === "private" ? scope.ownerHandle === handle : memberOf(scope, f);
         return false; // withheld, erased: nobody
       case "write_private":
+      case "delete": // the owner's own scope only (T7); the delete of a shared version comes with its confirmation page (T8)
         return scope.kind === "private" && scope.ownerHandle === handle;
       case "propose":
       case "supersede": // a shared version; the caller's own draft is `write_private` (REQ-AUTHZ-042)

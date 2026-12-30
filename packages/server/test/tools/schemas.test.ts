@@ -13,7 +13,7 @@ const file = (rel: string): Record<string, unknown> => JSON.parse(readFileSync(j
 
 describe("REQ-TOOL-001: the tool set, order and annotations", () => {
   it("offers the tools built so far in a fixed order", () => {
-    expect([...TOOL_NAMES]).toEqual(["brain_remember", "brain_search", "brain_get", "brain_propose", "brain_withdraw", "brain_list_scopes", "brain_list_pending", "brain_reject", "brain_supersede"]);
+    expect([...TOOL_NAMES]).toEqual(["brain_remember", "brain_search", "brain_get", "brain_propose", "brain_withdraw", "brain_list_scopes", "brain_list_pending", "brain_reject", "brain_supersede", "brain_delete"]);
   });
   it("carries the annotations of the table", () => {
     expect(ANNOTATIONS.brain_remember).toEqual({ readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false });

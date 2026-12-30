@@ -105,7 +105,7 @@ describe("the MCP surface (REQ-TOOL-001 to 005, 013; REQ-EXT-002, 003)", () => {
   });
 
   it("REQ-TOOL-014: past the limit every call gets the one HTTP 429, whatever it names, and no tool runs; other people and other methods go on", async () => {
-    const strict = await e.http({ callsPerMinute: 3, callsPerDay: 100, writesPerMinute: 1, writesPerDay: 100, rejectsPerHour: 1 });
+    const strict = await e.http({ callsPerMinute: 3, callsPerDay: 100, writesPerMinute: 1, writesPerDay: 100, rejectsPerHour: 1, deletesPerHour: 1 });
     const bearer = strict.bearer(e.w.alice);
     expect((await strict.call("brain_remember", { title: "t", content: "c" }, bearer)).status).toBe(200);
     expect((await strict.call("brain_get", { item_id: "iv_00000000000000000000000000" }, bearer)).result.structuredContent.error.code).toBe("not_found");
@@ -129,7 +129,7 @@ describe("the MCP surface (REQ-TOOL-001 to 005, 013; REQ-EXT-002, 003)", () => {
   });
 
   it("a request holds at most ten messages of any kind, and a refused one counts on no limit", async () => {
-    const strict = await e.http({ callsPerMinute: 10, callsPerDay: 100, writesPerMinute: 1, writesPerDay: 100, rejectsPerHour: 1 });
+    const strict = await e.http({ callsPerMinute: 10, callsPerDay: 100, writesPerMinute: 1, writesPerDay: 100, rejectsPerHour: 1, deletesPerHour: 1 });
     const headers = { authorization: `Bearer ${strict.bearer(e.w.alice)}`, "content-type": "application/json", accept: "application/json, text/event-stream" };
     const send = (n: number, method: string, params: object) =>
       strict.app.inject({ method: "POST", url: "/mcp", headers, payload: JSON.stringify(Array.from({ length: n }, (_, id) => ({ jsonrpc: "2.0", id, method, params }))) });

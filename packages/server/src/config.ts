@@ -11,8 +11,9 @@ export interface ToolLimits {
   writesPerMinute: number;
   writesPerDay: number;
   rejectsPerHour: number;
+  deletesPerHour: number;
 }
-export const DEFAULT_TOOL_LIMITS: Readonly<ToolLimits> = { callsPerMinute: 60, callsPerDay: 5000, writesPerMinute: 20, writesPerDay: 1000, rejectsPerHour: 5 };
+export const DEFAULT_TOOL_LIMITS: Readonly<ToolLimits> = { callsPerMinute: 60, callsPerDay: 5000, writesPerMinute: 20, writesPerDay: 1000, rejectsPerHour: 5, deletesPerHour: 10 };
 /** The highest value a setting takes, so that the limit cannot be set out of existence. */
 const MAX_TOOL_LIMIT = 10_000;
 const MAX_TOOL_DAY_LIMIT = 100_000;
@@ -224,6 +225,7 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     writesPerMinute: toolLimit("WITAN_TOOL_WRITES_PER_MINUTE", DEFAULT_TOOL_LIMITS.writesPerMinute),
     writesPerDay: toolLimit("WITAN_TOOL_WRITES_PER_DAY", DEFAULT_TOOL_LIMITS.writesPerDay, MAX_TOOL_DAY_LIMIT),
     rejectsPerHour: toolLimit("WITAN_TOOL_REJECTS_PER_HOUR", DEFAULT_TOOL_LIMITS.rejectsPerHour),
+    deletesPerHour: toolLimit("WITAN_TOOL_DELETES_PER_HOUR", DEFAULT_TOOL_LIMITS.deletesPerHour),
   };
   return { publicBaseUrl, databaseUrl, keyringDatabaseUrl, kekFile, keyProvider, readLogWindowSeconds, appDbPassword, indexerDbPassword, labels: parseLabels(env["WITAN_LABELS"]), embedder: parseEmbedder(env), port, accessTokenTtlSeconds, allowedOrigins, transition, signin, toolLimits, passwordBlocklistFile: env["WITAN_PASSWORD_BLOCKLIST_FILE"] || undefined };
 }

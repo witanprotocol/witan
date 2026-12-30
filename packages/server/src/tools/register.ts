@@ -7,6 +7,7 @@ import { readFileSync } from "node:fs";
 import { McpServer, type StandardSchemaWithJSON } from "@modelcontextprotocol/server";
 import { ContextRejected } from "../authz/context.js";
 import type { TokenContext } from "../oauth/tokens.js";
+import { brainDelete } from "./delete.js";
 import { brainGet } from "./get.js";
 import { brainListPending } from "./list-pending.js";
 import { brainListScopes } from "./list-scopes.js";
@@ -40,6 +41,7 @@ const RUN: Record<ToolName, (d: ToolDeps, t: TokenContext, args: unknown) => Pro
   brain_list_pending: brainListPending,
   brain_reject: brainReject,
   brain_supersede: brainSupersede,
+  brain_delete: brainDelete,
 };
 
 /**

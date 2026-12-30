@@ -203,6 +203,11 @@ export async function checkReject(c: PepContext, v: VersionRef): Promise<boolean
   return bothPermit(c, pair(c, "reject", v.id, propsOf(v)));
 }
 
+/** May this caller delete this version of their own private scope through this agent (REQ-TOOL-901, REQ-AUTHZ-042)? The caller of this checks `read` as well. */
+export async function checkDelete(c: PepContext, v: VersionRef): Promise<boolean> {
+  return bothPermit(c, pair(c, "delete", v.id, propsOf(v)));
+}
+
 /**
  * May this caller correct this version through this agent (REQ-WRT-033, REQ-AUTHZ-042)? A version in the caller's own private scope asks for `write_private`
  * there, any other for membership of its scope and the `supersede` grant on it. The caller of this checks `read` as well.

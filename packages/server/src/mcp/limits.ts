@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
 // The limit on tool calls (REQ-TOOL-014), counted for the person with the agent and for the person over all agents: every call and the calls of tools that
-// write, each for a minute and for a day; the calls of `brain_reject` for an hour. A call is counted by who calls, the tool name and the time, never by its arguments or its
+// write, each for a minute and for a day; the calls of `brain_reject` and of `brain_delete`, each for an hour. A call is counted by who calls, the tool name and the time, never by its arguments or its
 // result, and a refused call counts nowhere.
 //
 // Fixed windows: a window opens with the first call it lets through and ends one minute, hour or day later, and then the full number is
@@ -25,13 +25,14 @@ const WINDOW_MS: Readonly<Record<keyof ToolLimits, number>> = {
   writesPerMinute: 60_000,
   writesPerDay: 86_400_000,
   rejectsPerHour: 3_600_000,
+  deletesPerHour: 3_600_000,
 };
 
 /** The limits a call of this tool counts on. A name that is no tool counts as a call like any other. */
 function limitsFor(tool: unknown): Array<keyof ToolLimits> {
   if (typeof tool !== "string" || !Object.hasOwn(ANNOTATIONS, tool)) return ["callsPerMinute", "callsPerDay"];
   const writes = !ANNOTATIONS[tool as ToolName].readOnlyHint;
-  return ["callsPerMinute", "callsPerDay", ...(writes ? (["writesPerMinute", "writesPerDay"] as const) : []), ...(tool === "brain_reject" ? (["rejectsPerHour"] as const) : [])];
+  return ["callsPerMinute", "callsPerDay", ...(writes ? (["writesPerMinute", "writesPerDay"] as const) : []), ...(tool === "brain_reject" ? (["rejectsPerHour"] as const) : []), ...(tool === "brain_delete" ? (["deletesPerHour"] as const) : [])];
 }
 
 /** The tool names a request body calls: one for a `tools/call`, one for each in a batch of an older client, none for any other method. */

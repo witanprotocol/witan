@@ -6,7 +6,7 @@ import { loadConfig, type ToolLimits } from "../../src/config.js";
 import { calledTools, ToolCallLimiter } from "../../src/mcp/limits.js";
 import { startTestDb, type TestDb } from "../helpers/testdb.js";
 
-const LIMITS: ToolLimits = { callsPerMinute: 5, callsPerDay: 100, writesPerMinute: 3, writesPerDay: 100, rejectsPerHour: 2 };
+const LIMITS: ToolLimits = { callsPerMinute: 5, callsPerDay: 100, writesPerMinute: 3, writesPerDay: 100, rejectsPerHour: 2, deletesPerHour: 2 };
 const T0 = Date.parse("2026-12-31T10:00:00Z");
 const at = (ms: number) => ({ clock: { now: () => new Date(T0 + ms) } });
 const a = { handle: "ph_a", clientId: "https://one.example/m" };
@@ -53,6 +53,18 @@ describe("the limit on tool calls (REQ-TOOL-014)", () => {
     expect(take(["brain_reject"])).toBe(3540);
   });
 
+  it("limits deletions for an hour on a count of their own, and gives the person twice that over all agents (TC-POIS-070)", () => {
+    const { take, to } = limiter({ ...LIMITS, writesPerMinute: 100 });
+    const through = (n: number) => ({ handle: "ph_a", clientId: `https://${String(n)}.example/m` });
+    const del = ["brain_delete"];
+    expect(times(3, () => take(del, through(1)))).toEqual([null, null, 3600]);
+    expect(times(3, () => take(del, through(2)))).toEqual([null, null, 3600]);
+    expect(take(del, through(3))).toBe(3600);
+    expect(take(["brain_reject"], through(1))).toBeNull();
+    to(3_600_000);
+    expect(take(del, through(1))).toBeNull();
+  });
+
   it("ends a day of calls and of writes at their own numbers, however slowly they come", () => {
     const { take, to } = limiter({ ...LIMITS, callsPerDay: 7, writesPerDay: 3 });
     const minute = 60_000;
@@ -91,8 +103,8 @@ describe("the limit on tool calls (REQ-TOOL-014)", () => {
 
   it("reads the settings and refuses a value that would switch the limit off", () => {
     const env = { WITAN_PUBLIC_BASE_URL: "http://localhost:3000", DATABASE_URL: "postgres://x", WITAN_KEYRING_DATABASE_URL: "postgres://y" };
-    expect(loadConfig({ ...env, WITAN_TOOL_WRITES_PER_MINUTE: "" }).toolLimits).toEqual({ callsPerMinute: 60, callsPerDay: 5000, writesPerMinute: 20, writesPerDay: 1000, rejectsPerHour: 5 });
-    expect(loadConfig({ ...env, WITAN_TOOL_CALLS_PER_MINUTE: "7", WITAN_TOOL_WRITES_PER_DAY: "100000", WITAN_TOOL_REJECTS_PER_HOUR: "1" }).toolLimits).toEqual({ callsPerMinute: 7, callsPerDay: 5000, writesPerMinute: 20, writesPerDay: 100_000, rejectsPerHour: 1 });
+    expect(loadConfig({ ...env, WITAN_TOOL_WRITES_PER_MINUTE: "" }).toolLimits).toEqual({ callsPerMinute: 60, callsPerDay: 5000, writesPerMinute: 20, writesPerDay: 1000, rejectsPerHour: 5, deletesPerHour: 10 });
+    expect(loadConfig({ ...env, WITAN_TOOL_CALLS_PER_MINUTE: "7", WITAN_TOOL_WRITES_PER_DAY: "100000", WITAN_TOOL_REJECTS_PER_HOUR: "1", WITAN_TOOL_DELETES_PER_HOUR: "3" }).toolLimits).toEqual({ callsPerMinute: 7, callsPerDay: 5000, writesPerMinute: 20, writesPerDay: 100_000, rejectsPerHour: 1, deletesPerHour: 3 });
     expect(() => loadConfig({ ...env, WITAN_TOOL_CALLS_PER_DAY: "100001" })).toThrow(/WITAN_TOOL_CALLS_PER_DAY/);
     for (const v of ["0", "10001", "-1", "x"]) expect(() => loadConfig({ ...env, WITAN_TOOL_CALLS_PER_MINUTE: v })).toThrow(/WITAN_TOOL_CALLS_PER_MINUTE/);
   });
