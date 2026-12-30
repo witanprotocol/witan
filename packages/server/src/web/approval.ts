@@ -21,14 +21,14 @@ import type { PagePermit, VersionRef } from "../authz/permit.js";
 import type { Clock } from "../clock.js";
 import type { Config } from "../config.js";
 import type { PersonHandle } from "../directory/types.js";
-import { approveVersion } from "../items/approve.js";
+import { approveVersion, writerMayPublish } from "../items/approve.js";
 import { rejectVersion } from "../items/reject.js";
 import { offeredTo } from "../items/declass.js";
 import { makeIntegrityReporter } from "../items/integrity.js";
 import { openScopeNames, type ItemBody } from "../items/sealing.js";
 import { loadVersionMeta, type VersionMeta } from "../items/store.js";
 import type { ToolDeps } from "../tools/shared.js";
-import { externalLink, html, markerNote, nameBlock, showText, written, type Html } from "./html.js";
+import { externalLink, html, markerNote, nameBlock, showText, titleHtml, written, type Html } from "./html.js";
 import { doneLine, forbiddenPage, notFoundPage, page, sendHtml, steppedLine } from "./layout.js";
 import { pageOpener } from "./page-open.js";
 import { shellFor } from "./shell.js";
@@ -319,7 +319,7 @@ export function registerApprovals(app: FastifyInstance, deps: ApprovalDeps): voi
           parts === null
             ? ""
             : html`<div class="item-agent"><p class="agent-line">${level !== null ? html`${levelChip(show, level)} ` : ""}through ${show(parts.known)}</p>${parts.chosen === null ? "" : nameBlock(show(parts.chosen))}</div>`;
-        return html`<li class="item${warning === null ? "" : " warn"}">${warning ?? ""}<div class="item-main"><h3>${key === null ? "" : html`<span class="visually-hidden">Warning, ${key}: </span>`}<a href="${versionPath(r.id)}">${written(show(body.title))}</a></h3><p class="item-meta">For <strong><bdi>${show(names.get(r.target_scope_id) ?? "a scope")}</bdi></strong>. Proposed ${dayText(r.created_at)} by <bdi>${show(writers.get(r.writer_handle) ?? "unknown")}</bdi>.</p>${r.writer_handle === session.handle ? html`<p class="self"><strong>${SELF_TEXT}</strong></p>` : ""}</div>${agent}</li>`;
+        return html`<li class="item${warning === null ? "" : " warn"}">${warning ?? ""}<div class="item-main"><h3>${key === null ? "" : html`<span class="visually-hidden">Warning, ${key}: </span>`}<a href="${versionPath(r.id)}">${titleHtml(show, body.title)}</a></h3><p class="item-meta">For <strong><bdi>${show(names.get(r.target_scope_id) ?? "a scope")}</bdi></strong>. Proposed ${dayText(r.created_at)} by <bdi>${show(writers.get(r.writer_handle) ?? "unknown")}</bdi>.</p>${r.writer_handle === session.handle ? html`<p class="self"><strong>${SELF_TEXT}</strong></p>` : ""}</div>${agent}</li>`;
       });
       const option = (value: string, label: Html | string, current: string | null) => html`<option value="${value}"${value === (current ?? "") ? html` selected` : ""}>${label}</option>`;
       const filterForm = html`<form method="get" action="/approvals" class="filters">
@@ -385,11 +385,11 @@ ${requests.map((r) => html`<li><a href="${declassPath(r.id)}">Content of <bdi>${
       const meta = (await loadVersionMeta(ctx.client, [id]))[0];
       const proposal = (await ctx.client.query<{ ref: string }>("select ref from proposals where version_id = $1 and state = 'open'", [id])).rows[0];
       if (!body || !meta || !proposal) return notFoundPage(reply);
-      const view = await versionView(ctx, meta, body);
+      const { view, confirmable } = await versionView(ctx, meta, body);
       await commitPageReads(ctx, [ref], "content");
       const csrf = issueCsrf(reply);
       await ctx.abort().catch(() => undefined);
-      return sendHtml(reply, 200, page("Approval", html`${steppedLine(req.query, "Now choose Confirm and publish, or Reject.")}${view(csrf, proposal.ref)}`, { shell: await shellFor(reply, session.handle, "approvals", csrf) }));
+      return sendHtml(reply, 200, page("Approval", html`${steppedLine(req.query, confirmable ? "Now choose Confirm and publish, or Reject." : "Now choose Reject.")}${view(csrf, proposal.ref)}`, { shell: await shellFor(reply, session.handle, "approvals", csrf) }));
     } catch (e) {
       deps.log?.(`approval page unavailable: ${e instanceof Error ? e.constructor.name : "unexpected"}`);
       return unavailablePage(reply);
@@ -400,7 +400,7 @@ ${requests.map((r) => html`<li><a href="${declassPath(r.id)}">Content of <bdi>${
   });
 
   /** What a version page shows, built from the opened body and the plaintext columns. Every value goes through `show`. */
-  async function versionView(ctx: PageCtx, meta: VersionMeta, body: ItemBody): Promise<(csrf: string, proposalRef: string) => Html> {
+  async function versionView(ctx: PageCtx, meta: VersionMeta, body: ItemBody): Promise<{ confirmable: boolean; view: (csrf: string, proposalRef: string) => Html }> {
     const q = ctx.client.query.bind(ctx.client) as PageCtx["client"]["query"];
     // The writer's name is read from the writer's own sealed record, never from a column (REQ-PRIN-026, TC-POIS-051). A record that does not open shows the
     // writer as unknown, and the open raises the alert once; an outage shows unknown and raises none.
@@ -425,7 +425,7 @@ ${requests.map((r) => html`<li><a href="${declassPath(r.id)}">Content of <bdi>${
       markers += r.markers;
       return r.html;
     };
-    const title = written(show(body.title));
+    const title = titleHtml(show, body.title);
     const content = written(show(body.content), "pre");
     const label = body.label !== null ? written(show(body.label)) : null;
     const target = html`<bdi>${show(names.get(meta.targetScopeId ?? "") ?? "a scope")}</bdi>`;
@@ -452,12 +452,16 @@ ${requests.map((r) => html`<li><a href="${declassPath(r.id)}">Content of <bdi>${
     const external = body.external.map((c) => html`<li>${written(externalLink(c.uri))}${c.title ? html` <span class="muted">${written(show(c.title))}</span>` : ""}</li>`);
     const note = markerNote(markers);
     const blocked = agent === "blocked";
+    // A confirm the writer check would refuse is not offered. The sentence names no cause: the spec does not say a steward may learn it (#168).
+    const kind = (await q<{ kind: "group" | "org" | "private" }>("select kind from scopes where id = $1", [meta.targetScopeId])).rows[0]?.kind;
+    const held = kind === undefined || !(await writerMayPublish(ctx.client, tools.context.directory, { id: meta.targetScopeId ?? "", kind }, meta.writerHandle));
+    const confirmable = !held && !blocked;
     const reset = agent === "new";
     const own = meta.writerHandle === ctx.person;
     // At A3 and A4 the queue's warning block opens the sheet, so it is met before the content and the buttons (the facts margin keeps its own rows).
     const warnTop = meta.agentClientId !== null ? warningBlock(worseLevel(meta.agentLevel, entry?.level)) : null;
     // In the source the facts come first and the written sheet second; from 60rem the sheet is on the left and the facts in a margin on the right.
-    return (csrf, proposalRef) => html`<p class="back"><a href="/approvals">Back to the queue</a></p>
+    const view = (csrf: string, proposalRef: string): Html => html`<p class="back"><a href="/approvals">Back to the queue</a></p>
 ${note}<h1 class="title">${title}</h1>
 <div class="version">
 <section class="about-version" aria-label="About this version">
@@ -472,14 +476,16 @@ ${label ? html`<dt>Label</dt><dd>${label}</dd>\n` : ""}<dt>Agent</dt>${agentLine
 ${warnTop ? html`${warnTop}\n` : ""}<h2>Content</h2>
 ${content}
 ${external.length > 0 ? html`<h2>External citations</h2>\n<ul class="links">\n${external}\n</ul>\n` : ""}${sources.length > 0 ? html`<h2>Sources you can read</h2>\n<ul class="links">\n${sources.map((s) => html`<li>${show(SOURCE_KINDS[s.kind] ?? s.kind)}: <span class="muted ref">${s.id}</span></li>`)}\n</ul>\n` : ""}${own ? html`<p role="note" class="self"><strong>${SELF_TEXT}</strong></p>\n` : ""}${
-      blocked
+      held
+        ? html`<p class="error" role="alert">This note cannot be confirmed as things stand. You can reject it, which returns it to its writer.</p>`
+        : blocked
         ? html`<p class="error" role="alert">The agent that wrote this is blocked, so it cannot be confirmed now. It can be confirmed again once the agent is unblocked.</p>`
         : reset
           ? html`<p class="warning" role="note"><strong>Warning.</strong> The agent that wrote this has not been approved since it was reset.</p>\n`
           : ""
     }<div class="decision">
 ${
-  blocked
+  !confirmable
     ? ""
     : html`<form method="post" action="${versionPath(meta.id)}/confirm">
 <input type="hidden" name="csrf" value="${csrf}">
@@ -497,6 +503,7 @@ ${
 </div>
 </section>
 </div>`;
+    return { confirmable, view };
   }
 
   // ---- Reject ----------------------------------------------------------------------------------------------------------------------------------

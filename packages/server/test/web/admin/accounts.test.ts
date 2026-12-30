@@ -12,11 +12,12 @@ let h: Harness | undefined;
 afterEach(async () => void (await h?.close()));
 
 const ALL: AccountDetail["forms"] = Object.fromEntries((["account.setup_code", "account.setup_code_cancel", "account.disable", "account.enable", "account.roles", "account.sessions_revoke", "account.password_reenable", "account.reset"] as AccountActionKind[]).map((k) => [k, tok(k)]));
+const LOCAL_ONLY = 'works only on this computer, so a colleague cannot reach it. Before you invite colleagues, give Witan a web address: see "Opening it to the network" in docs/operators.md.';
 const ISSUED: SetupCodeIssued = { handle: H.carol, code: "H7QK2M9DXW4RP3TN", expires: "2026-12-09T09:30:00.000Z" };
 const done = (line: string, value?: unknown): AdminResult<never> => ({ kind: "done", line, ...(value !== undefined ? { value } : {}) }) as never;
 
-async function app(over: Over): Promise<Harness> {
-  h = await makeApp(registerAdmin, over);
+async function app(over: Over, extra: Parameters<typeof makeApp>[2] = {}): Promise<Harness> {
+  h = await makeApp(registerAdmin, over, extra);
   return h;
 }
 const withDetail = (d: AccountDetail | null, extra: Record<string, unknown> = {}): Over => ({ accounts: { detail: vi.fn(async () => d), ...extra } as never });
@@ -86,7 +87,8 @@ describe("the list (wireframe 02)", () => {
     expect(r.body).toContain('action="/admin/accounts/search"');
     expect(r.body).toContain('action="/admin/accounts/find"');
     expect(hiddenOf(r.body, "/admin/accounts/search", "token")).toBeUndefined();
-    expect(r.body).toContain("Paste the whole reference from an emailed notice. Spaces and capital letters do not matter.");
+    expect(r.body).toContain("Paste the whole reference from a notice. Spaces and capital letters do not matter.");
+    expect(r.body).not.toMatch(/email/i); // Witan sends none (#169)
     expect(r.body).not.toMatch(/<form[^>]*method="get"/i);
   });
 
@@ -175,6 +177,23 @@ describe("create (wireframe 04)", () => {
     expect(r.body).not.toContain('name="email"');
     expect(r.body).not.toContain('name="admin"');
     expect(t).not.toContain("Display name");
+    expect(t).not.toContain(LOCAL_ONLY);
+  });
+
+  // #155: on the default setup the address a colleague is sent to is this computer's own.
+  it.each(["http://localhost:3000", "http://127.0.0.1:3000", "http://[::1]:3000"])("with the public address %s the form and the setup code page, first and new code, say it works only on this computer", async (address) => {
+    const local = { cfg: { publicBaseUrl: new URL(address) } as never };
+    const paul = summary(H.carol, "paul", { awaitingSetup: true, factors: { totp: 0, passkey: 0 } });
+    const issued = vi.fn(async () => done("none", ISSUED));
+    const a = await app({ accounts: { list, create: issued, detail: vi.fn(async () => detail(paul, { forms: { "account.setup_code": tok("sc") } })), issueSetupCode: issued } as never, groups: { list: groups } as never }, local);
+    const pages = [
+      await a.get("/admin/accounts/new", "admin"),
+      await a.post("/admin/accounts/new", { token: "tok-create", name: "carol" }, "admin"),
+      await a.post(`/admin/accounts/${H.carol}/setup-code`, { token: "tok-sc" }, "admin"),
+    ];
+    for (const p of pages) expect(textOf(p.body)).toContain(`Warning: ${address} ${LOCAL_ONLY}`);
+    // Before the code, so it is read before the code is handed out.
+    for (const p of pages.slice(1)) expect(p.body.indexOf("works only on this computer")).toBeLessThan(p.body.indexOf('class="grp"'));
   });
 
   it("a created account answers with the setup code page itself: shown once, no redirect, no done line, no Print button, the print line instead", async () => {
@@ -192,6 +211,7 @@ describe("create (wireframe 04)", () => {
     expect(t).toContain("Give this code to carol in person, by phone or on paper. Do not send it by email or chat.");
     expect(t).toContain("It works once and ends on 9 December 2026 at 09:30 UTC.");
     expect(t).toContain("https://brain.example.com/setup-account");
+    expect(t).not.toContain(LOCAL_ONLY);
     expect(t).toContain("This is the only time the code is shown.");
     expect(t).toContain("To print the code, use your browser's Print command before you leave this page.");
     expect(r.body).not.toMatch(/<button[^>]*>\s*Print/);

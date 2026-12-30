@@ -12,6 +12,7 @@ import { ReadAudit, createReadAuditSink, expireReadAudit, startReadAuditMaintena
 import { createKeyringStore } from "../../src/keyring/store.js";
 import { brainGet } from "../../src/tools/get.js";
 import { UNAVAILABLE } from "../../src/tools/result.js";
+import { addAgent, addGrant } from "../helpers/authz.js";
 import { startApprovalEnv, type ApprovalEnv } from "../helpers/approval.js";
 import { Browser } from "../helpers/factors.js";
 import { APP_TEST_PASSWORD } from "../helpers/testdb.js";
@@ -29,6 +30,8 @@ describe("the read audit", () => {
     ring = new pg.Pool({ connectionString: a.e.k.db.cfg.keyringDatabaseUrl, max: 2 });
     carol = await a.browserFor(a.e.w.carol);
     agRef = (await pool().query<{ ref: string }>("select ref from agents where client_id = 'ag-all'")).rows[0]?.ref as string;
+    await addAgent(pool(), a.e.w.orgId, "ag-rej", "approved");
+    await addGrant(pool(), "ag-rej", { selector: "groups", actions: ["read", "reject"], effect: "allow" });
   });
   afterAll(async () => {
     await ring?.end();
@@ -36,6 +39,7 @@ describe("the read audit", () => {
   });
   beforeEach(async () => {
     await a.e.reset();
+    a.e.audit.current = a.audit.audit;
     await pool().query("delete from proposals");
     await settleAlerts(a.e.k.db.app);
     await pool().query("delete from integrity_alerts");
@@ -48,6 +52,7 @@ describe("the read audit", () => {
   const fin = () => a.e.w.scopes.fin;
   const org = (title = "Policy", content = "policy text") => a.e.put({ scope: a.e.w.scopes.org, kind: "org", writer: a.e.w.carol, title, content });
   const mine = (title = "Draft") => a.e.put({ scope: a.e.w.scopes.priv.alice, kind: "private", writer: a.e.w.alice, title, content: "mine" });
+  const reject = (id: string) => a.e.call("brain_reject", { item_id: id }, { person: a.e.w.carol, agent: "ag-rej" });
   const get = (id: string) => a.e.call("brain_get", { item_id: id }, { person: a.e.w.bob });
 
   /** `witan read-audit` in this process, with the owner's configuration. */
@@ -100,6 +105,14 @@ describe("the read audit", () => {
       const id = await mine();
       expect((await a.e.call("brain_propose", { item_id: id, target_scope_id: fin() }, { person: a.e.w.alice })).isError).toBe(false);
       expect(await records()).toMatchObject([{ person: a.e.w.alice, agent: agRef, versions: [{ id, shown: "content" }] }]);
+    });
+
+    it("brain_reject: the version it returns; one it refuses to open is not recorded", async () => {
+      const id = await a.proposal();
+      expect((await reject(id)).isError).toBe(false);
+      expect(await records()).toMatchObject([{ person: a.e.w.carol, client_id: "ag-rej", versions: [{ id, shown: "content" }] }]);
+      expect((await reject(id)).isError).toBe(true);
+      expect(await rows()).toHaveLength(1);
     });
 
     it("the approval queue shows titles, the version page content; neither names an agent, and both name the page session by its record ID", async () => {
@@ -188,13 +201,15 @@ describe("the read audit", () => {
   });
 
   describe("no record, no text (REQ-AUTHZ-043)", () => {
-    it("each tool answers unavailable, and a proposal is not made", async () => {
-      const [id, draft] = [await org(), await mine()];
+    it("each tool answers unavailable, and a proposal is neither made nor rejected", async () => {
+      const [id, draft, proposal] = [await org(), await mine(), await a.proposal()];
       await breakWrites();
       expect(await get(id)).toBe(UNAVAILABLE);
       expect(await a.e.call("brain_search", { query: "policy" }, { person: a.e.w.bob })).toBe(UNAVAILABLE);
       expect(await a.e.call("brain_propose", { item_id: draft, target_scope_id: fin() }, { person: a.e.w.alice })).toBe(UNAVAILABLE);
       expect((await a.stateOf(draft)).status).toBe("private");
+      expect(await reject(proposal)).toBe(UNAVAILABLE);
+      expect((await a.stateOf(proposal)).status).toBe("pending");
     });
 
     it("the pages show no title and no content", async () => {

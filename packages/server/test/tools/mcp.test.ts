@@ -24,7 +24,7 @@ describe("the MCP surface (REQ-TOOL-001 to 005, 013; REQ-EXT-002, 003)", () => {
     return r.json().result as { tools: Array<{ name: string; description: string; inputSchema: unknown; outputSchema: unknown; annotations: Record<string, unknown> }> };
   };
 
-  it("lists the three tools in a fixed order with the published schemas and annotations", async () => {
+  it("lists the tools in a fixed order with the published schemas and annotations", async () => {
     const { tools } = await listOf(h.bearer(e.w.alice));
     expect(tools.map((t) => t.name)).toEqual([...TOOL_NAMES]);
     for (const t of tools) {
@@ -63,6 +63,13 @@ describe("the MCP surface (REQ-TOOL-001 to 005, 013; REQ-EXT-002, 003)", () => {
     expect(got.result.structuredContent.item).toMatchObject({ id, title: "Over HTTP", content: "through the wire" });
     const found = await h.call("brain_search", { query: "wire" }, bearer);
     expect(found.result.structuredContent.results.map((r: { id: string }) => r.id)).toEqual([id]);
+  });
+
+  it("brain_list_scopes needs no arguments: a call that leaves `arguments` out is answered like one with none", async () => {
+    const bearer = h.bearer(e.w.alice);
+    const r = await h.rpc("tools/call", { name: "brain_list_scopes" }, bearer);
+    expect(r.json().result.structuredContent).toEqual((await h.call("brain_list_scopes", {}, bearer)).result.structuredContent);
+    expect(r.json().result.structuredContent.scopes).toHaveLength(3);
   });
 
   it("REQ-TOOL-005, 006, 008: an error is an isError result with the fixed shape; invalid input and not found name nothing of the call", async () => {

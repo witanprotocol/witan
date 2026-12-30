@@ -39,11 +39,13 @@ The reference server runs from this repository with Docker. In the alpha you can
 - Connect an MCP client at `/mcp`, sign it in through the server's OAuth page, and approve it as an agent on the admin page.
 - Run the conformance suite ([`packages/conformance/`](packages/conformance)) with `scripts/conformance-run.sh`. It builds its own test images of the server and starts its own deployments, so it cannot be pointed at the quickstart server. It needs Docker Engine 25.0.3 or newer, bash, Git with the full history (the tagged clone above has it), `openssl`, `curl`, `python3`, and Node 26 with pnpm 11: run `pnpm install --frozen-lockfile` at the repository root first. It downloads Chromium for Playwright and is tested in CI on Linux only.
 
-Not in the alpha: Entra ID or Okta sign-in, SCIM, email notices (the server sends none), and a hosted service. Deleting notes, erasure and rollback are not built, and only four of the eleven protocol tools exist (`brain_remember`, `brain_search`, `brain_get`, `brain_propose`; `brain_reject` is among the missing). The only way to remove a note in the alpha is `docker compose -f deploy/compose/compose.yaml down -v`, which deletes the whole database. The full v0.1 surface and what it leaves out is in [`docs/scope.md`](docs/scope.md).
+Not in the alpha: Entra ID or Okta sign-in, SCIM, email notices (the server sends none), and a hosted service. Deleting notes, erasure and rollback are not built, and only six of the eleven protocol tools exist (`brain_remember`, `brain_search`, `brain_get`, `brain_propose`, `brain_list_scopes`, `brain_reject`). The only way to remove a note in the alpha is `docker compose -f deploy/compose/compose.yaml down -v`, which deletes the whole database. The full v0.1 surface and what it leaves out is in [`docs/scope.md`](docs/scope.md).
 
 ## Quickstart (alpha, evaluation only)
 
 You need Docker with Compose, and Git. The first build downloads images and the embedding model, so allow about 3 to 5 minutes on a fast connection, most of it the embedding model download. Later starts take seconds.
+
+**Choose the address early.** By default Witan is at `http://localhost:3000`, which works only on the computer it runs on: colleagues cannot be invited until it has a web address. Passkeys are tied to the host name, so a passkey added at one host name stops working at another. See "Opening it to the network" in [`docs/operators.md`](docs/operators.md).
 
 1. **Get the alpha.** Clone the repository at the release tag:
 

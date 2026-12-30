@@ -7,6 +7,7 @@ import type { TokenContext } from "../oauth/tokens.js";
 import type { VersionMeta } from "../items/store.js";
 import { indexTextOf } from "../items/sealing.js";
 import { writeVersion, WriteUnavailable, type WriteSource } from "../items/write.js";
+import { hasVisibleChar } from "../items/title.js";
 import { INVALID_INPUT, NOT_FOUND, UNAVAILABLE, success, type ToolOutcome } from "./result.js";
 import { validInput } from "./schemas.js";
 import { establish, renderItems, type ToolDeps } from "./shared.js";
@@ -22,6 +23,7 @@ interface RememberArgs {
 export async function brainRemember(d: ToolDeps, token: TokenContext, args: unknown): Promise<ToolOutcome> {
   if (!validInput("brain_remember", args)) return INVALID_INPUT;
   const a = args as RememberArgs;
+  if (!hasVisibleChar(a.title)) return INVALID_INPUT;
   // A label the deployment has not configured is a rule that depends only on the arguments and the configuration (REQ-ITEM-031).
   if (a.label !== undefined && !d.labels.some((l) => l.name === a.label)) return INVALID_INPUT;
 

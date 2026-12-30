@@ -149,6 +149,18 @@ const peopleOf = (e: AuditEntryView): Html => {
 /** REQ-WRT-014: the `self` mark of a confirmation, shown only on an entry that hides nothing (it would tell an admin that the actor wrote a version the admin cannot read, REQ-AUD-051). */
 const selfOf = (e: AuditEntryView, a: AuditEntryView["actions"][number], text: string): string => (!e.hasHidden && attr(a, "self") === "true" ? `, ${text}` : "");
 
+/**
+ * REQ-WRT-041: a waiting version the server returned because of another action of the entry (#171). The entry's Who is the person who acted, so the sentence
+ * names the server itself. One or several is read from the versions the viewer may read; an entry that hides anything gets one form, with no scope (REQ-AUD-051).
+ */
+const returnedByServer = (e: AuditEntryView, a: AuditEntryView["actions"][number]): Html => {
+  const rollback = attr(a, "cause") === "rollback";
+  if (e.hasHidden) return html`${AUDIT.server} returned ${AUDIT.hidden}, because ${rollback ? "of a rollback" : "a source is no longer available"}`;
+  const many = e.refs.filter((r) => r.type === "version" || (r.type === "other" && r.refType === "version")).length > 1;
+  const why = rollback ? "of a rollback" : many ? "a source of each is no longer available" : "one of its sources is no longer available";
+  return html`${AUDIT.server} returned ${many ? "waiting versions" : "a waiting version"} in ${scopeOf(e)} to ${many ? "their writers" : "its writer"}, because ${why}`;
+};
+
 /** The sentence of one action, without its actor. A note-level entry that hides anything names no scope, no count and no status (REQ-AUD-051 item 3). */
 export function whatOf(entry: AuditEntryView, a: AuditEntryView["actions"][number]): Html {
   // Only the references of this action's own records: another action of the entry can name other groups and scopes.
@@ -255,6 +267,8 @@ export function whatOf(entry: AuditEntryView, a: AuditEntryView["actions"][numbe
       return html`rolled back ${objects}`;
     case "version.withhold":
       return html`withheld ${objects}`;
+    case "version.system_reject":
+      return returnedByServer(e, a);
     default:
       return html`did: ${a.action.replace(/[._]/g, " ")}`;
   }
@@ -264,7 +278,9 @@ function entryRows(e: AuditEntryView): { time: string; who: Html; what: Html }[]
   const first = e.actions[0];
   if (!first) return [];
   const lines = e.actions.map((a) => html`<li>${whatOf(e, a)}.</li>`);
-  return [{ time: e.time, who: whoOf(first), what: html`${e.actions.length === 1 ? html`${whatOf(e, first)}.` : html`<ul class="stack">${lines}</ul>`}${clientIdLine(e)}${chosenName(e)}` }];
+  // A person's action that made the server return versions is by both, and Who says so (#171).
+  const andServer = first.actorKind !== "system" && e.actions.some((a) => a.action === "version.system_reject");
+  return [{ time: e.time, who: andServer ? html`${whoOf(first)}, ${AUDIT.server}` : whoOf(first), what: html`${e.actions.length === 1 ? html`${whatOf(e, first)}.` : html`<ul class="stack">${lines}</ul>`}${clientIdLine(e)}${chosenName(e)}` }];
 }
 
 // ---- Filters -------------------------------------------------------------------------------------------------------------------------------------
