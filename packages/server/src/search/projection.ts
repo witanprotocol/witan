@@ -62,7 +62,7 @@ export interface RebuildResult {
   ready: boolean;
   /** Rows in the projection when the rebuild ended. */
   indexed: number;
-  /** Versions that failed to open and were reported (REQ-CRYPT-126 item 5). */
+  /** Versions that failed to open and were reported (REQ-CRYPT-126 item 5), and are still to be indexed when the rebuild ends. */
   reported: number;
   /** `search.indexable_count()`: the versions eligible for search, counted by a function no indexer policy can hide rows from. */
   expected: number;
@@ -115,7 +115,7 @@ export function createProjection(d: ProjectionDeps): Projection {
       await d.indexer.query("delete from search.entries");
       let after = "";
       let scanned = 0;
-      let reported = 0;
+      const unopened: string[] = [];
       let missingKeys = 0;
       for (;;) {
         const rows = await scanSealedRows(d.indexer, after, batchSize);
@@ -127,7 +127,7 @@ export function createProjection(d: ProjectionDeps): Projection {
           const r = await openForIndex(row, { keys: d.keys, ring: d.ring });
           if (r.ok) ok.push({ id: row.id, text: r.text.text });
           else {
-            reported++;
+            unopened.push(row.id);
             if (r.reason === "missing_data_key") missingKeys++;
             await report(r.reason, r.keyId);
           }
@@ -143,8 +143,18 @@ export function createProjection(d: ProjectionDeps): Projection {
           );
         }
       }
-      const indexed = await count(d.indexer, "select count(*)::int as n from search.entries");
-      const expected = await count(d.indexer, "select search.indexable_count() as n");
+      // A version that was replaced while its batch was embedded had no row yet to delete, and has one now: it goes. The three counts are read in one statement, so
+      // a replacement between them cannot make them differ, and a version that did not open counts only while it is still one to index.
+      const live = "v.status in ('private', 'pending', 'published')";
+      await d.indexer.query(`delete from search.entries e where not exists (select 1 from item_versions v where v.id = e.version_id and ${live})`);
+      const { indexed, reported, expected } = (
+        await d.indexer.query<{ indexed: number; reported: number; expected: number }>(
+          `select (select count(*)::int from search.entries) as indexed,
+                  (select count(*)::int from item_versions v where v.id = any ($1::text[]) and ${live}) as reported,
+                  search.indexable_count() as expected`,
+          [unopened],
+        )
+      ).rows[0] as { indexed: number; reported: number; expected: number };
       // Cass round 5: a keyring that holds no data key for any version while the item store holds versions is a broken read, not a finished rebuild,
       // even though every version counted as reported.
       // The vector column has no fixed size and the embedder checks one call at a time, so nothing above refuses a mixed set (an endpoint that changes size

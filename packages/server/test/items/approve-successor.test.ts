@@ -4,6 +4,10 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { approveVersion, type ApproveDeps } from "../../src/items/approve.js";
 import type { PersonHandle } from "../../src/directory/types.js";
 import type { WireItem } from "../../src/tools/wire.js";
+import { settleAllAlerts } from "../../src/alerts/raise.js";
+import { createKeyringStore } from "../../src/keyring/store.js";
+import { createProjection } from "../../src/search/projection.js";
+import { vectorOf } from "../helpers/search.js";
 import { formFields, startApprovalEnv, type ApprovalEnv } from "../helpers/approval.js";
 import { SESSION_COOKIE } from "../../src/auth/sessions.js";
 
@@ -164,6 +168,35 @@ describe("publishing a correction (T5)", () => {
     expect(await state(v1)).toEqual({ status: "published", scope_id: fin(), version_number: 1, superseded_at: null });
     expect(await events(v1)).toEqual([]);
     expect((await a.e.call("brain_get", { item_id: v1 }, { person: a.erin })).isError).toBe(false);
+  });
+
+  // A rebuild reads a batch, embeds it and then writes its rows: a version replaced in between has no row to delete yet, and is not counted any more.
+  it.each(["a draft", "a published version", "a version that does not open"])("a rebuild of the search index is ready when %s is replaced while it runs, and holds no row of it", async (what) => {
+    const old = what === "a draft" ? await a.e.put({ scope: mine(), kind: "private", writer: a.e.w.alice, title: "Draft", content: "First try" }) : await published();
+    if (what === "a version that does not open") await pool().query("update item_versions set body = set_byte(body, length(body) - 1, get_byte(body, length(body) - 1) # 1) where id = $1", [old]);
+    const fix = what === "a draft" ? undefined : await correct(old);
+    const current = await published({ title: "Other" });
+    let replaced = false;
+    const embed = async (texts: readonly string[]) => {
+      if (!replaced) {
+        replaced = true;
+        if (fix === undefined) await correct(old);
+        else expect((await approve(fix)).kind).toBe("published");
+      }
+      return texts.map(vectorOf);
+    };
+    const ring = createKeyringStore(a.e.k.db.indexerCfg);
+    try {
+      const p = createProjection({ indexer: a.e.k.db.indexer, app: a.e.k.db.app, keys: a.e.k.keys, ring, clock: a.e.k.clock, embedder: { modelId: "fake-embed-1", healthy: () => true, embed } });
+      expect(await p.rebuild()).toMatchObject({ ready: true, indexed: 2, expected: 2 });
+      expect(await state(old)).toMatchObject({ status: "superseded" });
+      const rows = (await pool().query<{ version_id: string }>("select version_id from search.entries")).rows.map((r) => r.version_id);
+      expect(rows).toContain(current);
+      expect(rows).not.toContain(old);
+    } finally {
+      await ring.close();
+      await settleAllAlerts();
+    }
   });
 
   // The wall under the code (as `test/items/approve.test.ts`): the app role as it is on a steward's connection.
