@@ -32,7 +32,9 @@ export function recordedScope(v: { scopeId: string; status: string; writerHandle
  */
 export async function record(db: Db, person: string, entries: readonly ReadEntry[]): Promise<void> {
   if (entries.length === 0) return;
-  await db.query("insert into readlog.entries (person_handle, version_id, recorded_scope_id, kind) select $1, v, s, k from unnest($2::text[], $3::text[], $4::text[]) as t(v, s, k)", [
+  // `witan_hold_reads` keeps an erase of these versions out until the commit, and fails when one is erased already (REQ-SEC-070 item 7).
+  await db.query(`with held as materialized (select witan_hold_reads($2::text[]) as ok)
+    insert into readlog.entries (person_handle, version_id, recorded_scope_id, kind) select $1, v, s, k from held, unnest($2::text[], $3::text[], $4::text[]) as t(v, s, k) where held.ok`, [
     person,
     entries.map((e) => e.versionId),
     entries.map((e) => e.recordedScopeId),

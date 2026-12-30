@@ -55,6 +55,8 @@ export interface TransitionDeps {
 
 export interface TransitionSpec {
   versionId: string;
+  /** `false` for an erase: the version gets no wrap for its new state, and its data key is never opened. What destroys the key runs after the commit (`erase.ts`). */
+  rewrap?: false;
   /** Transaction-local settings (`set_config(name, value, true)`), for the row-level security of the acting person. */
   settings?: Readonly<Record<string, string>>;
   /** Re-checks against the locked row. Returns the state the version moves to, or `null` to leave it as it is (the outcome is `stale`). */
@@ -127,7 +129,7 @@ export async function transitionVersion(deps: TransitionDeps, spec: TransitionSp
         throw e;
       }
     };
-    const rewrapped = await rewrap(row, to);
+    const rewrapped = spec.rewrap === false ? null : await rewrap(row, to);
     await deps.step?.("after_new_wrap");
     const others: Rewrapped[] = [];
     await spec.apply(client, row, to, {
@@ -142,8 +144,7 @@ export async function transitionVersion(deps: TransitionDeps, spec: TransitionSp
     await deps.step?.("after_state_commit");
     await deps.step?.("before_old_wrap_removal");
     // Removal is best effort: a failure, or a wrap touched since this transition read it, is left to the sweep.
-    await deps.ring.removeWrapIfUntouched(rewrapped.old.wrapId, rewrapped.old.createdAtText).catch(() => false);
-    for (const o of others) await deps.ring.removeWrapIfUntouched(o.old.wrapId, o.old.createdAtText).catch(() => false);
+    for (const o of rewrapped ? [rewrapped, ...others] : others) await deps.ring.removeWrapIfUntouched(o.old.wrapId, o.old.createdAtText).catch(() => false);
     return { kind: "done" };
   } catch (e) {
     if (!committed) {

@@ -47,6 +47,14 @@ describe("the audit view data layer (REQ-AUD-051, REQ-AUTHZ-021, 030, 031 except
   async function versions(n: number, o: { scopeId: string; scopeKind: "private" | "group" | "org"; status: "published" | "withheld" | "erased"; writer: string }): Promise<string[]> {
     const ids = Array.from({ length: n }, () => mintId(ID_PREFIXES.version));
     const shared = o.scopeKind !== "private";
+    if (o.status === "erased") {
+      await k.db.pool.query(
+        `insert into item_versions (id, item_id, org_id, scope_id, scope_kind, status, writer_handle, erased_at, erase_action_id)
+         select v, 'item_' || v, $2, $3, $4, 'erased', $5, now(), 'act_seeded' from unnest($1::text[]) as t(v)`,
+        [ids, w.orgId, o.scopeId, o.scopeKind, o.writer],
+      );
+      return ids;
+    }
     await k.db.pool.query(
       `insert into item_versions (id, item_id, org_id, scope_id, scope_kind, status, writer_handle, agent_written, trust_level, version_number, dek_id, body)
        select v, 'item_' || v, $2, $3, $4, $5, $6, false, $7, $8, 'dek_' || v, '\\x00'::bytea from unnest($1::text[]) as t(v)`,

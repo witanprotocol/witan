@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
 import type { Pool, PoolClient } from "pg";
+import type { KeyService } from "../crypto/key-service.js";
 import type { ActionId } from "./action-id.js";
+import { rowMacValid, safeRefs, type AuditRow } from "./rows.js";
 import type { TxAudit } from "./tx.js";
 
 /** The kinds of action that must be completed once their first record is committed (REQ-AUD-020 item 5). */
@@ -27,6 +29,19 @@ export async function markInProgress(tx: Pick<TxAudit, "client">, client: PoolCl
 }
 
 type Queryable = Pick<Pool, "query">;
+
+/**
+ * The versions that the records of this action say were deleted, from records whose MAC is right only. A resumer destroys keys because a row says so, and a row
+ * of `actions_in_progress` proves nothing by itself (#221).
+ */
+export async function versionsDeletedBy(db: Queryable, keys: Pick<KeyService, "currentOrgId" | "auditMacKey">, actionId: string): Promise<Set<string>> {
+  const { rows } = await db.query<AuditRow & { prev_mac: Buffer | null }>(
+    "select r.*, (select p.mac from audit_records p where p.seq = r.seq - 1) as prev_mac from audit_records r where r.action_id = $1 and r.action = 'version.delete'",
+    [actionId],
+  );
+  const valid = rows.filter((r) => r.org_id === keys.currentOrgId && r.prev_mac !== null && rowMacValid(keys.auditMacKey(r.epoch), r, r.prev_mac));
+  return new Set(valid.flatMap((r) => safeRefs(r).flatMap(([type, id, role]) => (type === "version" && role === "deleted" ? [id] : []))));
+}
 
 /** Records that the steps up to `step` are done. Never moves a step back, and a `complete` action never changes again. */
 export async function advance(db: Queryable, actionId: string, step: number, state: "running" | "complete"): Promise<void> {

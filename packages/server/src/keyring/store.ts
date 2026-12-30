@@ -556,9 +556,14 @@ export class KeyringStore {
     return r.rowCount ?? 0;
   }
 
-  /** Removes every wrap of a data key: only for a version that was never stored, or an erasure. Never from a transition (Cass C1). */
+  /** Removes every wrap of a data key: only for a version that was never stored. Never from a transition (Cass C1). An erasure uses `eraseDataKey`. */
   async deleteDataKey(dekId: string): Promise<void> {
     await this.pool.query("delete from item_data_keys where dek_id = $1", [dekId]);
+  }
+
+  /** Destroys the data key of an erased version and adds its entry to the erasure log, in one transaction (REQ-CRYPT-054). A second call for the key adds no entry. */
+  async eraseDataKey(e: { versionId: string; dekId: string; at: Date; actionId: string }): Promise<void> {
+    await this.pool.query("select witan_erase_data_key($1, $2, $3, $4)", [e.versionId, e.dekId, e.at, e.actionId]);
   }
 
   /**
