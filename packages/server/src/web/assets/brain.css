@@ -120,7 +120,7 @@ ul.notes .go { position: absolute; right: var(--s3); top: 50%; width: 1rem; heig
   ul.notes p { margin: 0; }
 }
 @media (max-width: 39.99rem) { ul.notes li { padding: var(--s2) 2rem var(--s2) var(--s3); } ul.notes .go { right: var(--s2); } }
-.results > p { max-width: 45rem; }
+.results > p { max-width: 45rem; overflow-wrap: anywhere; }
 main p.after { margin: var(--s2) 0 0; font-size: var(--step--1); line-height: 1.45; }
 
 /* A note: where it is comes first, under its title. */

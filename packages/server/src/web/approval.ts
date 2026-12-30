@@ -145,6 +145,18 @@ function agentOption(clientId: string, name: string | null, redirectHosts: reado
   return chosen === null ? known : `${known}, calls itself "${chosen}"`;
 }
 
+/**
+ * The request behind `/approvals/<id>`, when this person may open it now: the one check of that page, and of the note page that sends an approver there. It
+ * opens nothing of the version.
+ */
+export async function requestFor(ctx: PageCtx, id: string): Promise<{ ref: VersionRef; permit: PagePermit; proposalRef: string } | null> {
+  const ref = isVersionId(id) ? (await ctx.versionRefs([id]))[0] : undefined;
+  const permit = ref ? await checkVersionForPage(ctx, ref, "approve") : null;
+  if (!ref || !permit) return null;
+  const proposal = (await ctx.client.query<{ ref: string }>("select ref from proposals where version_id = $1 and state = 'open'", [id])).rows[0];
+  return proposal ? { ref, permit, proposalRef: proposal.ref } : null;
+}
+
 const unavailablePage = (reply: FastifyReply): FastifyReply => sendHtml(reply, 503, page("Unavailable", html`<h1>Unavailable</h1><p>Try again in a few minutes.</p>`));
 const noLongerPage = (reply: FastifyReply): FastifyReply =>
   sendHtml(reply, 409, page("No longer available", html`<h1>No longer available</h1><p>This version can no longer be confirmed from this page. Nothing was changed.</p><p><a href="/approvals">Back to the queue</a></p>`));
@@ -247,14 +259,14 @@ export function registerApprovals(app: FastifyInstance, deps: ApprovalDeps): voi
           if (!(e instanceof InvalidCursor)) throw e;
           // The band takes connections of its own: the page's connection goes back to the pool first.
           await ctx.abort().catch(() => undefined);
-          return sendHtml(reply, 200, page("Approvals", html`<h1>Waiting for approval</h1>
+          return sendHtml(reply, 200, page("Approvals", html`<h1>Waiting for you</h1>
 <p role="status">This page of the list is out of date. Start again from the first page.</p>
 <p><a href="${queueHref(f)}">First page</a></p>`, { shell: await shellFor(reply, session.handle, "approvals", issueCsrf(reply)) }));
         }
       }
       const set = permitted(ctx, f);
       const total = Number((await ctx.client.query<{ n: string }>(`select count(*) as n from item_versions v where ${set.where}`, set.params)).rows[0]?.n ?? 0);
-      // The band counts everything waiting for this person, whatever filter the list wears. Counted here, while the page's transaction still holds its settings.
+      // Every version waiting for this person, whatever filter the list wears. Counted here, while the page's transaction still holds its settings.
       const waiting = f.scope === null && f.agent === null ? total : Number((await ctx.client.query<{ n: string }>(`select count(*) as n from item_versions v where ${all.where}`, all.params)).rows[0]?.n ?? 0);
       const toRef = (r: QueueRow): VersionRef => ({ id: r.id, scopeId: r.scope_id, status: r.status, writerHandle: r.writer_handle, targetScopeId: r.target_scope_id });
       const bodies = new Map<string, ItemBody>();
@@ -333,6 +345,9 @@ export function registerApprovals(app: FastifyInstance, deps: ApprovalDeps): voi
 <div class="field"><label for="f-order">Order</label> <select id="f-order" name="order">${option("oldest", "Oldest first", f.order)}${option("newest", "Newest first", f.order)}</select></div>
 <button type="submit" class="secondary">Show</button>
 </form>`;
+      const everything = waiting + offered.length;
+      const kinds = offered.length === 0 ? "" : html`<p>${waiting} to approve, <a href="#declassify">${offered.length} to declassify</a>.</p>\n`;
+      const filtered = items.length > 0 && (f.scope !== null || f.agent !== null) ? html`<p>${total} to approve with this filter.</p>\n` : "";
       const first = shown[0];
       const last = shown[shown.length - 1];
       const prev = filled.earlier && first ? html`<a href="${queueHref(f, sealPageCursor(tools.keys, clock, binding, { dir: "before", pos: [first.t, first.id] }))}">Previous page</a> ` : "";
@@ -341,13 +356,13 @@ export function registerApprovals(app: FastifyInstance, deps: ApprovalDeps): voi
       const empty =
         f.scope !== null
           ? html`<p>Nothing is waiting for you in ${show(names.get(f.scope) ?? "this scope")}. <a href="/approvals">Show all my scopes.</a></p>`
-          : html`<p>Nothing is waiting for you.</p>`;
-      // The band takes connections of its own: the page's connection goes back to the pool first. Its number is the queue of versions the page lists first;
-      // the requests to declassify below are a separate list and are not in it.
+          : html`<p>${offered.length > 0 ? "Nothing to approve." : "Nothing is waiting for you."}</p>`;
+      // The band takes connections of its own: the page's connection goes back to the pool first. Its number, the one of the heading and the one
+      // of Home are the same: every version to approve and every request to declassify, whatever filter the list wears.
       await ctx.abort().catch(() => undefined);
-      const shell = await shellFor(reply, session.handle, "approvals", issueCsrf(reply), { approvals: waiting });
-      sendHtml(reply, 200, page("Approvals", html`<h1>Waiting for approval: ${String(total)}</h1>
-${doneLine(req.query)}${markerNote(markers)}${filterForm}
+      const shell = await shellFor(reply, session.handle, "approvals", issueCsrf(reply), { approvals: everything });
+      sendHtml(reply, 200, page("Approvals", html`<h1>Waiting for you: ${everything}</h1>
+${kinds}${filtered}${doneLine(req.query)}${markerNote(markers)}${filterForm}
 ${items.length === 0 ? empty : html`<h2 class="visually-hidden">Proposals</h2>
 <ul class="queue">
 ${items}
@@ -355,7 +370,7 @@ ${items}
 <p class="pager">${prev}${next}</p>`}${
         requests.length === 0
           ? ""
-          : html`<h2 class="section">Requests to declassify</h2>
+          : html`<h2 class="section" id="declassify">Requests to declassify</h2>
 <ul class="links">
 ${requests.map((r) => html`<li><a href="${declassPath(r.id)}">Content of <bdi>${show(names.get(r.recordedScopeId) ?? "a scope")}</bdi>, proposed for <bdi>${show(names.get(r.targetScopeId) ?? "another scope")}</bdi></a></li>`)}
 </ul>${offered.length > requests.length ? html`\n<p><a href="/declassifications">All requests to declassify</a></p>` : ""}`
@@ -382,20 +397,18 @@ ${requests.map((r) => html`<li><a href="${declassPath(r.id)}">Content of <bdi>${
     if (!ctx) return reply;
     let later: () => Promise<void> = async () => undefined;
     try {
-      const ref = (await ctx.versionRefs([id]))[0];
-      const permit = ref ? await checkVersionForPage(ctx, ref, "approve") : null;
-      if (!ref || !permit) return notFoundPage(reply);
-      const opened = await open(ctx, [permit]);
+      const request = await requestFor(ctx, id);
+      if (!request) return notFoundPage(reply);
+      const opened = await open(ctx, [request.permit]);
       later = opened.later;
       const body = opened.bodies.get(id);
       const meta = (await loadVersionMeta(ctx.client, [id]))[0];
-      const proposal = (await ctx.client.query<{ ref: string }>("select ref from proposals where version_id = $1 and state = 'open'", [id])).rows[0];
-      if (!body || !meta || !proposal) return notFoundPage(reply);
+      if (!body || !meta) return notFoundPage(reply);
       const { view, confirmable } = await versionView(ctx, meta, body);
-      await commitPageReads(ctx, [ref], "content");
+      await commitPageReads(ctx, [request.ref], "content");
       const csrf = issueCsrf(reply);
       await ctx.abort().catch(() => undefined);
-      return sendHtml(reply, 200, page("Approval", html`${steppedLine(req.query, confirmable ? "Now choose Confirm and publish, or Reject." : "Now choose Reject.")}${view(csrf, proposal.ref)}`, { shell: await shellFor(reply, session.handle, "approvals", csrf) }));
+      return sendHtml(reply, 200, page("Approval", html`${steppedLine(req.query, confirmable ? "Now choose Confirm and publish, or Reject." : "Now choose Reject.")}${view(csrf, request.proposalRef)}`, { shell: await shellFor(reply, session.handle, "approvals", csrf) }));
     } catch (e) {
       deps.log?.(`approval page unavailable: ${e instanceof Error ? e.constructor.name : "unexpected"}`);
       return unavailablePage(reply);

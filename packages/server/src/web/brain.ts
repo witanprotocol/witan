@@ -9,7 +9,7 @@ import { registerLists } from "./brain-lists.js";
 import { registerLinks } from "./brain-links.js";
 import { registerNote } from "./brain-note.js";
 import { registerSearch } from "./brain-search.js";
-import { BrainPages, nameOf, partRow, placePath, placesOf, readersOf, searchForm, type BrainDeps } from "./brain-page.js";
+import { BrainPages, nameOf, partRow, placePath, placesOf, readersOf, searchForm, searchStopped, type BrainDeps } from "./brain-page.js";
 import { html } from "./html.js";
 
 export function registerBrain(app: FastifyInstance, deps: BrainDeps): void {
@@ -20,7 +20,7 @@ export function registerBrain(app: FastifyInstance, deps: BrainDeps): void {
   registerLinks(app, pages);
 
   // Home (REQ-BRAIN-004): numbers and links. Nothing of a version is opened, so nothing is recorded, and the page works while no read can be recorded.
-  pages.route(app, "GET", "/brain", "home", async ({ ctx, session }) => {
+  pages.route(app, "GET", "/brain", "home", async ({ ctx, session }, req) => {
     const places = await placesOf(pages, ctx);
     const { rows } = await ctx.client.query<{ scope_id: string; n: number; pending: number; returned: number }>(
       `select v.scope_id, count(*)::int as n, (count(*) filter (where v.status = 'pending'))::int as pending,
@@ -47,7 +47,7 @@ export function registerBrain(app: FastifyInstance, deps: BrainDeps): void {
       title: "Brain",
       body: (csrf) => html`<h1>Brain</h1>
 <p class="lede">Notes that you and your colleagues saved with your AI apps. You see only the notes you may read.</p>
-${searchForm(csrf)}
+${searchStopped(req) ? html`<p role="status">You were signed out before your search ran. Please search again.</p>\n` : ""}${searchForm(csrf)}
 ${empty ? html`<div class="start"><p><strong>No notes for you to read yet.</strong> Notes are written by the AI apps that people connect to Witan. ${admin ? html`You decide which apps may do what under <a href="/admin">Administration</a>.` : html`Ask your admin how to connect yours. Then tell it, for example: "Save this in Witan".`}</p></div>\n` : ""}<ul class="parts" role="list">
 ${approves ? html`${partRow("/approvals", html`Waiting for you`, waiting, html`Requests that need your decision`, waiting > 0, "request")}\n` : ""}${partRow("/brain/mine", html`Mine`, mine?.n ?? 0, html`Notes you wrote that are not shared${why.length > 0 ? `: ${why.join(", ")}` : ""}`)}
 ${places.map((p) => html`${partRow(placePath(p.id), nameOf(p.name), count.get(p.id)?.n ?? 0, html`${readersOf(p)} can read these`)}\n`)}</ul>`,

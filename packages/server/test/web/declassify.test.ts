@@ -690,7 +690,14 @@ describe("the declassification page", () => {
     it("controls: a list records nothing; the approval page records the proposal alone; a writer's own request records what the page shows, as read", async () => {
       const { id, src } = await laundering();
       expect((await carol.req("GET", "/declassifications")).body).toContain("Requests to declassify: 1");
-      expect((await carol.req("GET", "/approvals")).body).toContain("Requests to declassify");
+      // One number everywhere: Home, the band and the top of the page count both kinds, and the page says which is which (BRAIN-4).
+      const queue = (await carol.req("GET", "/approvals")).body;
+      expect(queue).toContain('<h1>Waiting for you: 1</h1>\n<p>0 to approve, <a href="#declassify">1 to declassify</a>.</p>');
+      expect(queue).toContain('<h2 class="section" id="declassify">Requests to declassify</h2>');
+      expect(queue).toContain('Approvals <span class="count">1</span>');
+      expect(queue).toContain("<p>Nothing to approve.</p>");
+      expect(queue).not.toContain("Nothing is waiting for you");
+      expect((await carol.req("GET", "/brain")).body).toMatch(/Waiting for you<\/strong> <span class="num strong"><b>1</);
       expect(await entries(a.e.w.carol)).toEqual([]);
       expect((await confirm(carol, (await requirement(id, fin())).id)).statusCode).toBe(303);
       const dave = await a.browserFor(a.admin);

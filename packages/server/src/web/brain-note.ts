@@ -2,15 +2,15 @@
 // Copyright 2026 The Witan Authors
 // One note of the Brain pages (REQ-BRAIN-011): where it is and who can read it, the note in full, and what the server knows about it. Read only.
 import type { FastifyInstance } from "fastify";
-import { checkVersionsForBrain, commitBrainReads } from "../authz/page.js";
+import { checkVersionsForBrain, commitBrainReads, establishPageContext } from "../authz/page.js";
 import { loadVersionMeta, type VersionMeta } from "../items/store.js";
-import { worseLevel } from "./approval.js";
+import { requestFor, worseLevel } from "./approval.js";
 import { linksHtml, loadLinks, titlesOf } from "./brain-links.js";
-import { backTo, ICONS, nameOf, personName, placePath, placesOf, type BrainPages } from "./brain-page.js";
+import { ICONS, nameOf, personName, placePath, placesOf, type BrainPages, type BrainRequest } from "./brain-page.js";
 import { MAY_WAIT_LONGER, openTitles } from "./brain-rows.js";
 import { CHOSEN_MARK_APP, html, markerNote, nameBlock, showText, titleHtml, written, type Html } from "./html.js";
 import { DATES_LINE } from "./layout.js";
-import { isVersionId } from "./refs.js";
+import { isVersionId, versionPath } from "./refs.js";
 import { dateText } from "./time.js";
 
 /** What an admin decided about an app, as anyone may read it. */
@@ -72,12 +72,32 @@ function approver(meta: VersionMeta, viewer: string): string {
   return personName(meta.approverHandle, viewer, same ? "The same colleague" : meta.writerHandle === viewer ? "A colleague" : "Another colleague");
 }
 
+/**
+ * A note this person may not read here: whoever may approve it now is sent to the request, everyone else gets the one "not found". It asks what
+ * `/approvals/<id>` asks, for a steward of any place whatever the ID names, so neither the answer nor the work tells anyone else that a note exists. Nothing is
+ * opened or recorded.
+ */
+async function notReadable(b: BrainPages, { ctx, session }: BrainRequest, id: string): Promise<{ goTo: string } | null> {
+  if (ctx.stewardScopes.length === 0) return null;
+  // This connection hides the waiting notes of others by design, so the question takes one of its own; this one goes back to the pool first.
+  await ctx.abort();
+  const asSteward = await establishPageContext(b.deps.tools.context, session.handle, session.id);
+  try {
+    return (await requestFor(asSteward, id)) === null ? null : { goTo: versionPath(id) };
+  } finally {
+    await asSteward.abort();
+  }
+}
+
+/** The way from a note to its place. It names the place and does not say "back": the person may have come from a search or a further page. */
+const toPlace = (href: string, name: Html | string): Html => html`<p class="back"><a href="${href}"><span>${name}</span></a></p>`;
+
 export function registerNote(app: FastifyInstance, b: BrainPages): void {
   b.route(app, "GET", "/brain/notes/:id", "note", async (r, req) => {
     const { ctx } = r;
     const id = (req.params as { id: string }).id;
     const ref = isVersionId(id) ? (await ctx.versionRefs([id]))[0] : undefined;
-    if (!ref || (await checkVersionsForBrain(ctx, [ref])).length === 0) return null;
+    if (!ref || (await checkVersionsForBrain(ctx, [ref])).length === 0) return notReadable(b, r, id);
     const body = (await openTitles(b, r, [ref])).get(id);
     const meta = (await loadVersionMeta(ctx.client, [id]))[0];
     if (!body || !meta) return null;
@@ -128,7 +148,7 @@ export function registerNote(app: FastifyInstance, b: BrainPages): void {
     const asked = !own || meta.status === "pending";
     return {
       title: "Note",
-      body: () => html`${own ? backTo("/brain/mine", "Mine") : backTo(placePath(meta.scopeId), place)}
+      body: () => html`${own ? toPlace("/brain/mine", "Mine") : toPlace(placePath(meta.scopeId), place)}
 ${markerNote(markers)}<h1 class="title">${title}</h1>
 <div class="where">
 ${where}

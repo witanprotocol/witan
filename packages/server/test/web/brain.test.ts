@@ -4,7 +4,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 import { ReadAudit } from "../../src/items/read-audit.js";
 import { HUMAN_PAGES } from "../../src/web/pages.js";
 import { startApprovalEnv, type ApprovalEnv } from "../helpers/approval.js";
-import type { Browser } from "../helpers/factors.js";
+import { Browser } from "../helpers/factors.js";
 
 // The Brain pages, read only (spec/brain-page.md REQ-BRAIN-001 to 017; TC-LEAK-088, 089, 091 to 093, 095 to 097, 101, 104 to 109, TC-POIS-063). The world of
 // `helpers/authz.ts`: alice, carol and erin in Finance, bob and hana in People, carol the steward of Finance, everyone in the org.
@@ -443,6 +443,21 @@ describe("the Brain pages", () => {
       expect(text((await get(alice, at)).body)).toBe(gone);
     });
 
+    it("a search stopped by sign-in is not kept: Home says that it did not run, and never what it was; another site's link shows no such line", async () => {
+      const stopped = "You were signed out before your search ran. Please search again.";
+      const signedOut = new Browser(() => a.app);
+      const res = await signedOut.req("POST", "/brain/search", { q: "zebra", csrf: "x" }, own);
+      const to = new URL(res.headers["location"] as string, "https://witan.example").searchParams.get("return_to") ?? "";
+      expect([res.statusCode, res.headers["location"]]).toEqual([303, expect.not.stringContaining("zebra")]);
+      const page = await signedOut.req("GET", res.headers["location"] as string, undefined, own);
+      expect(page.body).toContain(`name="return_to" value="${to}"`);
+      const home = text((await get(alice, to)).body);
+      expect(home).toContain(stopped);
+      expect(home).not.toContain("zebra");
+      expect(text((await get(alice, to, { "sec-fetch-site": "cross-site" })).body)).not.toContain(stopped);
+      expect(text((await get(alice, "/brain")).body)).not.toContain(stopped);
+    });
+
     it("a session that ends while the search is prepared gets no title", async () => {
       await shared(w().scopes.fin, "Zebra list");
       const at = (await send(alice, { q: "zebra" })).headers["location"] as string;
@@ -490,7 +505,7 @@ describe("the Brain pages", () => {
       expect(/<title>([^<]*)/.exec(res.body)?.[1]).toBe("Note - Witan");
       expect(res.body).toContain("Plan &#60;b&#62;x&#60;/b&#62;");
       // The number is for every field, the web sources included, and comes before the first of them (TC-POIS-066).
-      expect(t).toMatch(/^Back to Finance The content below holds 4 invisible characters/);
+      expect(t).toMatch(/^Finance The content below holds 4 invisible characters/);
       expect(res.body.match(/class="marker"/g)).toHaveLength(4);
       expect(t).toContain("In Finance Everyone in Finance can read it.");
       expect(t).toContain("All of the text [U+200B]");
@@ -548,9 +563,22 @@ describe("the Brain pages", () => {
       expect(text((await get(alice, note(back))).body)).toMatch(/Only you can see this Returned to you on 2 December\. Not shared\. Alice got back text Written by You Review No one has approved it for sharing/);
       const random = await get(alice, note("iv_00000000000000000000000000"));
       expect(random.statusCode).toBe(404);
-      for (const who of [w().carol, w().bob, a.admin]) {
+      const read = await audited();
+      // Who may approve it now is sent to the request; that says no title and records nothing. Everyone else gets the answer of a random reference, the
+      // steward too while a declassification is open.
+      const carol = await a.browserFor(w().carol);
+      for (const headers of [own, { "sec-fetch-site": "cross-site" }]) {
+        const sent = await get(carol, note(asked), headers);
+        expect([sent.statusCode, sent.headers["location"], sent.headers["cache-control"], sent.body]).toEqual([303, `/approvals/${asked}`, "private, no-store", ""]);
+      }
+      expect((await get(carol, note(asked), { ...own, "sec-purpose": "prefetch" })).headers["location"]).toBeUndefined();
+      expect([await logged(w().carol), await audited()]).toEqual([[], read]);
+      expect((await get(carol, `/approvals/${asked}`)).statusCode).toBe(200);
+      const [steward, source] = [w().carol, a.hana];
+      await pool().query("delete from readlog.entries where person_handle = $1", [steward]);
+      for (const [who, ids] of [[steward, [blocked, back]], [source, [asked, blocked, back]], [w().bob, [asked, back]], [a.admin, [asked, back]]] as const) {
         const browser = await a.browserFor(who);
-        for (const id of [asked, back]) {
+        for (const id of ids) {
           const res = await get(browser, note(id));
           expect([res.statusCode, res.body]).toEqual([404, random.body]);
         }

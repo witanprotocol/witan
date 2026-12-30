@@ -37,7 +37,7 @@ export interface BrainView {
   status?: number;
 }
 
-/** An address of these pages to go to instead. */
+/** An address of this server to go to instead. */
 export interface BrainGoTo {
   goTo: string;
 }
@@ -49,6 +49,11 @@ export interface BrainRequest {
   /** Work for after the page's connection went back: the records of integrity failures. */
   laters: Array<() => Promise<void>>;
 }
+
+/** Home, after a search that sign-in stopped: the only form of these pages. The text is not kept, so Home says that the search did not run (REQ-BRAIN-007). */
+const SEARCH_STOPPED = `${HOME}?search=stopped`;
+/** Whether Home was reached that way; a link of another site does not show the line. */
+export const searchStopped = (req: FastifyRequest): boolean => req.url === SEARCH_STOPPED && isOwnNavigation(req);
 
 export class BrainPages {
   readonly open: PageOpener;
@@ -81,7 +86,7 @@ export class BrainPages {
     if (kind === "list" && req.method === "GET" && !isOwnNavigation(req)) return reply.code(303).header("location", HOME).send();
     if (kind !== "home" && isBackground(req)) return notOpenedPage(reply);
     const signedIn = (): Promise<PageSession | null> => this.deps.sessions.getPageSession(req.cookies[SESSION_COOKIE] ?? "");
-    const toSignin = (): FastifyReply => reply.code(303).header("location", `/signin?return_to=${encodeURIComponent(req.method === "GET" ? req.url : HOME)}`).send();
+    const toSignin = (): FastifyReply => reply.code(303).header("location", `/signin?return_to=${encodeURIComponent(req.method === "GET" ? req.url : SEARCH_STOPPED)}`).send();
     const session = await signedIn();
     if (!session) return toSignin();
     if (req.method === "POST" && !csrfOk(req)) return forbiddenPage(reply);

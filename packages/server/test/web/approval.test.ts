@@ -80,7 +80,7 @@ describe("the approval page", () => {
       try {
         await a.proposal({ target: other, title: "People note" });
         const filtered = await carol.req("GET", `/approvals?scope=${a.e.w.scopes.fin}`);
-        expect(filtered.body).toContain("<h1>Waiting for approval: 1</h1>");
+        expect(filtered.body).toContain("<h1>Waiting for you: 2</h1>\n<p>1 to approve with this filter.</p>");
         expect(filtered.body).toContain('<a href="/approvals" aria-current="page">Approvals <span class="count">2</span></a>');
       } finally {
         await pool().query("delete from scope_stewards where scope_id = $1 and person_id = (select id from persons where person_handle = $2)", [other, a.e.w.carol]);
@@ -812,7 +812,7 @@ describe("the approval page", () => {
       await a.proposal({ title: "Elsewhere", target: a.e.w.scopes.other });
       const p1 = await carol.req("GET", "/approvals");
       expect(p1.statusCode).toBe(200);
-      expect(p1.body).toContain("Waiting for approval: 27");
+      expect(p1.body).toContain("Waiting for you: 27");
       expect(titles(p1.body)).toHaveLength(25);
       expect(p1.body).not.toContain("Previous page");
       expect(p1.body).not.toContain("Waiting one");
@@ -832,7 +832,7 @@ describe("the approval page", () => {
       const ids = await many(26);
       await pool().query("update item_versions set body = set_byte(body, 20, get_byte(body, 20) # 255) where id = $1", [ids[1]]);
       const p1 = await carol.req("GET", "/approvals");
-      expect(p1.body).toContain("Waiting for approval: 26");
+      expect(p1.body).toContain("Waiting for you: 26");
       expect(titles(p1.body)).toHaveLength(25);
       expect(titles(p1.body)).not.toContain("Q01");
       expect(p1.body).toContain("This is the last page.");
