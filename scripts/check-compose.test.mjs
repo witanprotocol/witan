@@ -35,6 +35,21 @@ test("the Postgres image is pinned once, in compose.yaml, which Dependabot track
   assert.match(compose, /^\s+image: pgvector\/pgvector:\d[^\s]*$/m);
 });
 
+// `pg_dump` refuses a server newer than itself, so the image's tools and the database move together (Dependabot groups both files).
+test("the image takes its PostgreSQL tools from the same pgvector release and major version as the database", () => {
+  const dockerfile = readFileSync(fileURLToPath(new URL("../packages/server/Dockerfile", import.meta.url)), "utf8");
+  const db = /^\s+image: (pgvector\/pgvector:\S+)$/m.exec(compose)[1];
+  assert.equal(/^FROM (pgvector\/pgvector:\S+) AS pgtools$/m.exec(dockerfile)?.[1], `${db}-trixie`);
+  const major = /-pg(\d+)$/.exec(db)[1];
+  assert.deepEqual([...new Set([...dockerfile.matchAll(/postgresql(?:\/|-client-)(\d+)/g)].map((m) => m[1]))], [major]);
+});
+
+test("backups go to a folder outside the database volume that git ignores", () => {
+  const witan = compose.split(/\n {2}witan:\n/)[1].split(/\n {2}\w+:\n/)[0];
+  assert.match(witan, /^\s+- \$\{WITAN_BACKUPS_DIR:-\.\/backups\}:\/backups$/m);
+  assert.match(readFileSync(fileURLToPath(new URL("../.gitignore", import.meta.url)), "utf8"), /^deploy\/compose\/backups\/$/m);
+});
+
 test("the app service has a health check on /healthz, so `up --wait` means ready (fix round 3, item 6)", () => {
   const witan = compose.split(/\n {2}witan:\n/)[1].split(/\n {2}\w+:\n/)[0];
   assert.match(witan, /^\s+healthcheck:$/m);

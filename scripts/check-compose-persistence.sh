@@ -12,6 +12,7 @@ export COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME:-witan-persist-check}"
 # Its own secrets folder, so the check never reads or replaces the key file of a real stack.
 WITAN_SECRETS_DIR="$(mktemp -d)"
 export WITAN_SECRETS_DIR
+export WITAN_BACKUPS_DIR="$WITAN_SECRETS_DIR/backups"
 export WITAN_PORT="${CHECK_PORT:-3102}"
 export WITAN_PUBLIC_BASE_URL="http://localhost:${WITAN_PORT}"
 DC="docker compose"

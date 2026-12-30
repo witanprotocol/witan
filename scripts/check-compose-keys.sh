@@ -16,6 +16,7 @@ export WITAN_PORT="${CHECK_PORT:-3103}"
 export WITAN_PUBLIC_BASE_URL="http://localhost:${WITAN_PORT}"
 WITAN_SECRETS_DIR="$(mktemp -d)"
 export WITAN_SECRETS_DIR
+export WITAN_BACKUPS_DIR="$WITAN_SECRETS_DIR/backups"
 KEY="$WITAN_SECRETS_DIR/witan-kek"
 DC="docker compose"
 

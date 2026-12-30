@@ -84,6 +84,8 @@ services:
     user: "${WITAN_UID:-1000}"
     volumes:
       - ${WITAN_SECRETS_DIR:-./secrets}:/run/secrets:ro
+      # Where `witan backup` writes its sealed files: a folder outside the database volume, writable by the service user (docs/operators.md, "Backups").
+      - ${WITAN_BACKUPS_DIR:-./backups}:/backups
     # No core dumps (REQ-CRYPT-027), and no swap beyond memory: a swapped page can hold key material.
     ulimits:
       core: 0
@@ -97,6 +99,10 @@ services:
       WITAN_APP_DB_PASSWORD: ${WITAN_APP_DB_PASSWORD:-witan-app-local-dev}
       WITAN_INDEXER_DB_PASSWORD: ${WITAN_INDEXER_DB_PASSWORD:-witan-indexer-local-dev}
       WITAN_PUBLIC_BASE_URL: ${WITAN_PUBLIC_BASE_URL:-http://localhost:3000}
+      # The PUBLIC key `witan backup` seals to (age1...); its private key never belongs on this host. Empty: `witan backup` refuses to run.
+      WITAN_BACKUP_RECIPIENT: ${WITAN_BACKUP_RECIPIENT:-}
+      # How many days a keyring backup may exist (REQ-CRYPT-061): 30 by default, at most 90.
+      WITAN_ERASURE_BOUND_DAYS: ${WITAN_ERASURE_BOUND_DAYS:-30}
       # Empty by default: the plain localhost stack has no proxy in front, so the connection's own address is the client. With the Caddy file (compose.caddy.yaml), it gives
       # Caddy one fixed address and sets this to exactly that address, never a whole range: only that address may say who the client is (X-Forwarded-For). Without
       # it every sign-in would come from the proxy's address and share one source limit (REQ-SEC-062). The tunnel profile connects from another address and is
