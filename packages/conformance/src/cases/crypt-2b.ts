@@ -4,10 +4,14 @@
 // transitions leave the version readable. Needs clock control, storage access and the test-mode step faults of Task 16 (`after_new_wrap`, `after_state_commit`,
 // `before_old_wrap_removal`, `sweep_after_read`; modes `error`, `exit`, `hold`). The harness realises "advance the clock past the grace" by ageing the wraps of the
 // data key (`wrapAgeSeconds`), then runs one sweep pass through `sweepOnce`. Each run proposes its own version, so no run depends on another's leftovers.
+// TC-CRYPT-023 (a) and (b) are here too, because they need carol's page session: the read audit, read with `witan read-audit` in the server's container.
 // TC-CRYPT-033 (a) to (c) change `account_records` by storage access and need the table layout of the server branch: they are written after the merge (Task 17 step 3).
+import { createHash } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it, beforeEach } from "vitest";
 import type { Browser } from "../pages.js";
 import { propose, queueLists, rejectOnPage, stateOf, stepUpAccepted, versionPage, type Proposed } from "./approval-support.js";
+import { canary } from "../fixture.js";
+import { grep } from "../grep.js";
 import { fixtureSanity, getItem, itemIdOf, randomId } from "./leak.js";
 import { notBuilt } from "./support.js";
 import { expectNxEq, type World } from "./world.js";
@@ -206,5 +210,142 @@ export function crypt2bCases(w: World): void {
       expect(state, "PF is committed as pending with target S-fin").toBe("pending");
       expect((await a.inspect(p.itemId)).fields["target_scope_id"]).toBe(w.scope("S-fin"));
     }, 300_000);
+  });
+
+  describe("TC-CRYPT-023 the read audit", () => {
+    interface ReadLine {
+      record_id: string;
+      damaged?: boolean;
+      time: string;
+      person: string;
+      agent: string | null;
+      session: string;
+      versions: { id: string; shown: string }[];
+      day: string;
+      key_id: string;
+    }
+    const command = async (...args: string[]): Promise<{ code: number; text: string; lines: ReadLine[] }> => {
+      const r = await a.operator("witan", ["read-audit", ...args]);
+      return { code: r.code, text: r.stdout, lines: r.stdout.split("\n").filter((l) => l !== "").map((l) => JSON.parse(l) as ReadLine) };
+    };
+    /** The two records of run (a), for run (b). */
+    let kept: { ids: string[]; keyIds: string[] } | undefined;
+    const DAY = 24 * 3600_000;
+    const dayText = (d: Date): string => d.toISOString().slice(0, 10);
+
+    beforeAll(async () => {
+      await w.ensure();
+      await fixtureSanity(w, "start");
+    }, 240_000);
+    afterAll(async () => {
+      await a.clearFaults();
+      await a.resetTime();
+      w.forget();
+      await fixtureSanity(w, "end");
+    }, 120_000);
+
+    it("TC-CRYPT-023 (a) one sealed record for each request that opened a version, read only by the local operator; a changed row is damaged; without a record nothing is given out", { timeout: 300_000 }, async () => {
+      // REQ-CRYPT-073, 074, 131, REQ-AUTHZ-043, REQ-AUD-070
+      await w.quiesceReads(600);
+      const [carol, bob] = [await w.handle("carol"), await w.handle("bob")];
+      const f1 = w.items["F1"]!.versionId;
+      const pf = await propose(w, "alice", "S-fin");
+      const b = await session("carol");
+      const known = new Set((await command()).lines.map((l) => l.record_id));
+
+      expect((await getItem(w, "carol", "claude", w.id("F1"))).isError).toBe(false);
+      const page = (await versionPage(b, pf.marker))?.page;
+      expect(page?.text, "carol opens the page of PF").toContain(`Body ${pf.marker}`);
+
+      const mark = Number((await a.sql("item", "select coalesce(max(seq), 0) from audit_records")).trim());
+      const read = await command();
+      expect(read.code).toBe(0);
+      expect((await a.sql("item", `select action || ' ' || actor_kind from audit_records where seq > ${mark}`)).trim(), "reading the records wrote one audit record").toBe("read_audit.read local_operator");
+      const added = read.lines.filter((l) => !known.has(l.record_id));
+      const first = added.filter((l) => l.versions.some((v) => v.id === f1));
+      const second = added.filter((l) => l.versions.some((v) => v.id === pf.versionId && v.shown === "content"));
+      expect([first.length, second.length], "one record for each request").toEqual([1, 1]);
+      const [get, view] = [first[0]!, second[0]!];
+      expect(get).toMatchObject({ person: carol, agent: w.client("claude").clientId, versions: [{ id: f1, shown: "content" }] });
+      expect(view).toMatchObject({ person: carol, agent: null, versions: [{ id: pf.versionId, shown: "content" }] });
+      expect(added.filter((l) => l.versions.some((v) => v.id === pf.versionId && v.shown === "title")).every((l) => l.agent === null && l.session === view.session), "the queue showed titles, under the same page session").toBe(true);
+      expect((await a.sql("item", `select count(*) from page_sessions where id::text = '${view.session}'`)).trim(), "the page session is named by its record ID").toBe("1");
+      for (const l of [get, view]) expect(Math.abs(Date.parse(l.time) - a.serverNow().getTime())).toBeLessThan(5 * 60_000);
+
+      // No title, content, name, cookie value or its hash in any record.
+      const cookies = (b.jar.header() ?? "").split("; ").map((c) => c.slice(c.indexOf("=") + 1)).filter((v) => v.length >= 16);
+      expect(cookies.length, "control: the browser holds a session cookie").toBeGreaterThan(0);
+      const hashes = cookies.flatMap((c) => [createHash("sha256").update(c).digest(), createHash("sha256").update(Buffer.from(c, "base64url")).digest()]);
+      expect(grep(Buffer.from(read.text), [pf.marker, canary("F1").title, canary("F1").body, ...cookies, ...hashes]), "nothing of a note, a name or a cookie").toEqual([]);
+
+      // The stored rows: four clear fields, a day without a time of day, and nothing else readable.
+      const ids = [get.record_id, view.record_id].map((x) => `'${x}'`).join(", ");
+      const stored = await a.sql("item", `select row_to_json(r)::text from read_audit r where record_id in (${ids})`);
+      for (const line of stored.trim().split("\n")) {
+        const row = JSON.parse(line) as Record<string, string>;
+        expect(Object.keys(row).sort()).toEqual(["day", "key_id", "person_handle", "record_id", "sealed"]);
+        expect(row["day"]).toMatch(/^\d{4}-\d\d-\d\d$/);
+      }
+      expect(grep(Buffer.from(stored), [f1, pf.versionId, w.client("claude").clientId, get.session, view.session]), "no version ID, agent or session unencrypted").toEqual([]);
+
+      // Without its own audit record the command writes nothing.
+      const clear = await a.operatorFault("audit_append");
+      try {
+        const refused = await command();
+        expect([refused.code, refused.text]).toEqual([1, ""]);
+      } finally {
+        await clear();
+      }
+
+      // A changed handle and a changed day: both rows are damaged, also when the command is limited to carol.
+      await a.sql("item", `update read_audit set person_handle = '${bob}' where record_id = '${get.record_id}'`);
+      await a.sql("item", `update read_audit set day = day - 1 where record_id = '${view.record_id}'`);
+      const range = ["--from", `${dayText(new Date(Date.parse(`${view.day}T00:00:00Z`) - DAY))}T00:00:00Z`, "--to", `${dayText(new Date(Date.parse(`${view.day}T00:00:00Z`) + 2 * DAY))}T00:00:00Z`];
+      for (const args of [range, [...range, "--person", carol]]) {
+        const r = await command(...args);
+        expect(r.code).toBe(1);
+        expect(r.lines.filter((l) => l.damaged).map((l) => l.record_id)).toEqual(expect.arrayContaining([get.record_id, view.record_id]));
+        expect(r.lines.filter((l) => !l.damaged && l.person === bob && !known.has(l.record_id)), "no read of F1 or PF for bob").toEqual([]);
+      }
+
+      // Every write to the read audit fails: no title, no content, and the tool answers unavailable.
+      const pageUrl = page!.url;
+      await a.fault({ target: "read_audit_write", mode: "error" });
+      try {
+        const got = await getItem(w, "carol", "claude", w.id("F1"));
+        expect(w.code(got)).toBe("unavailable");
+        expect(got.captured.body).not.toContain(canary("F1").title);
+        const under = await b.get(pageUrl);
+        expect(under.status).toBe(503);
+        expect(under.html).not.toContain(pf.marker);
+      } finally {
+        await a.clearFaults();
+      }
+      expect((await b.get(pageUrl)).text, "control: with the fault cleared the page shows the version").toContain(pf.marker);
+      kept = { ids: [get.record_id, view.record_id], keyIds: [get.key_id, view.key_id] };
+    });
+
+    it("TC-CRYPT-023 (b) the records expire after 90 days and their period key a week later", { timeout: 300_000 }, async () => {
+      // REQ-CRYPT-073, 074. The seam runs the retention step at the date its clock shows.
+      expect(kept, "run (a) left its two records").toBeDefined();
+      const { ids, keyIds } = kept!;
+      const rows = async (): Promise<string> => (await a.sql("item", `select count(*) from read_audit where record_id in (${ids.map((x) => `'${x}'`).join(", ")})`)).trim();
+      const keys = async (): Promise<string> => (await a.sql("keyring", `select count(*) from read_audit_period_keys where key_id in (${keyIds.map((x) => `'${x}'`).join(", ")})`)).trim();
+      expect([await rows(), await keys()], "control: before the expiry the records and their key are there").toEqual(["2", "1"]);
+      const read = a.serverNow().getTime();
+      try {
+        await a.setClock(new Date(read + 91 * DAY));
+        expect(await rows(), "at 91 days no record is left").toBe("0");
+        expect((await command()).lines.filter((l) => ids.includes(l.record_id)), "and the command shows none").toEqual([]);
+        await a.setClock(new Date(read + 98 * DAY));
+        expect(await keys(), "at 98 days the period key is gone").toBe("0");
+      } finally {
+        await a.resetTime();
+        w.forget();
+      }
+    });
+
+    notBuilt("TC-CRYPT-023 (a) brain pages", "the Brain pages are not built; the run of (a) in which hana opens the scope list and a note page waits for them");
+    notBuilt("TC-CRYPT-023 (c)", "backups are not built (slice 4)");
   });
 }
