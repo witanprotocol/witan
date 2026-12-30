@@ -29,9 +29,10 @@ import { openScopeNames, type ItemBody } from "../items/sealing.js";
 import { loadVersionMeta, type VersionMeta } from "../items/store.js";
 import type { ToolDeps } from "../tools/shared.js";
 import { externalLink, html, markerNote, nameBlock, showText, titleHtml, written, type Html } from "./html.js";
-import { doneLine, forbiddenPage, notFoundPage, page, sendHtml, steppedLine } from "./layout.js";
+import { doneLine, forbiddenPage, notFoundPage, notOpenedPage, page, sendHtml, steppedLine } from "./layout.js";
 import { pageOpener } from "./page-open.js";
 import { shellFor } from "./shell.js";
+import { HOME, isBackground, isOwnNavigation, isPreload } from "./opened-by.js";
 import { humanRoute } from "./pages.js";
 import { declassPath, isProposalRef, isVersionId, oneValue, versionPath } from "./refs.js";
 import { fillPage, InvalidCursor, openPageCursor, sealPageCursor, type PageCursor } from "./page-cursor.js";
@@ -210,6 +211,10 @@ export function registerApprovals(app: FastifyInstance, deps: ApprovalDeps): voi
   };
 
   humanRoute(app, { method: "GET", path: "/approvals", session: "page" }, async (req, reply) => {
+    // The titles of the queue are recorded, so only the person may open it, as a list of the Brain pages (REQ-BRAIN-009, decision #379).
+    if (isPreload(req)) return notOpenedPage(reply);
+    if (!isOwnNavigation(req)) return reply.code(303).header("location", HOME).send();
+    if (isBackground(req)) return notOpenedPage(reply);
     const session = await sessionOf(req);
     if (!session) return toSignin(req, reply);
     const scope = queryValue(req.query, "scope");
@@ -368,6 +373,7 @@ ${requests.map((r) => html`<li><a href="${declassPath(r.id)}">Content of <bdi>${
   // ---- One version -----------------------------------------------------------------------------------------------------------------------------
 
   humanRoute(app, { method: "GET", path: "/approvals/:id", session: "page" }, async (req, reply) => {
+    if (isPreload(req) || isBackground(req)) return notOpenedPage(reply);
     const session = await sessionOf(req);
     if (!session) return toSignin(req, reply);
     const id = (req.params as { id: string }).id;

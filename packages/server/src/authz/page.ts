@@ -196,8 +196,9 @@ async function userMayRead(c: PageCtx, v: VersionRef, purpose: PagePermit["purpo
  * of them, with the kind `request`, whatever the page is and whichever sources it shows. A source the page shows is recorded as read too when the scope it
  * has now is another one than the snapshot of the proposal holds.
  *
- * `as` is what the page shows of the versions, for the read audit record that the commit writes (REQ-CRYPT-073): one word for all, or a function that says
- * it for each when a page shows the text of one and the title of another.
+ * `as` is what the page shows of the versions, for the read audit record that the commit writes (REQ-CRYPT-073) and for the read log, which records a version
+ * shown by its title alone as `listed` (REQ-SEC-084): one word for all, or a function that says it for each when a page shows the text of one and the title of
+ * another.
  */
 export async function commitPageReads(c: PageCtx, versions: readonly VersionRef[], as: Displayed | ((v: VersionRef) => Displayed)): Promise<void> {
   const requests: ReadEntry[] = [];
@@ -206,9 +207,10 @@ export async function commitPageReads(c: PageCtx, versions: readonly VersionRef[
   }
   const pair = (e: ReadEntry): string => `${e.versionId} ${e.recordedScopeId}`;
   const requested = new Set(requests.map(pair));
-  const reads = versions.map((v): ReadEntry => ({ versionId: v.id, recordedScopeId: recordedScope(v, c.person) })).filter((e) => !requested.has(pair(e)));
+  const shownAs = (v: VersionRef): Displayed => (typeof as === "function" ? as(v) : as);
+  const reads = versions.map((v): ReadEntry => ({ versionId: v.id, recordedScopeId: recordedScope(v, c.person), kind: shownAs(v) === "title" ? "listed" : "read" })).filter((e) => !requested.has(pair(e)));
   await record(c.client, c.person, [...reads, ...requests]);
-  await c.commit(new Map(versions.map((v) => [v.id, typeof as === "function" ? as(v) : as])));
+  await c.commit(new Map(versions.map((v) => [v.id, shownAs(v)])));
 }
 
 /**

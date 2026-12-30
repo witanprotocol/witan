@@ -53,8 +53,8 @@ export class Browser {
   cookieHeader(): string {
     return [...this.jar].map(([k, v]) => `${k}=${v}`).join("; ");
   }
-  /** `headers` stand for what a browser adds by itself (for example `sec-fetch-site`). */
-  async req(method: "GET" | "POST", url: string, form?: Record<string, string>, headers: Record<string, string> = {}): Promise<LightMyRequestResponse> {
+  /** `headers` stand for what a browser adds by itself; when left out, those of a person who follows a link or sends a form of this server. */
+  async req(method: "GET" | "POST", url: string, form?: Record<string, string>, headers: Record<string, string> = { "sec-fetch-site": "same-origin" }): Promise<LightMyRequestResponse> {
     const res = await this.getApp().inject({
       method,
       url,
