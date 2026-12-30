@@ -4,11 +4,13 @@
 // shows titles and records them as listed, a note's page is a read (REQ-BRAIN-012).
 import type { FastifyInstance } from "fastify";
 import { offeredTo } from "../items/declass.js";
+import { registerLists } from "./brain-lists.js";
 import { BrainPages, nameOf, partRow, placePath, placesOf, readersOf, searchForm, type BrainDeps } from "./brain-page.js";
 import { html } from "./html.js";
 
 export function registerBrain(app: FastifyInstance, deps: BrainDeps): void {
   const pages = new BrainPages(deps);
+  registerLists(app, pages);
 
   // Home (REQ-BRAIN-004): numbers and links. Nothing of a version is opened, so nothing is recorded, and the page works while no read can be recorded.
   pages.route(app, "GET", "/brain", "home", async ({ ctx, session }) => {
