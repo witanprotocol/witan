@@ -46,6 +46,7 @@ export async function startApprovalEnv(): Promise<ApprovalEnv> {
   const e = await startToolEnv();
   const pool = e.k.db.pool;
   const audit = await startAuditForTest(e.k);
+  e.audit.current = audit.audit;
   const mk = async (name: string, group: string): Promise<string> => {
     const h = await createTestAccount({ pool, ring: e.ring, keys: e.k.keys, clock: e.k.clock }, { name });
     const id = (await pool.query<{ id: string }>("select id from persons where person_handle = $1", [h])).rows[0]?.id;

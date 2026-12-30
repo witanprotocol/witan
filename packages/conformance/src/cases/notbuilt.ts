@@ -15,4 +15,7 @@ export function notBuiltCases(): void {
   describe("TC-AUTH-035 signing-key rotation and compromise", () => {
     notBuilt("TC-AUTH-035", "signing-key rotation and revocation actions (REQ-SEC-067)");
   });
+  describe("TC-AUTH-062 sign-in through a blocked agent", () => {
+    notBuilt("TC-AUTH-062", "the signed-out comparison (a), the approval posted from an earlier page (c), the code and refresh token from before the block (e) and the unblock page's new host (f) are not automated here; TC-AUTH-054 (h) runs the refusal, access_denied and the reset");
+  });
 }

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
-// Pagination cursors for `brain_search` (REQ-RET-008, 013; REQ-AUTHZ-038; REQ-CRYPT-025). A cursor is an AEAD-sealed record under the day's pagination
+// Pagination cursors for `brain_search` and `brain_list_scopes` (REQ-RET-008, 013; REQ-AUTHZ-038; REQ-CRYPT-025). A cursor is an AEAD-sealed record under the day's pagination
 // key. It holds only the last (score, version ID) and an expiry, and carries no permission: every page recomputes what the caller may read.
 // The person, the agent, the query text and the set of scope_ids are bound through the AAD, so another caller or another query fails to open it.
 import { createHash } from "node:crypto";
@@ -9,7 +9,7 @@ import { CryptoError, open, seal, sealedKeyId } from "../crypto/aead.js";
 import { aad, UnknownLayout } from "../crypto/encoding.js";
 import type { KeyService } from "../crypto/key-service.js";
 
-/** The last result of a page: the next page starts after it. `score` is an integer as a decimal string (reciprocal rank fusion, see query.ts). */
+/** The last result of a page: the next page starts after it. `score` is an integer as a decimal string (reciprocal rank fusion, see query.ts; the place of the scope's kind in a scope list). */
 export interface Position {
   score: string;
   versionId: string;
@@ -22,6 +22,14 @@ export interface CursorBinding {
   /** The `scope_ids` the call gave, or null when it gave none. Order and repeats do not matter. */
   scopeIds: readonly string[] | null;
 }
+
+/** What a cursor of `brain_list_scopes` is bound to: the tool takes no query, and a search for any text can never have the same binding. */
+export interface ScopeListBinding {
+  person: string;
+  agent: string;
+  list: "scopes";
+}
+type AnyBinding = CursorBinding | ScopeListBinding;
 
 /** One error and one message for every kind of bad cursor, so the refusal tells nothing about why (REQ-RET-013 item 3). */
 export class InvalidCursor extends Error {
@@ -37,17 +45,17 @@ const dayOf = (ms: number): number => Math.floor(ms / DAY_MS);
 /** Sorted and without repeats, so `[B, A, A]` and `[A, B]` are the same set (REQ-RET-013 item 1). */
 export const canonicalScopeIds = (ids: readonly string[]): string[] => [...new Set(ids)].sort();
 
-function queryHash(b: CursorBinding): string {
+function queryHash(b: AnyBinding): string {
   return createHash("sha256")
-    .update(JSON.stringify([b.query, b.scopeIds === null ? null : canonicalScopeIds(b.scopeIds)]))
+    .update(JSON.stringify("list" in b ? { list: b.list } : [b.query, b.scopeIds === null ? null : canonicalScopeIds(b.scopeIds)]))
     .digest("hex");
 }
 
-const aadOf = (keys: KeyService, b: CursorBinding, day: number): Buffer =>
+const aadOf = (keys: KeyService, b: AnyBinding, day: number): Buffer =>
   aad("cursor", { org_id: keys.currentOrgId, person_handle: b.person, agent_id: b.agent, query_hash: queryHash(b), day });
 
 /** Seals the cursor for the next page. `ttlMs` is for tests; callers use the default of 15 minutes. */
-export function sealCursor(keys: KeyService, clock: Pick<Clock, "now">, b: CursorBinding, pos: Position, ttlMs = CURSOR_TTL_MS): string {
+export function sealCursor(keys: KeyService, clock: Pick<Clock, "now">, b: AnyBinding, pos: Position, ttlMs = CURSOR_TTL_MS): string {
   const now = clock.now().getTime();
   const day = dayOf(now);
   const payload = Buffer.from(JSON.stringify({ s: pos.score, i: pos.versionId, x: now + ttlMs }), "utf8");
@@ -58,7 +66,7 @@ export function sealCursor(keys: KeyService, clock: Pick<Clock, "now">, b: Curso
  * Opens a cursor for this binding, or throws `InvalidCursor` (never anything more specific). The day comes from the sealed header's key ID, and
  * only today and yesterday are accepted, so a cursor issued at 23:55 still works at 00:05 and the 15 minutes govern.
  */
-export function openCursor(keys: KeyService, clock: Pick<Clock, "now">, b: CursorBinding, token: string): Position {
+export function openCursor(keys: KeyService, clock: Pick<Clock, "now">, b: AnyBinding, token: string): Position {
   const now = clock.now().getTime();
   let sealed: Buffer;
   let keyId: string;

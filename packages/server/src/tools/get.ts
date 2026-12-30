@@ -16,15 +16,15 @@ import { validInput } from "./schemas.js";
 import { establish, renderItems, reporterOf, unchangedOf, type ToolDeps } from "./shared.js";
 import { WIRE_STATUSES } from "./wire.js";
 
-/** A keyring call that failed. Only the class matters: `brainGet` answers `unavailable` for it, and for nothing else after the permit. */
-class KeyringFailure extends Error {
+/** A keyring call that failed. Only the class matters: `brainGet` and `brainReject` answer `unavailable` for it. */
+export class KeyringFailure extends Error {
   constructor(readonly why: unknown) {
     super("");
   }
 }
 
 /** The keyring store with every call turned into `KeyringFailure` when it throws, so a keyring failure can be told from an item store failure. */
-function unavailableOnFailure<R extends object>(ring: R): R {
+export function unavailableOnFailure<R extends object>(ring: R): R {
   return new Proxy(ring, {
     get(target, prop, receiver) {
       const member: unknown = Reflect.get(target, prop, receiver);
