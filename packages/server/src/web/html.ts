@@ -132,16 +132,19 @@ export const nameBlock = (shown: Html): Html => html`<dl class="agent-name"><dt>
  * is shown as text only. The href is the parsed, normalised address, never the original string.
  */
 export function externalLink(uri: string): Html {
-  let u: URL | null = null;
-  // A control or space character anywhere means the address is not one a person typed: no link, and the parser's silent stripping is never relied on.
-  if (![...uri].some((ch) => (ch.codePointAt(0) as number) <= 0x20 || ((ch.codePointAt(0) as number) >= 0x7f && (ch.codePointAt(0) as number) <= 0x9f))) {
-    try {
-      u = new URL(uri);
-    } catch {
-      u = null;
-    }
-  }
+  const href = externalHref(uri);
   const shown = text(uri);
-  if (u && (u.protocol === "https:" || u.protocol === "http:")) return html`<a href="${u.href}" rel="noopener noreferrer">${shown}</a>`;
-  return html`<span class="muted">${shown}</span>`;
+  return href !== null ? html`<a href="${href}" rel="noopener noreferrer">${shown}</a>` : html`<span class="muted">${shown}</span>`;
+}
+
+/** The parsed, normalised address when it may be a link by the rule of `externalLink`, else null. */
+export function externalHref(uri: string): string | null {
+  // A control or space character anywhere means the address is not one a person typed: no link, and the parser's silent stripping is never relied on.
+  if ([...uri].some((ch) => (ch.codePointAt(0) as number) <= 0x20 || ((ch.codePointAt(0) as number) >= 0x7f && (ch.codePointAt(0) as number) <= 0x9f))) return null;
+  try {
+    const u = new URL(uri);
+    return u.protocol === "https:" || u.protocol === "http:" ? u.href : null;
+  } catch {
+    return null;
+  }
 }

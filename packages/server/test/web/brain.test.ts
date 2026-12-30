@@ -163,7 +163,7 @@ describe("the Brain pages", () => {
     });
 
     it("opened by another site or by a browser that does not say, it is Home; asked for by a preload, an error; nothing is recorded (TC-LEAK-096)", async () => {
-      await shared(w().scopes.org, "Org one");
+      const id = await shared(w().scopes.org, "Org one");
       const lists = [...HUMAN_PAGES.values()].filter((p) => p.path.startsWith("/brain/") && p.method === "GET" && p.path !== "/brain/notes/:id").map((p) => p.path.replace(":id", w().scopes.org));
       for (const url of lists) {
         for (const h of [{}, { "sec-fetch-site": "cross-site" }, { "sec-fetch-site": "same-site" }] as Record<string, string>[]) {
@@ -171,7 +171,7 @@ describe("the Brain pages", () => {
           expect([res.statusCode, res.headers["location"]], `${url} ${JSON.stringify(h)}`).toEqual([303, "/brain"]);
         }
       }
-      for (const url of lists) {
+      for (const url of [...lists, `/brain/notes/${id}`]) {
         for (const h of [{ "sec-purpose": "prefetch" }, { "sec-purpose": "prefetch;prerender" }, { purpose: "prefetch" }] as Record<string, string>[]) {
           const res = await get(alice, url, { ...own, ...h });
           expect([res.statusCode, res.body.includes("Org one")], `${url} ${JSON.stringify(h)}`).toEqual([403, false]);
@@ -296,6 +296,53 @@ describe("the Brain pages", () => {
       expect(second.body).not.toContain("Next page");
       expect(new Set([first, second].flatMap((x) => x.body.match(/\/brain\/notes\/[^"]+/g) ?? [])).size).toBe(27);
       for (const form of [{ q: "zebras", scope: "" }, { q: "zebra", scope: w().scopes.fin }]) expect(text((await search(alice, { cursor, ...form })).body)).toContain("This page of the list is out of date");
+    });
+  });
+
+  const note = (id: string) => `/brain/notes/${id}`;
+
+  describe("a note (REQ-BRAIN-011)", () => {
+    it("shows the note in full with where it is, who wrote and approved it, and the app with its chosen name last; one read is recorded", async () => {
+      const id = await a.e.put({ scope: w().scopes.fin, kind: "group", status: "published", writer: w().bob, title: "Plan <b>x</b>", content: "All of the text\u200b", label: "handbook", agent: { clientId: "https://app.example/client", level: "A3", name: "Allowed by your admin" } });
+      await pool().query("insert into version_events (version_id, event, actor_handle) values ($1, 'write', $2), ($1, 'propose', $2), ($1, 'reject', $3), ($1, 'approve', $3)", [id, w().bob, w().carol]);
+      const res = await get(alice, note(id));
+      const t = text(res.body);
+      expect(res.headers["cache-control"]).toBe("private, no-store");
+      expect(/<title>([^<]*)/.exec(res.body)?.[1]).toBe("Note - Witan");
+      expect(res.body).toContain("Plan &#60;b&#62;x&#60;/b&#62;");
+      expect(t).toContain("In Finance Everyone in Finance can read it. The content below holds 1 invisible character");
+      expect(t).toContain("All of the text [U+200B]");
+      expect(t).toContain("Written by bob");
+      expect(t).toContain("Label handbook");
+      expect(t).toMatch(/History Written \d+ \w+ Approved \d+ \w+ Written through An AI app at app\.example/);
+      for (const hidden of ["Sent for approval", "Returned", "steward", "scope"]) expect(t).not.toContain(hidden);
+      expect(t).toMatch(/Warning: another program on the computer it runs on could claim to be it\. .* Name chosen by the agent Allowed by your admin$/);
+      expect(await logged()).toEqual([`${id} ${w().scopes.fin} read`]);
+      expect(await audited()).toBe(1);
+    });
+
+    it("the person's own notes: waiting says the fixed line, returned says when and gives no cause, and nobody else opens them (TC-LEAK-093, 104)", async () => {
+      const asked = await a.proposal({ title: "Alice asks" });
+      const blocked = await a.proposal({ title: "Alice asks too", requires: [w().scopes.other] });
+      const back = await mine("Alice got back");
+      await returned(back);
+      const texts = await Promise.all([asked, blocked].map(async (id) => text((await get(alice, note(id))).body).replace(/Alice asks( too)?/, "")));
+      expect(texts[0]).toContain("Waiting for approval You asked to share it with Finance . You see the answer here. If you opened someone else&#39;s request before you wrote this note,");
+      expect(texts[1]).toBe(texts[0]);
+      expect(text((await get(alice, note(back))).body)).toContain("Only you can see this Returned to you on 2 December. Not shared.");
+      const random = await get(alice, note("iv_00000000000000000000000000"));
+      expect(random.statusCode).toBe(404);
+      for (const who of [w().carol, w().bob, a.admin]) {
+        const browser = await a.browserFor(who);
+        for (const id of [asked, back]) {
+          const res = await get(browser, note(id));
+          expect([res.statusCode, res.body]).toEqual([404, random.body]);
+        }
+        expect(await logged(who)).toEqual([]);
+      }
+      const hidden = await shared(w().scopes.other, "People one");
+      await a.e.put({ scope: w().scopes.fin, kind: "group", status: "withheld", writer: w().carol, title: "Withheld", content: "x" }).then(async (id) => expect((await get(alice, note(id))).body).toBe(random.body));
+      for (const id of [hidden, "x"]) expect((await get(alice, note(id))).body).toBe(random.body);
     });
   });
 });
