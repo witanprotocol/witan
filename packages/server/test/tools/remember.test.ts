@@ -71,7 +71,7 @@ describe("brain_remember (REQ-TOOL-101 to 104)", () => {
       // A title needs one visible character (REQ-ITEM-044); white space and invisible code points around it are kept.
       expect(item(await remember({ title: " \u200Bx ", content: "c" })).title).toBe(" \u200Bx ");
       const before = await versions();
-      const blank = ["", "   ", " \t\r\n\u00A0\u3000", "\u200B\u200D\uFEFF\u202E\u3164\u{E0041}", "\u0000\u0007 "].map((title) => ({ title, content: "x" }));
+      const blank = ["", "   ", " \t\r\n\u00A0\u3000", "\u200B\u200D\uFEFF\u202E\u3164\u{E0041}", "\u0000\u0007 ", "\u2800", " \uFFF9\uFFFA\uFFFB"].map((title) => ({ title, content: "x" }));
       for (const bad of [{ title: "😀".repeat(201), content: "x" }, { title: "t", content: "😀".repeat(16385) }, ...blank, { title: "t", content: "" }]) {
         const r = await remember(bad);
         expect(r.structured).toMatchObject({ error: { code: "invalid_input" } });

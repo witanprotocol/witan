@@ -26,10 +26,9 @@ import { rejectVersion } from "../items/reject.js";
 import { offeredTo } from "../items/declass.js";
 import { makeIntegrityReporter } from "../items/integrity.js";
 import { openScopeNames, type ItemBody } from "../items/sealing.js";
-import { hasVisibleChar } from "../items/title.js";
 import { loadVersionMeta, type VersionMeta } from "../items/store.js";
 import type { ToolDeps } from "../tools/shared.js";
-import { externalLink, html, markerNote, nameBlock, showText, written, type Html } from "./html.js";
+import { externalLink, html, markerNote, nameBlock, showText, titleHtml, written, type Html } from "./html.js";
 import { doneLine, forbiddenPage, notFoundPage, page, sendHtml, steppedLine } from "./layout.js";
 import { pageOpener } from "./page-open.js";
 import { shellFor } from "./shell.js";
@@ -144,12 +143,6 @@ function agentOption(clientId: string, name: string | null, redirectHosts: reado
   const { known, chosen } = agentParts(clientId, name, redirectHosts, warningFor(level));
   return chosen === null ? known : `${known}, calls itself "${chosen}"`;
 }
-
-/** A version's title as its link and heading. One stored with nothing to see (before REQ-ITEM-044) gets the server's words first; its markers stay (REQ-SEC-078). */
-const titleHtml = (show: (s: string) => Html, title: string): Html => {
-  const shown = written(show(title));
-  return hasVisibleChar(title) ? shown : html`<span class="muted">No visible title</span> ${shown}`;
-};
 
 const unavailablePage = (reply: FastifyReply): FastifyReply => sendHtml(reply, 503, page("Unavailable", html`<h1>Unavailable</h1><p>Try again in a few minutes.</p>`));
 const noLongerPage = (reply: FastifyReply): FastifyReply =>

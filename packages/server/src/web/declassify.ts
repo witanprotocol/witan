@@ -29,7 +29,7 @@ import { rejectDeclassification } from "../items/reject.js";
 import { makeIntegrityReporter } from "../items/integrity.js";
 import { openScopeNames, type ItemBody } from "../items/sealing.js";
 import type { ToolDeps } from "../tools/shared.js";
-import { externalLink, html, markerNote, showText, written, type Html } from "./html.js";
+import { externalLink, html, markerNote, showText, titleHtml, written, type Html } from "./html.js";
 import { doneLine, forbiddenPage, notFoundPage, page, sendHtml, steppedLine } from "./layout.js";
 import { fillPage, InvalidCursor, openPageCursor, sealPageCursor, type PageCursor } from "./page-cursor.js";
 import { pageOpener } from "./page-open.js";
@@ -188,14 +188,14 @@ ${items}
       markers += r.markers;
       return r.html;
     };
-    const title = written(show(body.title));
+    const title = titleHtml(show, body.title);
     const content = written(show(body.content), "pre");
     const target = html`<bdi>${show(names.get(offered.targetScopeId) ?? "another scope")}</bdi>`;
     const recorded = html`<bdi>${show(names.get(offered.recordedScopeId) ?? "a scope")}</bdi>`;
     const external = body.external.map((c) => html`<li>${written(externalLink(c.uri))}${c.title ? html` <span class="muted">${written(show(c.title))}</span>` : ""}</li>`);
     const sourceItems = sources.map((s) =>
       s.body
-        ? html`<li><strong>${written(show(s.body.title))}</strong>${written(show(s.body.content), "pre")}</li>`
+        ? html`<li><strong>${titleHtml(show, s.body.title)}</strong>${written(show(s.body.content), "pre")}</li>`
         : html`<li>A source recorded in ${recorded} that is removed or that you cannot read. Its content is not shown.</li>`,
     );
     const note = markerNote(markers);
