@@ -6,7 +6,7 @@ import { AuditUnavailable, type Audit } from "../../src/audit/index.js";
 import { assuranceLevel, getAgent, recordRedemption, redirectHost, setAgentStatus } from "../../src/agents/registry.js";
 import type { Client } from "../../src/oauth/clients.js";
 import { registerClient } from "../../src/oauth/clients.js";
-import { CLIENT_ID, REDIRECT_URI, fullFlow, getCode, pkce, setupOAuth, signIn, tokenRequest, type OAuthEnv } from "../helpers/oauth.js";
+import { CLIENT_ID, REDIRECT_URI, fullFlow, getCode, openConsent, pkce, setupOAuth, signIn, tokenRequest, type OAuthEnv } from "../helpers/oauth.js";
 import { startTestDb, type TestDb } from "../helpers/testdb.js";
 
 describe("assurance level (REQ-PRIN-012)", () => {
@@ -99,17 +99,18 @@ describe("agent registry at code redemption (REQ-PRIN-011, 022)", () => {
     expect(entry).toEqual({ earlier_auth_method: "none", earlier_redirect_hosts: ["https://old.example"], reset: true, return_status: null });
     expect((await db.pool.query("select selector, actions, effect from agent_grants_before_reset where client_id = $1", [CLIENT_ID])).rows).toEqual([{ selector: "org", actions: ["read"], effect: "allow" }]);
 
-    // A blocked agent gets no new code (REQ-SEC-083), so the code is one issued before the block: its redemption records the reset and issues no token.
+    // A blocked agent gets no code, so the comparison is made where the person asks for one (REQ-SEC-086): the block stays, the entry is reset.
     const cookie = await signIn(env.app);
-    const { verifier, challenge } = pkce();
-    const code = await getCode(env.app, cookie, { client_id: CLIENT_ID, redirect_uri: REDIRECT_URI, code_challenge: challenge, code_challenge_method: "S256" });
+    const { challenge } = pkce();
     await db.pool.query("update agents set status = 'blocked', return_status = 'approved', redirect_hosts = '{https://old.example}'");
-    const refused = await tokenRequest(env.app, { grant_type: "authorization_code", code, redirect_uri: REDIRECT_URI, client_id: CLIENT_ID, code_verifier: verifier });
-    expect(refused.json()).toMatchObject({ error: "invalid_grant" });
-    expect((await getAgent(db.pool, CLIENT_ID))?.status).toBe("blocked");
+    await db.pool.query("insert into agent_grants (client_id, selector, actions, effect) values ($1, 'org', '{propose}', 'allow')", [CLIENT_ID]);
+    const consent = await openConsent(env.app, cookie, { client_id: CLIENT_ID, redirect_uri: REDIRECT_URI, code_challenge: challenge, code_challenge_method: "S256" });
+    expect(consent.res.statusCode).toBe(403);
+    expect(await getAgent(db.pool, CLIENT_ID)).toMatchObject({ status: "blocked", redirectHosts: ["http://localhost:8080"] });
+    expect((await db.pool.query("select 1 from agent_grants")).rowCount).toBe(0);
     // A reset of a blocked entry makes `new` the status an unblock returns it to (REQ-AUTHZ-044 item 5); the next reset replaces the snapshot.
     expect((await db.pool.query("select return_status from agents where client_id = $1", [CLIENT_ID])).rows[0]).toEqual({ return_status: "new" });
-    expect((await db.pool.query("select 1 from agent_grants_before_reset where client_id = $1", [CLIENT_ID])).rowCount).toBe(0);
+    expect((await db.pool.query("select actions from agent_grants_before_reset where client_id = $1", [CLIENT_ID])).rows).toEqual([{ actions: ["propose"] }]);
   });
 
   // Rex-5: the reset (grant removal, then the entry's update) is one transaction, so a failure part-way leaves the entry as it was, grants included.

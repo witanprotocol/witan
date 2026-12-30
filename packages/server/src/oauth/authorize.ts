@@ -12,7 +12,9 @@ import type { AccountRecordStore } from "../accounts/store.js";
 import { html, nameBlock, text, type Html } from "../web/html.js";
 import { forbiddenPage, page, sendHtml } from "../web/layout.js";
 import { humanRoute } from "../web/pages.js";
-import { assuranceLevel, getAgent } from "../agents/registry.js";
+import { assuranceLevel, getAgent, recordRedemption } from "../agents/registry.js";
+import type { Audit } from "../audit/index.js";
+import { getOrgId } from "../directory/org.js";
 import { resolveClient, UnknownClient, type Client } from "./clients.js";
 import type { CimdDeps } from "./cimd.js";
 import { matchRedirectUri } from "./redirect.js";
@@ -29,6 +31,7 @@ export interface AuthorizeDeps {
   /** The sealed person records: with them, a session without a verified factor is accepted only for an account with no bound factor (Kai PI6). */
   accounts?: AccountRecordStore;
   cimd?: CimdDeps;
+  audit?: Pick<Audit, "beginFloor" | "append" | "afterCommit" | "newActionId">;
 }
 
 const CODE_LIFETIME_MS = 60_000;
@@ -130,11 +133,13 @@ export function registerAuthorize(app: FastifyInstance, deps: AuthorizeDeps): vo
 
   /**
    * What a signed-in human is shown for a valid request: the consent form, or, for a blocked agent, the words that say so and a way back, with no approval
-   * (REQ-SEC-083). Both carry a nonce of their own: the way back is the form's `deny`, so the client gets `access_denied`.
+   * (REQ-SEC-086). Both carry a nonce of their own: the way back is the form's `deny`, so the client gets `access_denied`.
    */
   async function consentStep(reply: FastifyReply, session: PageSession, v: Valid) {
     const { client, redirectUri } = v;
     const blocked = await isBlocked(client.clientId);
+    // No redemption can follow, so the reset of a changed entry happens here: an unblock must not be decided on old facts (REQ-PRIN-022).
+    if (blocked) await recordRedemption(pool, await getOrgId(pool), client, { now: clock.now(), ...(deps.audit ? { audit: deps.audit } : {}) });
     const csrf = issueCsrf(reply);
     const nonce = newSecret();
     // Expired rows can never be redeemed (the redeeming update requires expires_at > now), so they are pruned as new ones arrive.

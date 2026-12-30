@@ -334,7 +334,7 @@ The items below apply to each of them.
 
 **REQ-SEC-006.** The consent page MUST state that the agent will act as the signed-in user and list what the agent is granted in this org. Consent MUST NOT widen the agent's grants; grants come only from the admin (REQ-AUTHZ-011).
 
-**REQ-SEC-083.** Signing in through a blocked agent. While the agent of a request is `blocked` (REQ-AUTHZ-014), the authorization server MUST NOT issue an authorization code, an access token or a refresh token for it. At the consent step, before any approval, it MUST tell the signed-in human that an administrator has blocked the application and MUST NOT offer approval; an approval posted anyway gets the same words. The authorization response that returns the human to the client is `error=access_denied` (RFC 6749 section 4.1.2.1). The token endpoint answers `invalid_grant`. A request from someone who is not signed in MUST NOT reveal the agent's status.
+**REQ-SEC-086.** Signing in through a blocked agent. While the agent of a request is `blocked` (REQ-AUTHZ-014), the authorization server MUST NOT issue an authorization code, an access token or a refresh token for it. At the consent step, before any approval, it MUST tell the signed-in human that an administrator has blocked the application and MUST NOT offer approval; an approval posted anyway gets the same words. At this step the server MUST make the comparison of REQ-PRIN-022 and reset the blocked entry where it differs. The authorization response that returns the human to the client is `error=access_denied` (RFC 6749 section 4.1.2.1). The token endpoint answers `invalid_grant`. A request from someone who is not signed in MUST NOT reveal the agent's status.
 
 ### 3.2 Access token contents
 

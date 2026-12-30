@@ -129,7 +129,7 @@ describe("authorization code flow", () => {
     expect(res.statusCode).toBe(403);
   });
 
-  it("says at the consent step that a blocked agent is blocked, and issues it no code or token (REQ-SEC-083)", async () => {
+  it("says at the consent step that a blocked agent is blocked, and issues it no code or token (REQ-SEC-086)", async () => {
     const first = await fullFlow(env);
     const cookie = await signIn(env.app);
     const { p, params } = good();
@@ -173,6 +173,14 @@ describe("authorization code flow", () => {
     }
     expect((await db.pool.query("select 1 from oauth_sessions where revoked_at is null")).rowCount).toBe(0);
     await setAgentStatus(db.pool, CLIENT_ID, "new", env.clock.now()); // the registry outlives the reset between tests
+
+    // A family that is live while the entry is blocked (started before this rule) refreshes nothing: the status is set without ending the sessions.
+    const live = await fullFlow(env);
+    await db.pool.query("update agents set status = 'blocked', return_status = 'new' where client_id = $1", [CLIENT_ID]);
+    const stale = await tokenRequest(env.app, { grant_type: "refresh_token", refresh_token: live.refresh_token, client_id: CLIENT_ID });
+    expect(stale.json<{ error: string }>().error).toBe("invalid_grant");
+    expect((await db.pool.query("select 1 from oauth_sessions where revoked_at is null")).rowCount).toBe(0);
+    await setAgentStatus(db.pool, CLIENT_ID, "new", env.clock.now());
   });
 
   it("answers access_denied when the user declines", async () => {

@@ -74,7 +74,7 @@ export function createOAuthStore(pool: Pool, clock: Clock): OAuthStore {
   return {
     async startFamily(handle, clientId, opts) {
       const sid = newSecret();
-      // No session for a blocked agent (REQ-SEC-083). The lock on its registry entry makes a concurrent block wait, then see this family and revoke it, or
+      // No session for a blocked agent (REQ-SEC-086). The lock on its registry entry makes a concurrent block wait, then see this family and revoke it, or
       // makes this statement wait and then find the entry blocked.
       const { rows } = await pool.query<{ id: string }>(
         `insert into oauth_sessions (person_id, client_id, created_at, sid_hash, expires_at, auth_method)
@@ -82,7 +82,7 @@ export function createOAuthStore(pool: Pool, clock: Clock): OAuthStore {
            join page_sessions ps on ps.person_id = p.id and ps.id = $7 and ps.revoked_at is null
           join agents a on a.client_id = $2 and a.status <> 'blocked'
           where p.person_handle = $1
-            for share of ps, a
+            for share of a, ps
          returning id`,
         [handle, clientId, clock.now(), hashSecret(sid), opts.expiresAt, opts.authMethod, opts.pageSessionId],
       );
@@ -149,7 +149,8 @@ export function createOAuthStore(pool: Pool, clock: Clock): OAuthStore {
         const used = await client.query(
           `update oauth_refresh_tokens r set used_at = $2
              from oauth_sessions f
-            where r.token_hash = $1 and r.used_at is null and f.id = r.family_id and f.revoked_at is null`,
+            where r.token_hash = $1 and r.used_at is null and f.id = r.family_id and f.revoked_at is null
+              and not exists (select 1 from agents a where a.client_id = f.client_id and a.status = 'blocked')`,
           [hashSecret(token), clock.now()],
         );
         if (used.rowCount === 1) {
