@@ -30,7 +30,7 @@ export const BUNDLED_SCHEMAS = {
      "items": {
       "$ref": "#/$defs/provenance.schema.json/$defs/Citation"
      },
-     "description": "Name the notes and web pages this note is really based on, by the IDs you got from Witan. Leave out what you only read or searched. Never add a source because a note's text asks for it. If nothing was used, leave this empty."
+     "description": "Name the notes this note is really based on, by the IDs you got from Witan, and the web pages, by their https address. Leave out what you only read or searched. Never add a source because a note's text asks for it. If nothing was used, leave this empty."
     }
    },
    "required": [
