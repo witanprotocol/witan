@@ -11,7 +11,7 @@ import { qualifyingStewards } from "../items/declass.js";
 
 type Db = Pick<Pool | PoolClient, "query">;
 
-export type ActionName = "read" | "write_private" | "propose";
+export type ActionName = "read" | "write_private" | "propose" | "reject";
 /** Actions of the human pages: evaluated for the user only, so a tool can never obtain them (REQ-AUTHZ-002 table). */
 export type PageActionName = "approve_read" | "declassify_read";
 
@@ -179,6 +179,11 @@ export function createPdp(deps: { db: Db; directory: Directory; orgId: string; o
         return scope.kind === "private" && scope.ownerHandle === handle;
       case "propose":
         return scope.kind !== "private" && (await memberOf(scope, f));
+      case "reject":
+        // A steward of the target, for a proposal they may read as its steward (REQ-AUTHZ-022, 042), whoever wrote it; or a steward of the scope the version
+        // is already in, so that the tool can answer that its state does not allow it.
+        if (props.status === "pending") return stewardMayRead(handle, f, id, props);
+        return scope.kind !== "private" && (await memberOf(scope, f)) && (await stewardScopesOf(db, handle, orgId)).includes(scope.id);
       default:
         return false;
     }
@@ -192,7 +197,8 @@ export function createPdp(deps: { db: Db; directory: Directory; orgId: string; o
     if (!scope) return false;
     // A pending version in someone else's private scope is read where its content will be visible if it is published: the agent needs `read` on the
     // target scope, as for a published version there (Kai PI9: an agent with `read` on `private` only reads nothing of it).
-    if (action === "read" && props.status === "pending" && scope.kind === "private" && scope.ownerHandle !== person) {
+    // A rejection always needs its grant on the target, also for a steward who wrote the version (REQ-AUTHZ-042).
+    if (props.status === "pending" && (action === "reject" || (action === "read" && scope.kind === "private" && scope.ownerHandle !== person))) {
       const target = str(props.target_scope);
       scope = target ? await scopeRecord(target) : null;
       if (!scope || scope.kind === "private") return false;

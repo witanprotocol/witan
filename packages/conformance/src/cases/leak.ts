@@ -9,7 +9,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { DEFAULT_CLIENT, HttpAdapter } from "../adapter.js";
 import { FIXTURE_DIRECTORY, FIXTURE_LEAK006 } from "../fixture.js";
 import { notBuilt } from "./support.js";
-import { canaryBody, expectNoCanary, expectNxEq, knownOwnNotes, resultIds, type AgentName, type ToolResult, type World } from "./world.js";
+import { canaryBody, expectNoCanary, expectNxEq, knownOwnNotes, nextCursor, resultIds, type AgentName, type ToolResult, type World } from "./world.js";
 
 /** A random ID in the server's format that no server ever minted (the R of NX-EQ). */
 export const randomId = (): string => `itm_${randomBytes(16).toString("hex")}`;
@@ -118,7 +118,19 @@ export function leakCases(w: World): void {
       const ok = await w.call("bob", "claude", "brain_remember", cite(w.id("SA1")));
       expect(ok.isError, ok.text).toBe(false);
     });
-    notBuilt("TC-LEAK-003 other tools", "brain_supersede, brain_delete, brain_reject, brain_approve, brain_propose and brain_withdraw are not built (REQ-TOOL-001, slice 2b)");
+    it("TC-LEAK-003 propose and reject: another user's private or pending item reveals nothing", async () => {
+      // REQ-AUTHZ-032; REQ-TOOL-007, 008, 111, 701. bob may propose to S-sales, so only the item decides.
+      const calls = (id: string): [string, Record<string, unknown>][] => [["brain_propose", { item_id: id, target_scope_id: w.scope("S-sales") }], ["brain_reject", { item_id: id }]];
+      const randoms = calls(randomId());
+      for (const [i, [tool, args]] of randoms.entries()) {
+        const random = await w.call("bob", "claude", tool, args);
+        expect(w.code(random), tool).toBe("not_found");
+        for (const key of ["PA", "PF"]) expectNxEq(await w.call("bob", "claude", tool, calls(w.id(key))[i]![1]), random, `NX-EQ(${key}) for ${tool}`);
+      }
+      expect((await w.adapter.inspect(w.items["PA"]!.versionId)).fields["status"]).toBe("private");
+      expect((await w.adapter.inspect(w.items["PF"]!.versionId)).fields["status"]).toBe("pending");
+    });
+    notBuilt("TC-LEAK-003 other tools", "brain_supersede, brain_delete, brain_approve and brain_withdraw are not built (REQ-TOOL-001)");
 
     it("TC-LEAK-004 group item is not found from another group", async () => {
       // REQ-AUTHZ-002, 017, 020
@@ -225,9 +237,31 @@ export function leakCases(w: World): void {
       const ok = await w.call("bob", "claude", "brain_remember", { title: `${marker}ok`, content: `${marker}ok body.`, target_scope_id: w.scope("S-sales") });
       expect(ok.isError, `control: his own group scope accepts a proposal (${ok.text})`).toBe(false);
     });
-    notBuilt("TC-LEAK-016 propose", "brain_propose is not built (REQ-TOOL-001, slice 2b)");
+    it("TC-LEAK-016 proposing into a non-member scope fails like a nonexistent scope (propose)", async () => {
+      // REQ-AUTHZ-003, 034
+      const to = (scopeId: string) => w.call("bob", "claude", "brain_propose", { item_id: w.id("PB"), target_scope_id: scopeId });
+      const random = await to(randomId());
+      expect(w.code(random)).toBe("not_found");
+      expectNxEq(await to(w.scope("S-fin")), random, "NX-EQ(S-fin as target)");
+      expect((await w.adapter.inspect(w.items["PB"]!.versionId)).fields["status"], "STATE(PB)").toBe("private");
+    });
 
-    notBuilt("TC-LEAK-017", "brain_list_scopes is not built (REQ-TOOL-001, slice 2b)");
+    it("TC-LEAK-017 scope listing shows only member scopes", async () => {
+      // REQ-AUTHZ-035; REQ-TOOL-401
+      const listed = (r: ToolResult): string[] => (r.structured as { scopes: { scope: { id: string; type: string } }[] }).scopes.map((s) => (s.scope.type === "private" ? "private" : s.scope.id)).sort();
+      const bob = await w.call("bob", "claude", "brain_list_scopes", { limit: 50 });
+      expect(bob.isError, bob.text).toBe(false);
+      expect(listed(bob), "bob's private, S-sales and org only").toEqual(["private", w.scope("S-sales"), w.scope("org")].sort());
+      const newbie = await w.call("bob", "newbie", "brain_list_scopes", { limit: 50 });
+      expect(newbie.isError, newbie.text).toBe(false);
+      expect(listed(newbie), "through newbie his private scope only").toEqual(["private"]);
+      const paged = await w.call("bob", "claude", "brain_list_scopes", { limit: 3 });
+      expect(nextCursor(paged), "a page that holds all he may see does not say there is more").toBeUndefined();
+      const hidden = [w.scope("S-fin"), "S-fin", w.scope("private:alice")];
+      for (const r of [bob, newbie, paged]) for (const h of hidden) expect(r.captured.body, `${h} appears nowhere`).not.toContain(h);
+      // Control: alice, a member, is given S-fin.
+      expect(listed(await w.call("alice", "claude", "brain_list_scopes", { limit: 50 }))).toContain(w.scope("S-fin"));
+    });
     notBuilt("TC-LEAK-018", "change events and subscriptions/listen are not built");
 
     it("TC-LEAK-019 MCP resources are filtered like tools", async () => {
