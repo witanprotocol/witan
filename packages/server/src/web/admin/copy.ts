@@ -658,12 +658,13 @@ export const AGENTS = {
   accessDenied: "Denied",
   // After an approval or a save, on the result line (#153). No scope is named and no tool answer changes. Proposing also needs writing private notes, and
   // proposing a saved note needs reading them (REQ-AUTHZ-042).
-  reach: (r: { propose: boolean; write: boolean; read: boolean; shared: boolean }): string => {
+  reach: (r: { propose: boolean; write: boolean; read: boolean; shared: boolean; correct: boolean }): string => {
     if (r.propose && r.write) {
       return r.read
         ? "It can propose to a shared scope when the person belongs to it."
         : "It can propose a new note to a shared scope as it writes it, when the person belongs to it. It cannot propose a saved note, because it cannot read private notes.";
     }
+    if (r.correct) return "It can propose corrections of shared notes when the person belongs to the scope. It cannot propose new notes.";
     const uses = r.shared ? "" : r.read || r.write ? "It can use private notes only. " : "It cannot use any notes. ";
     return `${uses}It cannot propose to any shared scope yet${r.propose ? ", because it may not write personal notes" : ""}.`;
   },

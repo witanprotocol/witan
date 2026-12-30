@@ -134,10 +134,10 @@ export function deniedPart(cell: GrantCell, earlier: readonly GrantCell[]): "ove
 
 /**
  * What an approved agent can do with its stored grants, as the decision point reads them (a matching deny wins). A shared scope is the organisation or a group
- * scope that exists now. `delete` alone uses nothing: no delete tool is built. Shared notes are in use only when one can be read. `supersede` opens no proposal
- * yet: when `brain_supersede` is built, `read` and `supersede` on a scope will propose without `propose`, and `propose` here must count it.
+ * scope that exists now. `delete` alone uses nothing: no delete tool is built. Shared notes are in use only when one can be read. `correct`: `read` and
+ * `supersede` on one shared scope propose corrections of its notes, without `propose` and without a grant on private notes (REQ-WRT-033).
  */
-export function reachOf(d: AgentDetail): { propose: boolean; write: boolean; read: boolean; shared: boolean } {
+export function reachOf(d: AgentDetail): { propose: boolean; write: boolean; read: boolean; shared: boolean; correct: boolean } {
   const open = (s: GrantSelector, action: GrantAction): boolean => {
     const about = d.grants.filter((g) => g.action === action && covers(g.selector, s));
     return about.some((g) => g.effect === "allow") && !about.some((g) => g.effect === "deny");
@@ -149,5 +149,6 @@ export function reachOf(d: AgentDetail): { propose: boolean; write: boolean; rea
     write: open({ kind: "private" }, "write_private"),
     read: open({ kind: "private" }, "read"),
     shared: shared.some((s) => open(s, "read")),
+    correct: shared.some((s) => open(s, "read") && open(s, "supersede")),
   };
 }

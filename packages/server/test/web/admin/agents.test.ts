@@ -238,6 +238,7 @@ describe("one agent (wireframe 13)", () => {
   const NO_NOTES = "It cannot use any notes.";
   const CAN = "It can propose to a shared scope when the person belongs to it.";
   const NEW_ONLY = "It can propose a new note to a shared scope as it writes it, when the person belongs to it. It cannot propose a saved note, because it cannot read private notes.";
+  const CORRECT = "It can propose corrections of shared notes when the person belongs to the scope. It cannot propose new notes.";
   const rw = [priv("read"), priv("write_private")];
 
   /** The decision point's own answer for these grants, so the sentence and the check cannot drift apart. */
@@ -252,7 +253,7 @@ describe("one agent (wireframe 13)", () => {
     });
     const pdp = createPdp({ db: { query } as never, directory: { facts: async () => ({ status: "disabled", groupIds: [] }) } as never, orgId: "O" });
     const context = { org: "O", session: "s", freshness: "f", private_scope: "MINE" };
-    const may = async (action: "read" | "write_private" | "propose", scope: string): Promise<boolean> => {
+    const may = async (action: "read" | "write_private" | "propose" | "supersede", scope: string): Promise<boolean> => {
       const resource = { type: "item" as const, id: "i", properties: { scope, status: "private", writer: "P" } };
       const out = (await pdp.evaluations({ options: { evaluations_semantic: "deny_on_first_deny" }, evaluations: (["agent", "user"] as const).map((type) => ({ subject: { type, id: type === "user" ? "P" : "C" }, action: { name: action }, resource, context })) })) as { evaluations: { decision: boolean }[] };
       return out.evaluations[0]?.decision === true;
@@ -260,7 +261,9 @@ describe("one agent (wireframe 13)", () => {
     const propose = (await may("propose", "org")) || (await may("propose", "SCOPESALES"));
     const write = await may("write_private", "MINE");
     // brain_remember with a target needs write and propose; brain_propose of a saved note also needs read (REQ-AUTHZ-042).
-    return { newNote: propose && write, savedNote: propose && write && (await may("read", "MINE")) };
+    let correct = false;
+    for (const scope of ["org", "SCOPESALES"]) correct ||= (await may("read", scope)) && (await may("supersede", scope));
+    return { newNote: propose && write, savedNote: propose && write && (await may("read", "MINE")), correct };
   }
 
   it.each([
@@ -274,6 +277,9 @@ describe("one agent (wireframe 13)", () => {
     ["only deletes private notes", [priv("delete")], `${NO_NOTES} ${NO_SHARED}`],
     ["only rejects in the organisation", [on("org", "reject")], `${NO_NOTES} ${NO_SHARED}`],
     ["reads a shared scope", [...rw, on("sales", "read")], NO_SHARED],
+    ["reads and corrects a shared scope, and holds nothing on private notes", [on("sales", "read"), on("sales", "supersede")], CORRECT],
+    ["corrects too, but may propose", [...rw, on("org", "read"), on("org", "supersede"), on("org", "propose")], CAN],
+    ["may correct but not read the same scope", [on("sales", "supersede"), on("org", "read")], NO_SHARED],
     ["is denied the only scope it was allowed", [...rw, on("sales", "propose"), on("groups", "propose", "deny")], `${PRIVATE_ONLY} ${NO_SHARED}`],
     ["has both effects on one cell", [...rw, on("org", "propose"), on("org", "propose", "deny")], `${PRIVATE_ONLY} ${NO_SHARED}`],
   ])("after a save, the result line is true for an agent that %s (#153)", async (_what, grants, says) => {
@@ -283,7 +289,8 @@ describe("one agent (wireframe 13)", () => {
     expect(textOf(result)).toBe(`Access saved. ${says}${says === CAN ? "" : " Change its access"}`);
     // The way to change it, whenever something keeps it from proposing.
     expect(result.includes('<a href="/admin/agents/A1/access">Change its access</a>')).toBe(says !== CAN);
-    const { newNote, savedNote } = await decided(grants);
+    const { newNote, savedNote, correct } = await decided(grants);
+    expect(says === CORRECT).toBe(correct && !newNote);
     expect(says === CAN).toBe(savedNote);
     expect(says === NEW_ONLY).toBe(newNote && !savedNote);
   });
