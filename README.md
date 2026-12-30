@@ -45,6 +45,8 @@ Not in the alpha: Entra ID or Okta sign-in, SCIM, email notices (the server send
 
 You need Docker with Compose, and Git. The first build downloads images and the embedding model, so allow about 3 to 5 minutes on a fast connection, most of it the embedding model download. Later starts take seconds.
 
+**Choose the address early.** By default Witan is at `http://localhost:3000`, which works only on the computer it runs on: colleagues cannot be invited until it has a web address. Passkeys are tied to the host name, so a passkey added at one host name stops working at another. See "Opening it to the network" in [`docs/operators.md`](docs/operators.md).
+
 1. **Get the alpha.** Clone the repository at the release tag:
 
    ```sh
