@@ -148,7 +148,7 @@ ${opts.done ?? ""}${binding ? html`<p class="notice" role="note">Your password i
 <p class="notice" role="note">A factor you add now signs you in at once, but it cannot approve or administer until 24 hours after this recovery.</p>\n` : ""}${opts.prompt ? html`<p class="notice" role="note" data-stale>Your account can approve or administer, and it has no second factor yet. Add one now.${opts.returnTo ? html` <a href="${opts.returnTo}">Skip for now</a>` : ""}</p>\n` : ""}${opts.message ? html`<p class="error" role="alert">${opts.message}</p>\n` : ""}${note}${rows.length === 0 ? html`<p data-stale>No second factor is added.</p>` : html`<ul>\n${rows}\n</ul>`}
 <p class="muted">${recoveryLine}</p>
 <h2>${record?.totp ? "Replace your authenticator app" : "Add an authenticator app"}</h2>
-${record?.totp ? html`<p class="muted">The new app replaces the current one once you enter its first code.</p>\n` : ""}<form method="post" action="${base}/totp/start"><input type="hidden" name="csrf" value="${csrf}"><button type="submit">${record?.totp ? "Replace your authenticator app" : "Add an authenticator app"}</button></form>
+${record?.totp ? html`<p class="muted">The new app replaces the current one once you enter its first code.</p>\n` : ""}<form method="post" action="${base}/totp/start"><input type="hidden" name="csrf" value="${csrf}"><button type="submit"${record?.totp ? html` class="secondary"` : ""}>${record?.totp ? "Replace your authenticator app" : "Add an authenticator app"}</button></form>
 <h2>Add a passkey</h2>
 <p><label>Name <input type="text" name="passkey_name" maxlength="64" autocomplete="off"></label>
 <input type="hidden" name="csrf" value="${csrf}">
@@ -158,11 +158,11 @@ ${record?.totp ? html`<p class="muted">The new app replaces the current one once
 <pre id="register-codes" class="codes" hidden></pre>
 <p id="register-continue" hidden><a href="${base}">Continue, I have saved the codes</a></p>
 ${bound && !recovery && !binding ? html`<h2>Recovery codes</h2>
-<form method="post" action="/account/recovery-codes"><input type="hidden" name="csrf" value="${csrf}"><button type="submit">Make a new set of recovery codes</button></form>
+<form method="post" action="/account/recovery-codes"><input type="hidden" name="csrf" value="${csrf}"><button type="submit" class="secondary">Make a new set of recovery codes</button></form>
 <p class="muted">A new set ends the earlier one at once.</p>` : ""}
 ${!recovery && !binding && bound ? html`<h2>Password</h2>
 <p><a href="/account/password">Change your password</a></p>
-` : ""}${recovery ? html`<form method="post" action="/recover/end"><input type="hidden" name="csrf" value="${csrf}"><button type="submit">Finish and sign out</button></form>` : binding ? signOutForm(csrf) : html`<p><a href="/">Back</a></p>`}`;
+` : ""}${recovery ? html`<form method="post" action="/recover/end"><input type="hidden" name="csrf" value="${csrf}"><button type="submit" class="secondary">Finish and sign out</button></form>` : binding ? signOutForm(csrf) : html`<p data-stale><a href="/">Back</a></p>`}`;
     // The band is for a fully signed-in session only: a recovery or a binding session is restricted and keeps the bare page.
     // An error status (a refusal of a password, a code, a form) is a bare page, like every other refusal; so are the recovery and binding sessions.
     const shell = recovery || binding || (opts.status ?? 200) >= 400 ? undefined : await shellFor(reply, session.handle, "account", csrf);
@@ -261,7 +261,7 @@ ${lead}<p>Save these recovery codes now. They are shown only once and each one w
           html`<h1>Add an authenticator app</h1>
 <p class="error" role="alert">${refusalText(out.why)}</p>
 ${out.why === "wrong_code" ? codeForm(csrf) : ""}
-<form method="post" action="${base}/totp/start"><input type="hidden" name="csrf" value="${csrf}"><button type="submit">Start again</button></form>
+<form method="post" action="${base}/totp/start"><input type="hidden" name="csrf" value="${csrf}"><button type="submit" class="secondary">Start again</button></form>
 <p><a href="${base}">Back</a></p>`,
           { brand: "plain" },
         ),

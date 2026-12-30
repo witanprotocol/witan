@@ -9,6 +9,7 @@ import type { VerifyResult } from "../../../src/audit/schema-types.js";
 import { registerAdmin } from "../../../src/web/admin/index.js";
 import { ACTOR, makeApp, textOf, type Harness, type Over } from "./harness.js";
 import { H, group, hiddenOf, ref, scope, tok, unreadable } from "./fixtures.js";
+import { assetUrl } from "../../../src/web/assets.js";
 
 let h: Harness | undefined;
 afterEach(async () => {
@@ -48,7 +49,7 @@ describe("audit log (wireframe 19)", () => {
     expect(t).toContain("Witan turned off password sign-in for erin after too many wrong passwords.");
     expect(t).toContain("Local operator reset the second factors of dave (reason: lost every factor).");
     expect(t).toMatch(/Unknown person \(GHOS T9QX A2BH D4TR W6YJ\) signed in with a recovery code\./);
-    expect(r.body).toContain('<script src="/assets/admin-heads.js" defer></script>');
+    expect(r.body).toContain(`<script src="${assetUrl("admin-heads.js")}" defer></script>`);
   });
 
   it("an entry that involves anything unreadable names no scope, no count and no status; a published version never shows a title", async () => {

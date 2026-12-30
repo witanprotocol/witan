@@ -216,7 +216,7 @@ ${own ? html`<p role="note" class="self"><strong>You wrote this proposal. No oth
 <input type="hidden" name="csrf" value="${csrf}">
 <input type="hidden" name="requirement" value="${offered.id}">
 <input type="hidden" name="proposal" value="${offered.proposalRef}">
-<button type="submit" class="danger">Reject and return to the writer</button>
+<button type="submit" class="secondary">Reject and return to the writer</button>
 </form>
 </div>
 <p><a href="/declassifications">Back to the requests</a></p>`;

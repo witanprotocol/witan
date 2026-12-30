@@ -492,7 +492,7 @@ ${
 <input type="hidden" name="csrf" value="${csrf}">
 <input type="hidden" name="version" value="${meta.id}">
 <input type="hidden" name="proposal" value="${proposalRef}">
-<button type="submit" class="danger">Reject and return to the writer</button>
+<button type="submit" class="secondary">Reject and return to the writer</button>
 </form>
 </div>
 </section>

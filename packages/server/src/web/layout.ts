@@ -2,15 +2,16 @@
 // Copyright 2026 The Witan Authors
 import type { FastifyReply } from "fastify";
 import { html, type Html } from "./html.js";
+import { assetUrl } from "./assets.js";
 import { mark } from "./mark.js";
 
 /**
  * The one first-party script: only the pages that offer a passkey load it (REQ-SEC-078 item 3). It is deferred: it looks for its button at once, and in `<head>` the body
  * has not been parsed, so without `defer` it finds nothing and no passkey button ever shows (final review U1).
  */
-const PASSKEY_SCRIPT = html`<script src="/assets/webauthn.js" defer></script>\n`;
+const PASSKEY_SCRIPT = html`<script src="${assetUrl("webauthn.js")}" defer></script>\n`;
 /** The registration step of the enrolment page (its own first-party file, loaded by that page only). */
-const REGISTER_SCRIPT = html`<script src="/assets/passkey-register.js" defer></script>\n`;
+const REGISTER_SCRIPT = html`<script src="${assetUrl("passkey-register.js")}" defer></script>\n`;
 
 /** The words of the band every signed-in page wears (also the admin shell's). */
 export const BAND = {
@@ -81,7 +82,7 @@ export function page(
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${opts.fullTitle ?? `${title} - Witan`}</title>
-<link rel="stylesheet" href="/assets/witan.css">
+<link rel="stylesheet" href="${assetUrl("witan.css")}">
 ${ICON_LINK}
 ${opts.passkeyScript ? PASSKEY_SCRIPT : ""}${opts.registerScript ? REGISTER_SCRIPT : ""}</head>
 <body${opts.shell ? html` class="app"` : opts.signin ? html` class="signin"` : ""}>${opts.before ?? ""}${opts.shell ? html`<a class="skip" href="#main">${BAND.skip}</a>

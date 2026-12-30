@@ -213,7 +213,7 @@ async function rolesPage(ctx: AdminCtx, d: AccountDetail, extra: PageExtra = {})
       h1: w.h1,
       section: SECTION,
       narrow: true,
-      body: html`<div class="warning"><strong>${w.lead}</strong> ${w.text}</div>${postForm({ action: P.account(a.handle, "/roles"), csrf: ctx.csrf, token: extra.confirm.token, children: html`${carried}${actions(html`<button type="submit" class="danger">${w.save}</button>`, cancelLink(P.account(a.handle, "/roles"), w.back))}` })}`,
+      body: html`<div class="warning"><strong>${w.lead}</strong> ${w.text}</div>${postForm({ action: P.account(a.handle, "/roles"), csrf: ctx.csrf, token: extra.confirm.token, children: html`${carried}${actions(html`<button type="submit">${w.save}</button>`, cancelLink(P.account(a.handle, "/roles"), w.back))}` })}`,
     });
   }
 

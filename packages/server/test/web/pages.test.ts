@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
+import { createHash } from "node:crypto";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { notify } from "../../src/accounts/notices.js";
 import { registerClient } from "../../src/oauth/clients.js";
+import { assetUrl } from "../../src/web/assets.js";
 import { HUMAN_PAGES } from "../../src/web/pages.js";
 import { CLIENT_ID, REDIRECT_URI, authorizeUrl, openConsent, pkce, setupOAuth, signIn, type OAuthEnv } from "../helpers/oauth.js";
 import { startTestDb, type TestDb } from "../helpers/testdb.js";
@@ -83,7 +85,7 @@ describe("human pages", () => {
         expect(res.headers["referrer-policy"], where).toBe("no-referrer");
         expect(res.headers["cache-control"], where).toBe("no-store");
         expect(res.headers["x-content-type-options"], where).toBe("nosniff");
-        expect(res.body.replace('<script src="/assets/webauthn.js" defer></script>', ''), where).not.toMatch(/<script|<style|\sstyle=|\son[a-z]+=/i);
+        expect(res.body.replace(`<script src="${assetUrl("webauthn.js")}" defer></script>`, ''), where).not.toMatch(/<script|<style|\sstyle=|\son[a-z]+=/i);
       }
     }
   });
@@ -225,7 +227,15 @@ describe("human pages", () => {
     expect(css.body).toMatch(/button\.secondary, button\.danger/);
     expect((await env.app.inject({ method: "GET", url: "/favicon.ico" })).statusCode).toBe(204);
     const signin = await env.app.inject({ method: "GET", url: "/signin" });
-    expect(signin.body).toContain('<link rel="stylesheet" href="/assets/witan.css">');
+    // Each sheet and script is named by its content, so a page served after an upgrade never wears the sheet a browser still holds from before (#157).
+    expect(signin.body).toContain(`<link rel="stylesheet" href="${assetUrl("witan.css")}">`);
+    expect(assetUrl("witan.css")).toMatch(/^\/assets\/witan\.css\?v=[0-9a-f]{12}$/);
+    expect(assetUrl("witan.css")).toBe(`/assets/witan.css?v=${createHash("sha256").update(css.body).digest("hex").slice(0, 12)}`);
+    expect((await env.app.inject({ method: "GET", url: assetUrl("witan.css") })).body).toBe(css.body);
+    // An address of another build is answered with what this one holds, and must not be kept under that name (#157).
+    for (const [url, cache] of [[assetUrl("witan.css"), "public, max-age=3600"], ["/assets/witan.css?v=000000000000", "no-store"], ["/assets/witan.css?v=", "no-store"]] as const) {
+      expect((await env.app.inject({ method: "GET", url })).headers["cache-control"], url).toBe(cache);
+    }
     expect(signin.body).not.toMatch(/<style|\sstyle=/i);
   });
 

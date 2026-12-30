@@ -525,6 +525,7 @@ describe("approve and the access matrix (wireframe 14)", () => {
     expect(t).toContain("Give the agent at notes.example.com access to every shared scope?");
     expect(t).toContain("Warning: this agent returns only to the person's own computer (127.0.0.1).");
     expect(t).toContain("Anything it reads there, any other program that claims to be it can read too.");
+    expect(r.body).toContain('<button type="submit">Save access</button>');
     expect(t).toContain("Save access");
     expect(t).toContain("Go back and change it");
     expect(hiddenOf(r.body, "/admin/agents/D1/access", "token")).toBe("tok-new");
