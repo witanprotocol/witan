@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
 import { settleAllAlerts } from "../../src/alerts/raise.js";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Pdp } from "../../src/authz/pdp.js";
+import { KeyServiceUnavailable } from "../../src/crypto/key-service.js";
 import { ID_PREFIXES, mintId } from "../../src/ids.js";
 import { sealScopeName } from "../../src/items/sealing.js";
 import { INVALID_INPUT, UNAVAILABLE, type ToolOutcome } from "../../src/tools/result.js";
@@ -80,7 +81,7 @@ describe("brain_list_scopes", () => {
     expect(JSON.stringify((await list(e.w.alice)).structured)).not.toContain(e.w.carol);
   });
 
-  it("can_propose says what brain_propose and brain_remember will do for this person and agent", async () => {
+  it("can_propose says what brain_remember with that target will do for this person and agent", async () => {
     for (const [agent, inFin, inOrg] of [["ag-all", true, true], ["ag-nopropose", false, true], ["ag-nowrite", false, false], ["ag-wonly", true, true]] as const) {
       const got = Object.fromEntries(read(await list(e.w.alice, agent)).scopes.map((s) => [s.scope.id, s.can_propose]));
       expect([got[e.w.scopes.fin], got[e.w.scopes.org]], agent).toEqual([inFin, inOrg]);
@@ -171,6 +172,21 @@ describe("brain_list_scopes", () => {
       expect(JSON.stringify(alerts)).not.toContain(e.w.scopes.fin);
     } finally {
       await pool().query("update scopes set sealed_name = $2 where id = $1", [e.w.scopes.fin, good]);
+    }
+  });
+
+  it("a key service that stops while the names are opened: unavailable, not a shorter list, and no integrity alert", async () => {
+    const stop = vi.spyOn(e.k.keys, "scopeMetadataKey").mockImplementation(() => {
+      vi.spyOn(e.k.keys, "serving").mockReturnValue(false);
+      throw new KeyServiceUnavailable();
+    });
+    try {
+      expect(await list(e.w.alice)).toBe(UNAVAILABLE);
+      expect(stop).toHaveBeenCalled();
+      await settleAllAlerts();
+      expect((await pool().query("select 1 from integrity_alerts")).rowCount).toBe(0);
+    } finally {
+      vi.restoreAllMocks();
     }
   });
 

@@ -237,7 +237,14 @@ export function leakCases(w: World): void {
       const ok = await w.call("bob", "claude", "brain_remember", { title: `${marker}ok`, content: `${marker}ok body.`, target_scope_id: w.scope("S-sales") });
       expect(ok.isError, `control: his own group scope accepts a proposal (${ok.text})`).toBe(false);
     });
-    notBuilt("TC-LEAK-016 propose", "brain_propose is not built (REQ-TOOL-001, slice 2b)");
+    it("TC-LEAK-016 proposing into a non-member scope fails like a nonexistent scope (propose)", async () => {
+      // REQ-AUTHZ-003, 034
+      const to = (scopeId: string) => w.call("bob", "claude", "brain_propose", { item_id: w.id("PB"), target_scope_id: scopeId });
+      const random = await to(randomId());
+      expect(w.code(random)).toBe("not_found");
+      expectNxEq(await to(w.scope("S-fin")), random, "NX-EQ(S-fin as target)");
+      expect((await w.adapter.inspect(w.items["PB"]!.versionId)).fields["status"], "STATE(PB)").toBe("private");
+    });
 
     it("TC-LEAK-017 scope listing shows only member scopes", async () => {
       // REQ-AUTHZ-035; REQ-TOOL-401

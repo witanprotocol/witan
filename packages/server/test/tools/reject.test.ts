@@ -5,7 +5,7 @@ import { INVALID_INPUT, INVALID_STATE, NOT_FOUND, UNAVAILABLE, type ToolOutcome 
 import { validOutput } from "../../src/tools/schemas.js";
 import type { WireItem } from "../../src/tools/wire.js";
 import { addAgent, addGrant } from "../helpers/authz.js";
-import { startApprovalEnv, type ApprovalEnv } from "../helpers/approval.js";
+import { formFields, startApprovalEnv, type ApprovalEnv } from "../helpers/approval.js";
 
 // brain_reject (REQ-TOOL-701, 702, 007, 008, 012; REQ-SEC-032, REQ-WRT-040, REQ-AUTHZ-022, 042; TC-POIS-025, TC-POIS-028 for reject, TC-POIS-038 run 2). What a
 // rejection does to the version, its wraps and its dependants is in test/items/reject.test.ts: the tool runs the same code as the page.
@@ -140,7 +140,7 @@ describe("brain_reject", () => {
         beginFloor: async () => (await change(), a.audit.audit.beginFloor()),
       };
     };
-    it("a proposal made again, a role taken away or another decision leave it as it is, with the same answer", async () => {
+    it("a proposal made again or a role taken away leaves it pending, with the same answer", async () => {
       const again = await a.proposal();
       during(() => pool().query("update proposals set ref = gen_random_uuid() where version_id = $1", [again]));
       expect(await reject(again)).toBe(NOT_FOUND);
@@ -156,6 +156,39 @@ describe("brain_reject", () => {
       }
       expect(await audited()).toEqual([]);
       expect((await pool().query("select 1 from readlog.entries")).rowCount).toBe(0);
+    });
+
+    it("an approval on the page that comes first stands: the version stays published, and the tool reads and records nothing", async () => {
+      const id = await a.proposal();
+      const carol = await a.browserFor(w().carol);
+      const form = formFields((await carol.req("GET", `/approvals/${id}`)).body, `/approvals/${id}/confirm`);
+      await pool().query("delete from readlog.entries");
+      during(async () => expect((await carol.req("POST", `/approvals/${id}/confirm`, form)).statusCode).toBe(303));
+      expect(await reject(id)).toBe(NOT_FOUND);
+      expect(await status(id)).toBe("published");
+      expect((await audited()).map((r) => r.action)).toEqual(["version.approve"]);
+      expect((await pool().query("select 1 from readlog.entries")).rowCount).toBe(0);
+    });
+
+    it("an agent that is blocked or loses a grant is refused under the lock too, and the proposal stays", async () => {
+      for (const [why, change] of [
+        ["blocked", "update agents set status = 'blocked', return_status = 'approved' where client_id = 'ag-late'"],
+        ["no reject", "update agent_grants set actions = array_remove(actions, 'reject') where client_id = 'ag-late'"],
+        ["no read", "update agent_grants set actions = array_remove(actions, 'read') where client_id = 'ag-late'"],
+      ] as const) {
+        await addAgent(pool(), w().orgId, "ag-late", "approved");
+        await addGrant(pool(), "ag-late", { selector: "groups", actions: ["read", "reject"], effect: "allow" });
+        try {
+          const id = await a.proposal();
+          during(() => pool().query(change));
+          expect(await reject(id, w().carol, "ag-late"), why).toBe(NOT_FOUND);
+          expect(await status(id), why).toBe("pending");
+        } finally {
+          await pool().query("delete from agent_grants where client_id = 'ag-late'");
+          await pool().query("delete from agents where client_id = 'ag-late'");
+        }
+      }
+      expect(await audited()).toEqual([]);
     });
 
     it("an audit log that cannot take the record: unavailable, no version returned, nothing changed", async () => {

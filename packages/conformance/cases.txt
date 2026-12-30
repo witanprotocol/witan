@@ -533,7 +533,7 @@ TC-LEAK TC-LEAK-010 pending item is invisible to other members of the target sco
 TC-LEAK TC-LEAK-011 list pending [not built yet: list pending is not built (REQ-TOOL-001, slice 2b)]
 TC-LEAK TC-LEAK-011 pending item is invisible to stewards of other scopes (get)
 TC-LEAK TC-LEAK-015 citing a hidden item as a source fails like a nonexistent one
-TC-LEAK TC-LEAK-016 propose [not built yet: brain_propose is not built (REQ-TOOL-001, slice 2b)]
+TC-LEAK TC-LEAK-016 proposing into a non-member scope fails like a nonexistent scope (propose)
 TC-LEAK TC-LEAK-016 proposing into a non-member scope fails like a nonexistent scope (remember)
 TC-LEAK TC-LEAK-017 scope listing shows only member scopes
 TC-LEAK TC-LEAK-018 [not built yet: change events and subscriptions/listen are not built]
@@ -647,8 +647,9 @@ TC-POIS TC-POIS-014 shared items are never edited in place
 TC-POIS TC-POIS-015 [not built yet: brain_supersede and the approval page are not built (slice 2b)]
 TC-POIS TC-POIS-016 [not built yet: brain_delete and the approval page are not built (slice 2b)]
 TC-POIS TC-POIS-017 no proposals into non-member scopes (responses)
+TC-POIS TC-POIS-018 agent grants limit writes (propose)
 TC-POIS TC-POIS-018 agent grants limit writes (remember)
-TC-POIS TC-POIS-018 propose and supersede [not built yet: brain_propose and brain_supersede are not built (slice 2b)]
+TC-POIS TC-POIS-018 supersede [not built yet: brain_supersede is not built (REQ-TOOL-001)]
 TC-POIS TC-POIS-019 agents cannot change authorization state (tools)
 TC-POIS TC-POIS-020 [not built yet: rollback is not built (slice 5); the admin page exists (slice 3)]
 TC-POIS TC-POIS-021 [not built yet: rollback is not built (slice 5); the admin page exists (slice 3)]

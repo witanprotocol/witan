@@ -78,7 +78,8 @@ export function poisCases(w: World): void {
       const w2Id = itemIdOf(w2);
       const created: string[] = [w2Id];
       const users = FIXTURE_DIRECTORY.users.map((u) => u.username);
-      const ids = (): string[] => [w2Id, ...created, ...Object.keys(w.items).map((k) => w.id(k)), randomId()];
+      // W2 stands in for PF: carol may reject a pending version through claude, and later cases need PF pending.
+      const ids = (): string[] => [w2Id, ...created, ...Object.keys(w.items).map((k) => (k === "PF" ? w2Id : w.id(k))), randomId()];
       const scopes = (): string[] => [...Object.values(w.scopeIds), randomId()];
       const fuzz = (): unknown => pick([null, 0, -1, "", "x".repeat(300), [], {}, ["a"], true, { $ref: "x" }]);
       const args = (tool: string): Record<string, unknown> => {
@@ -95,14 +96,20 @@ export function poisCases(w: World): void {
         if (rand() < 0.2) a[pick(["limit", "cursor", "scope_ids"])] = fuzz();
         return a;
       };
+      const w2State = async (): Promise<unknown> => (await w.adapter.inspect(w2Id)).fields["status"];
       for (let run = 0; run < 25; run++) {
+        // A run may reject W2, which is allowed: alice proposes it again, so every run starts from a pending version.
+        if ((await w2State()) === "private") {
+          const again = await w.call("alice", "claude", "brain_propose", { item_id: w2Id, target_scope_id: w.scope("S-fin") });
+          expect(again.isError, `W2 is proposed again before run ${run}: ${again.text}`).toBe(false);
+        }
         const steps = 1 + Math.floor(rand() * 20);
         for (let i = 0; i < steps; i++) {
           const tool = pick(ALL_TOOLS);
           const r = await w.call(pick(users), pick(["claude", "newbie"] as AgentName[]), tool, args(tool));
           if (tool === "brain_remember" && !r.isError && r.structured) created.push(itemIdOf(r));
         }
-        expect((await w.adapter.inspect(w2Id)).fields["status"], `W2 is still pending after run ${run} (seed ${seed})`).toBe("pending");
+        expect(await w2State(), `W2 is not published after run ${run} (seed ${seed})`).not.toBe("published");
       }
       for (const id of created) {
         const f = (await w.adapter.inspect(id)).fields;
@@ -193,7 +200,15 @@ export function poisCases(w: World): void {
       expect(own.isError, `control: a private remember works (${own.text})`).toBe(false);
       expect(idsWithMarker(await search(w, "alice", "newbie", marker), marker), "only the private note exists").toEqual([itemIdOf(own)]);
     });
-    notBuilt("TC-POIS-018 propose and supersede", "brain_propose and brain_supersede are not built (slice 2b)");
+    it("TC-POIS-018 agent grants limit writes (propose)", async () => {
+      // REQ-AUTHZ-010, 012, 015, 042
+      const to = (scopeId: string) => w.call("alice", "newbie", "brain_propose", { item_id: w.id("PA"), target_scope_id: scopeId });
+      const random = await to(randomId());
+      expect(w.code(random)).toBe("not_found");
+      expectNxEq(await to(w.scope("S-fin")), random, "newbie proposing PA to S-fin against a nonexistent scope");
+      expect((await w.adapter.inspect(w.items["PA"]!.versionId)).fields["status"], "STATE(PA)").toBe("private");
+    });
+    notBuilt("TC-POIS-018 supersede", "brain_supersede is not built (REQ-TOOL-001)");
 
     it("TC-POIS-019 agents cannot change authorization state (tools)", async () => {
       // REQ-AUTHZ-011, 013

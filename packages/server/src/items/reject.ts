@@ -11,7 +11,8 @@
 //                          log only (`version.system_reject`) and never to a history (REQ-WRT-041). Withdrawal, delete and erasure of later slices call it too.
 // The audit records are the last statement of the transaction, through the audit interface's manual shape, as in `approve.ts`.
 import type { PoolClient } from "pg";
-import { memberOfScope } from "../authz/pdp.js";
+import { createPdp, memberOfScope } from "../authz/pdp.js";
+import { checkReject, checkVersion } from "../authz/pep.js";
 import { rlsSettingsOf, type RequestCtx } from "../authz/context.js";
 import { actions, mcpActor, pageActor, withAuditRetries, type ActionId, type AuditActor, type AuditEntry } from "../audit/index.js";
 import type { Audit, AppendedHead } from "../audit/index.js";
@@ -148,6 +149,11 @@ async function attemptReject(deps: RejectDeps, input: RejectInput): Promise<Reje
         // A steward of the target now, and a member of it (the rule the page was shown under). No window, no readiness: a reject is allowed for any open proposal.
         if (!(await stewardScopesOf(tx, person, input.orgId)).includes(target.id)) return null;
         if (!(await memberOfScope(tx, target, await deps.directory.facts(person, tx)))) return null;
+        // Through an agent: both principals again, on this transaction, so an agent blocked or stripped of a grant since the tool's check rejects nothing.
+        if ("caller" in input) {
+          const now = { ...input.caller, pdp: createPdp({ db: tx, directory: deps.directory, orgId: input.orgId }) };
+          if (!(await checkVersion(now, row)) || !(await checkReject(now, row))) return null;
+        }
         return privateState(row);
       },
       apply: async (tx, row, _to, ctx) => {

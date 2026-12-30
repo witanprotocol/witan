@@ -439,6 +439,20 @@ export function approvalCases(w: World): void {
       // REQ-SEC-032, REQ-AUTHZ-042; REQ-WRT-040, REQ-TOOL-702.
       const w2 = await propose(w, "alice", "S-fin");
       const other = await propose(w, "alice", "S-fin");
+      // The agent's half: carol is the steward, and the agent may not reject.
+      const refusedLikeRandom = async (agent: "claude" | "newbie", label: string): Promise<void> => {
+        const none = await w.call("carol", agent, "brain_reject", { item_id: randomItem() });
+        expect(w.code(none), label).toBe("not_found");
+        expectNxEq(await w.call("carol", agent, "brain_reject", { item_id: w2.itemId }), none, label);
+        expect(await finOf(w2), `STATE(W2), ${label}`).toBe("pending");
+      };
+      await refusedLikeRandom("newbie", "an agent with the default grants only");
+      await w.addGrant("claude", { selector: "scope", scope: "S-fin", actions: ["reject"], effect: "deny" });
+      try {
+        await refusedLikeRandom("claude", "an agent denied reject on S-fin");
+      } finally {
+        await w.restoreGrants();
+      }
       const r = await w.call("carol", "claude", "brain_reject", { item_id: w2.itemId });
       expect(r.isError, r.text).toBe(false);
       expect((r.structured as { item: { status: string } }).item.status).toBe("private");

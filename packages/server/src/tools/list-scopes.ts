@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
 // brain_list_scopes (REQ-TOOL-401, 011; REQ-AUTHZ-035). The set is the readable scopes of the request context, which is the person AND the agent; nothing
-// else is looked at, so no count, cursor or cost depends on a scope outside it. A name that fails to open leaves its scope out (REQ-AUTHZ-043) with
+// else is looked at, so no count and no cursor depends on a scope outside it. A name that fails to open leaves its scope out (REQ-AUTHZ-043) with
 // one content-free alert. No member and no steward is named: `steward` is said of the caller only. A listing carries no item, so nothing goes to the read log.
 import { raiseAlert } from "../alerts/raise.js";
 import { checkPrivateWrite, checkTargetScope } from "../authz/pep.js";
@@ -48,7 +48,11 @@ export async function brainListScopes(d: ToolDeps, token: TokenContext, given: u
   try {
     const ids = ctx.readable.scopeIds;
     const info = await ctx.scopeInfo(ids);
-    const names = await openScopeNames(d.keys, ctx.client, ids, () => raiseAlert({ pool: d.context.pool, clock: d.clock }, { kind: "scope_name", subject: { type: "none" } }));
+    let failed = false;
+    const names = await openScopeNames(d.keys, ctx.client, ids, () => (failed = true));
+    // A key service that stopped in between opens no name: that is an outage, not a damaged name, and not a shorter list.
+    if (!d.keys.serving()) return UNAVAILABLE;
+    if (failed) raiseAlert({ pool: d.context.pool, clock: d.clock }, { kind: "scope_name", subject: { type: "none" } });
     const visible: WireScope[] = ctx.readable.privateReadable ? [{ id: ctx.privateScopeId, type: "private", name: "Private" }] : [];
     for (const id of ids) {
       const type = info.get(id)?.kind;
