@@ -9,5 +9,5 @@ allowBuilds:
   protobufjs: false
   ssh2: false
 overrides:
-  # GHSA-g3hv-75wg-m249, GHSA-c2rc-mfgr-7g6v, GHSA-hp5p-9wvv-f553: node-pg-migrate 9.0.1 allows any glob 14.0.x; this holds it at a fixed one. Remove once it requires glob >= 14.0.9.
-  node-pg-migrate>glob: 14.0.9
+  # GHSA-g3hv-75wg-m249, GHSA-c2rc-mfgr-7g6v, GHSA-hp5p-9wvv-f553, GHSA-ph72-6qx5-m2gq: node-pg-migrate 9.0.1 asks for glob ~14.0.0 and no 14.x has the last fix. Remove once it requires glob >= 15.0.5.
+  node-pg-migrate>glob: 15.0.20
