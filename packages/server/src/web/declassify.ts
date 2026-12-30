@@ -20,7 +20,6 @@ import { SESSION_COOKIE, type PageSession, type Sessions } from "../auth/session
 import { checkSourceForPage, checkVersionForPage, commitPageReads, establishPageContext, type PageCtx } from "../authz/page.js";
 import { ContextRejected, ContextUnavailable } from "../authz/context.js";
 import type { PagePermit, VersionRef } from "../authz/permit.js";
-import type { PersonHandle } from "../directory/types.js";
 import type { Clock } from "../clock.js";
 import type { Config } from "../config.js";
 import { isOwnProposal, offeredTo, removedAmong, removedSourceWalk, storedSnapshot, type OfferedRequest } from "../items/declass.js";
@@ -188,7 +187,7 @@ ${items}
     };
   }
 
-  function view(body: ItemBody, names: Map<string, string | undefined>, offered: OfferedRequest, sources: SourceLine[], csrf: string, own: boolean, toOrg: boolean, titles: Titles, writer: string): Html {
+  function view(body: ItemBody, names: Map<string, string | undefined>, offered: OfferedRequest, sources: SourceLine[], csrf: string, own: boolean, toOrg: boolean, titles: Titles): Html {
     let markers = 0;
     const show = (s: string): Html => {
       const r = showText(s);
@@ -205,11 +204,10 @@ ${items}
         ? html`<li><strong>${titleHtml(show, s.body.title)}</strong>${written(show(s.body.content), "pre")}</li>`
         : html`<li>A source recorded in ${recorded} that is removed or that you cannot read. Its content is not shown.</li>`,
     );
-    const who = titles === null ? null : html`<bdi>${show(writer)}</bdi>`;
     const why =
-      who === null
+      titles === null
         ? html`This note was written with content from <strong>${recorded}</strong>.`
-        : html`${who} saw titles of notes in <strong>${recorded}</strong>, or of their own notes that draw on ${recorded}, ${titles === "or request" ? "or was shown a request of someone else whose text may carry them, " : ""}before they wrote this note. Which titles is not kept.`;
+        : html`The writer saw titles of notes in <strong>${recorded}</strong>, or of their own notes that draw on ${recorded}, ${titles === "or request" ? "or was shown a request of someone else whose text may carry them, " : ""}before they wrote this note. Which titles is not kept.`;
     const note = markerNote(markers);
     // What the confirm leads to, and who decides about the text from then on (REQ-SEC-037, REQ-SEC-070 item 5).
     const next = toOrg
@@ -265,9 +263,7 @@ ${sourceItems.length === 0 ? html`<p>None are shown.</p>` : html`<ul class="link
       await commitPageReads(ctx, [ref, ...sources.refs], "content");
       const csrf = issueCsrf(reply);
       await ctx.abort().catch(() => undefined);
-      const record = sources.titles === null ? null : await deps.accounts.openRecord(ref.writerHandle as PersonHandle);
-      const writer = record?.kind === "ok" ? record.record.name : "The writer";
-      return sendHtml(reply, 200, page("Declassification", html`${steppedLine(req.query, "Now choose Confirm declassification, or Reject.")}${view(body, names, offered, sources.items, csrf, own, toOrg, sources.titles, writer)}`, { shell: await shellFor(reply, session.handle, "approvals", csrf) }));
+      return sendHtml(reply, 200, page("Declassification", html`${steppedLine(req.query, "Now choose Confirm declassification, or Reject.")}${view(body, names, offered, sources.items, csrf, own, toOrg, sources.titles)}`, { shell: await shellFor(reply, session.handle, "approvals", csrf) }));
     } catch (e) {
       deps.log?.(`declassification page unavailable: ${e instanceof Error ? e.constructor.name : "unexpected"}`);
       return unavailablePage(reply);

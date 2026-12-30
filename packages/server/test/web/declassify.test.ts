@@ -521,7 +521,7 @@ describe("the declassification page", () => {
       const z = (await remember(a.e.w.alice, "Alice note", org())).id;
       expect(await waitsFor(z)).toEqual([fin()]);
       const text = (await open(carol, z, fin())).replace(/<[^>]+>/g, "");
-      expect(text).toContain("alice saw titles of notes in Finance, or of their own notes that draw on Finance, before they wrote this note. Which titles is not kept.");
+      expect(text).toContain("The writer saw titles of notes in Finance, or of their own notes that draw on Finance, before they wrote this note. Which titles is not kept.");
       for (const absent of ["Finance source", "Sources recorded in", "written with content from", "None are shown"]) expect(text).not.toContain(absent);
       expect(await entries(a.e.w.carol)).toEqual([`${z} ${org()} request`, `${z} ${fin()} listed`].sort());
       expect(await waitsFor((await remember(a.e.w.carol, "For all", org())).id)).toEqual([fin()]);
@@ -542,7 +542,7 @@ describe("the declassification page", () => {
       const hana = await a.browserFor(a.hana);
       expect((await page(hana, y, people())).statusCode).toBe(404);
       await member(a.hana, "G-fin");
-      expect((await open(hana, y, people())).replace(/<[^>]+>/g, "")).toContain("carol saw titles of notes in People, or of their own notes that draw on People, or was shown a request of someone else whose text may carry them, before they wrote this note.");
+      expect((await open(hana, y, people())).replace(/<[^>]+>/g, "")).toContain("The writer saw titles of notes in People, or of their own notes that draw on People, or was shown a request of someone else whose text may carry them, before they wrote this note.");
     });
 
     it("a steward outside the target scope: her later note still waits for the target scope of the proposal (TC-LEAK-102)", async () => {
