@@ -730,6 +730,10 @@ export const AGENTS = {
   back: (name: string): string => `Back to ${name}`,
   agentFallback: "This agent",
   notOffered: "This action is not offered for this agent. Nothing was changed.",
+  approvedMeanwhile: (name: string): string => `${name} was approved while you were confirming it is you, so your approval was not saved. Check the access it has now and change it if needed.`,
+  blockedMeanwhile: (name: string): string => `${name} was blocked while you were confirming it is you, so your approval was not saved.`,
+  cannotApprove: "This agent cannot be approved now. Nothing was changed.",
+  checkAccess: "Check its access",
 } as const;
 
 // ---- Alerts and named notices (Task 19; Uma F10, wireframes 16 and 17) ---------------------------------------------------------------------------

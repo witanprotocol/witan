@@ -695,9 +695,28 @@ describe("approve and the access matrix (wireframe 14)", () => {
     expect(r.body).not.toContain("How much may");
   });
 
+  // #121: the approval form is gone when the page comes back from the step-up. Without a kept approval of this session, nothing is claimed about one.
+  it.each([
+    ["approved during the step-up", "approved", "changed", "The agent at notes.example.com was approved while you were confirming it is you, so your approval was not saved. Check the access it has now and change it if needed."],
+    ["blocked during the step-up", "blocked", "changed", "The agent at notes.example.com was blocked while you were confirming it is you, so your approval was not saved."],
+    ["approved, with no kept approval", "approved", null, "This agent cannot be approved now. Nothing was changed."],
+    ["blocked, with no kept approval", "blocked", null, "This agent cannot be approved now. Nothing was changed."],
+  ] as const)("an approval that is no longer offered says why and leads to the agent's access: %s", async (_name, status, kept, text) => {
+    const draft = vi.fn(async () => kept);
+    const a = await app({ agents: { detail: vi.fn(async () => detail(agent("NOTESREF", { displayName: "Notes", status }), { forms: {} })) } as never, draft: draft as never });
+    const r = await a.get("/admin/agents/NOTESREF/approve?draft=dka&stepped=1", "admin");
+    expect(draft).toHaveBeenLastCalledWith(expect.anything(), "dka", { kind: "agent.approve", objectRef: "NOTESREF", token: undefined });
+    expect(r.status).toBe(409);
+    const t = textOf(r.body);
+    expect(t).toContain(text);
+    expect(t).not.toContain("not offered");
+    expect(t).not.toContain("another administrator");
+    expect(r.body).toMatch(/<a [^>]*href="\/admin\/agents\/NOTESREF"[^>]*>Check its access<\/a>/);
+  });
+
   it("an action the server does not offer is said, and a post with no token is forbidden", async () => {
     const a = await one(detail(notes, { forms: {} }));
-    const r = await a.get("/admin/agents/NOTESREF/approve", "admin");
+    const r = await a.get("/admin/agents/NOTESREF/access", "admin");
     expect(r.status).toBe(409);
     expect(textOf(r.body)).toContain("This action is not offered for this agent. Nothing was changed.");
     expect((await a.post("/admin/agents/NOTESREF/approve", { access: "personal" }, "admin")).status).toBe(403);

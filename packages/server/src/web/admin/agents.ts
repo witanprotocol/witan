@@ -201,6 +201,12 @@ async function accessPage(ctx: AdminCtx, d: AgentDetail, mode: Mode, extra: Page
       body: html`${levelWarning(a)}<div class="warning"><strong>${w.lead}</strong> ${w.text}</div>${mode === "approve" ? html`<p>${AGENTS.notApprovedYet}</p>` : ""}${postForm({ action, csrf: ctx.csrf, token: extra.confirm.token, children: html`${carried}${actions(html`<button type="submit">${mode === "approve" ? AGENTS.approveButton : w.save}</button>`, cancelLink(action, w.back))}` })}`,
     });
   }
+  if (token === undefined && mode === "approve") {
+    // Only an approval this session kept across a step-up and never submitted (a submit drops it) was cut off by the change, so only then does the page say so (#121).
+    const cutOff = (await ctx.draft({ kind: "agent.approve", objectRef: a.ref, token, subject: agentRef(a, true) })).box !== undefined;
+    const why = cutOff && a.status === "approved" ? AGENTS.approvedMeanwhile(agentRef(a, true)) : cutOff && a.status === "blocked" ? AGENTS.blockedMeanwhile(agentRef(a, true)) : AGENTS.cannotApprove;
+    return ctx.fixed(409, h1, why, { href: back.href, label: AGENTS.checkAccess });
+  }
   if (token === undefined) return ctx.fixed(409, h1, AGENTS.notOffered, back);
 
   const sameCell = (x: GrantCell, y: GrantCell): boolean => rowKey(x.selector) === rowKey(y.selector) && x.action === y.action && x.effect === y.effect;
