@@ -115,6 +115,7 @@ main p:has(> a:only-child) + p:has(> a:only-child) { margin-top: var(--s5); }
 summary { min-height: 2.75rem; padding-block: var(--s3); }
 input[type=file] { min-height: 2.75rem; }
 .muted { color: var(--muted); }
+.fine { margin: var(--s2) 0 0; font-size: .8125rem; line-height: 1.4; color: var(--muted); }
 /* A name an agent chose for itself (REQ-PRIN-013): written by the agent, so in the written voice, italic, set apart in a box the server never uses for its own words. */
 .chosen { font-family: var(--serif); font-style: italic; background: var(--claim-bg); border: 1px solid var(--field); border-radius: var(--radius); padding: 0 .25em; unicode-bidi: isolate; overflow-wrap: anywhere; }
 /* As a block of its own: the server's label in sans above, the claim behind a double rule, as a quotation. */

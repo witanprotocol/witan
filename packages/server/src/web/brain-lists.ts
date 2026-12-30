@@ -8,6 +8,7 @@ import type { ItemBody } from "../items/sealing.js";
 import { backTo, ICONS, nameOf, partRow, placePath, placesNav, placesOf, readersOf, searchForm, wrotePath, type BrainPages, type BrainRequest, type Place } from "./brain-page.js";
 import { bindingOf, cursorOf, MAY_WAIT_LONGER, noteList, noteRow, noteRows, openTitles, PAGE, pager, staleView, waitingFacts, type NoteRow } from "./brain-rows.js";
 import { html, type Html } from "./html.js";
+import { DATES_LINE } from "./layout.js";
 import { fillPage } from "./page-cursor.js";
 import { dateText } from "./time.js";
 
@@ -36,6 +37,7 @@ export function registerLists(app: FastifyInstance, b: BrainPages): void {
     if (rows.length === 0 && from !== null) return { rows, bodies, none: html`<p>There are no more notes.</p>\n<p><a href="${a.href}">Back to the first page</a></p>`, pager: "" };
     return { rows, bodies, none: rows.length === 0 ? a.empty : null, pager: pager(b, binding, a.href, page, rows[0]?.pos, rows[rows.length - 1]?.pos) };
   }
+  const datesLine = (rows: readonly NoteRow[]): Html | "" => (rows.length > 0 ? DATES_LINE : "");
   const cursorIn = (query: unknown): unknown => (query as Record<string, unknown>)["cursor"];
   /** The place an address names, when the person is a member of it now. */
   const placeIn = (places: readonly Place[], params: unknown): Place | undefined => places.find((p) => p.id === (params as { id: string }).id);
@@ -67,7 +69,7 @@ ${searchForm(csrf, { within: place })}
 ${placesNav(places, placePath(place.id))}
 <div>
 ${found.none ?? noteList(found.rows.map((x) => noteRow(x, found.bodies, "h2", facts(x))))}
-${found.pager}</div>
+${found.pager}${datesLine(found.rows)}</div>
 </div>`,
     };
   });
@@ -103,7 +105,7 @@ ${noteList(waiting.map((x) => noteRow(x, found.bodies, "h3", waitingFacts(places
 <p class="muted after">${MAY_WAIT_LONGER}</p>
 `}${rest.length === 0 ? "" : html`<h2>Only you can see these</h2>
 ${noteList(rest.map(restRow))}
-`}${found.none ?? ""}${found.pager}</div>
+`}${found.none ?? ""}${found.pager}${datesLine(found.rows)}</div>
 </div>`,
     };
   });
@@ -154,7 +156,7 @@ ${wrote.map((p) => html`${partRow(wrotePath(p.id), nameOf(p.name), count.get(p.i
 ${placesNav(places, null)}
 <div>
 ${found.none ?? noteList(found.rows.map((x) => noteRow(x, found.bodies, "h2", html`shared ${day(x)}`)))}
-${found.pager}</div>
+${found.pager}${datesLine(found.rows)}</div>
 </div>`,
     };
   });

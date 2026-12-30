@@ -48,8 +48,7 @@ export function registerBrain(app: FastifyInstance, deps: BrainDeps): void {
       body: (csrf) => html`<h1>Brain</h1>
 <p class="lede">Notes that you and your colleagues saved with your AI apps. You see only the notes you may read.</p>
 ${searchForm(csrf)}
-${empty ? html`<div class="start"><p><strong>No notes for you to read yet.</strong> Notes are written by the AI apps that people connect to Witan. Ask your admin how to connect yours. Then tell it, for example: "Save this in Witan".</p>${admin ? html`
-<p>You decide which AI apps may do what under <a href="/admin">Administration</a>.</p>` : ""}</div>\n` : ""}<ul class="parts" role="list">
+${empty ? html`<div class="start"><p><strong>No notes for you to read yet.</strong> Notes are written by the AI apps that people connect to Witan. ${admin ? html`You decide which apps may do what under <a href="/admin">Administration</a>.` : html`Ask your admin how to connect yours. Then tell it, for example: "Save this in Witan".`}</p></div>\n` : ""}<ul class="parts" role="list">
 ${approves ? html`${partRow("/approvals", html`Waiting for you`, waiting, html`Requests that need your decision`, waiting > 0, "request")}\n` : ""}${partRow("/brain/mine", html`Mine`, mine?.n ?? 0, html`Notes you wrote that are not shared${why.length > 0 ? `: ${why.join(", ")}` : ""}`)}
 ${places.map((p) => html`${partRow(placePath(p.id), nameOf(p.name), count.get(p.id)?.n ?? 0, html`${readersOf(p)} can read these`)}\n`)}</ul>`,
     };

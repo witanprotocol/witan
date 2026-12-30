@@ -12,6 +12,7 @@ import { backTo, ICONS, nameOf, placesOf, searchForm, type BrainPages, type Plac
 import { bindingOf, cursorOf, noteList, noteRow, noteRows, openTitles, PAGE, staleView, waitingFacts, type NoteRow } from "./brain-rows.js";
 import { html, type Html } from "./html.js";
 import { KeptSearches, type KeptSearch } from "./kept-searches.js";
+import { DATES_LINE } from "./layout.js";
 import { fillPage, sealPageCursor } from "./page-cursor.js";
 import { oneValue } from "./refs.js";
 import { dateText } from "./time.js";
@@ -137,7 +138,7 @@ ${NOTHING}`;
         body: (csrf) => html`${form(places, csrf, { q, scope })}
 <div class="results">
 ${results}
-${next}</div>`,
+${next}${shown.length > 0 ? DATES_LINE : ""}</div>`,
       };
     },
     prepare,

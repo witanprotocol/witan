@@ -9,6 +9,7 @@ import { linksHtml, loadLinks, titlesOf } from "./brain-links.js";
 import { backTo, ICONS, nameOf, personName, placePath, placesOf, type BrainPages } from "./brain-page.js";
 import { MAY_WAIT_LONGER, openTitles } from "./brain-rows.js";
 import { CHOSEN_MARK_APP, html, markerNote, nameBlock, showText, titleHtml, written, type Html } from "./html.js";
+import { DATES_LINE } from "./layout.js";
 import { isVersionId } from "./refs.js";
 import { dateText } from "./time.js";
 
@@ -143,6 +144,7 @@ ${asked ? html`<dt>Approved by</dt><dd>${approval}</dd>\n` : ""}<dt>Review</dt><
 ${label ? html`<dt>Label</dt><dd>${label}</dd>\n` : ""}${history.length === 0 ? "" : html`<dt>History</dt><dd><ul class="history" role="list">${history}</ul></dd>\n`}<dt class="wide">Written with</dt>
 ${appRows}
 </dl>
+${DATES_LINE}
 </section>
 </div>
 ${links}`,

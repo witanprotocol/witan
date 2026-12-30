@@ -141,6 +141,9 @@ export const notFoundPage = (reply: FastifyReply): FastifyReply =>
 export const notOpenedPage = (reply: FastifyReply): FastifyReply =>
   sendHtml(reply, 403, page("Not opened", html`<h1>Not opened</h1><p>Your browser asked for this page before you did. Open it yourself to see it.</p>`));
 
+/** For the end of every page that shows a day without a time: the server knows no time zone of the person. */
+export const DATES_LINE = html`<p class="fine">Dates follow world time (UTC), so a date can be one day off from yours.</p>`;
+
 /** The sign-out form of a signed-in page (it needs the anti-CSRF token of the page). */
 export const signOutForm = (csrf: string, cls = "secondary"): Html => html`<form method="post" action="/signout"><input type="hidden" name="csrf" value="${csrf}"><button type="submit" class="${cls}">Sign out</button></form>`;
 

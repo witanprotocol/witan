@@ -8,6 +8,9 @@
 h1 { margin-bottom: var(--s1); }
 h1.title { margin-bottom: var(--s3); }
 .lede { margin: 0 0 var(--s3); color: var(--muted); }
+/* A long name without spaces breaks where it must, so no page scrolls sideways. */
+.lede, form.search label, .back a, nav.places a { overflow-wrap: anywhere; }
+form.search .field, nav.places li, .back a > span { min-width: 0; }
 
 /* Search is one bar: the button sits inside the field's end. */
 body.app:not(.admin) main form.search { display: grid; gap: var(--s2); max-width: 38rem; margin: 0 0 var(--s3); }
@@ -21,6 +24,14 @@ form.search .in select { width: 100%; max-width: 20rem; }
   form.search input[type=search] { padding-inline-end: 4rem; }
   form.search .find { width: 2.75rem; padding: 0; }
   form.search .find span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+}
+/* With a choice of place: field, choice and button in one row, in the order of the Tab key. */
+@media (min-width: 40rem) {
+  body.app:not(.admin) main form.search:has(.in) { grid-template-columns: minmax(0, 1fr) 15rem auto; gap: var(--s3); align-items: end; max-width: 56rem; }
+  form.search:has(.in) :is(.field:not(.in), .in, .find) { grid-area: auto; }
+  form.search:has(.in) input[type=search] { padding-inline-end: 1.125rem; }
+  form.search:has(.in) :is(select, .find) { min-height: 3rem; margin: 0; }
+  form.search:has(.in) .find { border-radius: var(--btn-r); }
 }
 
 /* The parts of the brain with their numbers. What waits stands apart, the rest is one card; two across where they fit. The whole row is the link. */
@@ -50,6 +61,19 @@ ul.parts .go { grid-column: 3; grid-row: 1 / span 2; width: 1rem; height: 1rem; 
   main:has(> ul.parts) { display: grid; grid-template-columns: minmax(0, 1fr) 26rem; column-gap: var(--s5); }
   main:has(> ul.parts) > form.search { grid-column: 2; grid-row: 1 / span 2; align-self: end; width: 100%; }
   main > :is(ul.parts, .start) { grid-column: 1 / -1; }
+  main:has(> .brain):has(> form.search) { display: grid; grid-template-columns: minmax(0, 1fr) 26rem; column-gap: var(--s5); }
+  main:has(> .brain) > :is(.back, h1, .lede) { grid-column: 1; }
+  main:has(> .brain) > form.search { grid-column: 2; grid-row: 2 / span 2; align-self: end; width: 100%; }
+  main > .brain { grid-column: 1 / -1; }
+}
+/* Large text on a phone: the words get the whole row, under them who can read, beside them the number. */
+ul.parts { container-type: inline-size; }
+ul.parts a:focus-visible { border-radius: var(--field-r); }
+@container (max-width: 15rem) {
+  ul.parts a, main ul.parts li > a:not(.button) { grid-template-columns: minmax(0, 1fr) auto; column-gap: var(--s2); padding-inline: var(--s3); }
+  ul.parts .go { display: none; }
+  ul.parts .about-part { grid-column: 1 / -1; }
+  ul.parts .num { grid-row: 1; }
 }
 
 /* An empty brain says what it is and how to start. */
@@ -89,8 +113,14 @@ ul.notes .go { position: absolute; right: var(--s3); top: 50%; width: 1rem; heig
 .tag { display: inline-flex; align-items: center; gap: .3rem; margin-right: .25rem; padding: 0 var(--s2); font-size: .8125rem; line-height: 1.5rem; font-weight: 600; vertical-align: middle; white-space: nowrap; color: var(--fg); background: var(--soft); border-radius: var(--tag-r); }
 .tag .i { width: .875rem; height: .875rem; stroke-width: 2.25; }
 .tag.waiting { color: var(--sec-fg); background: var(--sec); }
-@media (min-width: 60rem) { ul.notes li { display: grid; grid-template-columns: minmax(0, 4fr) minmax(0, 5fr); gap: 0 var(--s4); align-items: center; } ul.notes p { margin: 0; } }
+/* The facts take the width they need, the same in every row, and the titles the rest. */
+@media (min-width: 60rem) {
+  ul.notes { display: grid; grid-template-columns: minmax(0, 1fr) fit-content(55%); }
+  ul.notes li { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; gap: 0 var(--s4); align-items: center; }
+  ul.notes p { margin: 0; }
+}
 @media (max-width: 39.99rem) { ul.notes li { padding: var(--s2) 2rem var(--s2) var(--s3); } ul.notes .go { right: var(--s2); } }
+.results > p { max-width: 45rem; }
 main p.after { margin: var(--s2) 0 0; font-size: var(--step--1); line-height: 1.45; }
 
 /* A note: where it is comes first, under its title. */
@@ -98,6 +128,7 @@ main p.after { margin: var(--s2) 0 0; font-size: var(--step--1); line-height: 1.
 .where p { max-width: 45rem; margin: 0; line-height: 1.45; text-wrap: pretty; }
 .where .spot { font-size: var(--step-1); font-weight: 600; line-height: 1.3; }
 .where .muted { font-size: .9375rem; }
+.where:not(:has(p + p + p)) { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 var(--s3); }
 /* What Witan knows: label and fact on one line, above each other where large text leaves no room; the app takes the card's full width, last. */
 .about-version { container-type: inline-size; }
 .version > .about-version dl.facts { display: grid; grid-template-columns: 6.25rem minmax(0, 1fr); gap: var(--s1) var(--s3); }
@@ -111,6 +142,7 @@ ul.history time { color: var(--muted); white-space: nowrap; }
 .app-warning { color: var(--warn); }
 .app-warning .i { width: 1rem; height: 1rem; vertical-align: -.2em; }
 @media (min-width: 60rem) { .version { grid-template-columns: minmax(0, 1fr) 22.5rem; } }
+@media (max-width: 59.99rem) { .version > .about-version { margin-top: var(--s3); } }
 
 /* The links of a note, once in the page: two headed lists. Where there is room they take the two sides of a picture and lines are drawn between them. */
 .links { container-type: inline-size; margin-top: var(--s2); }
@@ -128,7 +160,6 @@ ul.history time { color: var(--muted); white-space: nowrap; }
 .draw { display: none; }
 .net .rest { margin: 0; }
 main .net .rest > a:only-child { display: inline-flex; align-items: center; min-height: 2.75rem; padding: 0 var(--s4); background: none; color: var(--accent); text-decoration: underline; }
-.links .fine { margin: var(--s2) 0 0; font-size: .8125rem; line-height: 1.4; color: var(--muted); }
 /* Lists: one card for each side. */
 @container (max-width: 35.99rem) {
   .side { overflow: clip; overflow-clip-margin: 4px; }
@@ -142,12 +173,12 @@ main .net .rest > a:only-child { display: inline-flex; align-items: center; min-
 /* The picture: based on, this note, used in. Every row of a side is equally high, so the lines meet the boxes at any text size. */
 @container (min-width: 36rem) {
   .net { display: grid; grid-template-rows: auto auto auto auto auto; justify-content: start; }
-  .net.has-based { grid-template-columns: [based] minmax(0, 21rem) [b] 3rem [this] auto; }
-  .net.has-used { grid-template-columns: [this] auto [u] 3rem [used] minmax(0, 21rem); }
+  .net.has-based:not(.has-used) { grid-template-columns: [based] minmax(0, 21rem) [b] 3rem [this] auto minmax(0, 1fr); }
+  .net.has-used:not(.has-based) { grid-template-columns: [this] auto [u] 3rem [used] minmax(0, 21rem) minmax(0, 1fr); }
   .net.has-based.has-used { grid-template-columns: [based] minmax(0, 1fr) [b] 2.5rem [this] auto [u] 2.5rem [used] minmax(0, 1fr); }
   .side, .draw { display: contents; }
-  .net.list { grid-template-columns: minmax(0, 45rem); }
-  .net.list ul { display: grid; gap: var(--s2); }
+  .net.list { grid-template-columns: minmax(0, 1fr); }
+  .net.list ul { display: grid; gap: var(--s2); grid-template-columns: repeat(auto-fill, minmax(min(100%, 20rem), 1fr)); }
   .based > * { grid-column: based; }
   .used > * { grid-column: used; }
   .net h2 { grid-row: 1; }
@@ -155,10 +186,14 @@ main .net .rest > a:only-child { display: inline-flex; align-items: center; min-
   .near { grid-row: 3; display: grid; grid-auto-rows: 1fr; }
   .far { grid-row: 4; }
   .rest { grid-row: 5; }
-  .near li, main .net ul.near > li:has(> a) { display: grid; align-items: center; padding-block: var(--s1); }
+  .near li, main .net ul.near > li:has(> a) { display: grid; align-items: stretch; padding-block: var(--s1); }
   main .net li > a:not(.button) { padding: var(--s2) var(--s3); border: 1px solid var(--card-line); border-radius: var(--field-r); box-shadow: var(--lift); }
+  main .net ul.near li > a:not(.button) { display: grid; align-content: center; }
   .net ul.near .what { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
+  main .net .rest > a:only-child { padding: 0 calc(var(--s3) + 1px); }
   .net ul.far { margin-top: var(--s2); }
+  /* The other links of a note with one side: in as many columns as fit. */
+  .net:not(.has-based.has-used) ul.far { grid-column-end: -1; display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 17rem), 1fr)); gap: 0 var(--s3); }
   main .net ul.far li > a:not(.button) { background: none; box-shadow: none; border-color: transparent; }
   .this { grid-column: this; grid-row: 3; align-self: center; padding: var(--s2) var(--s3); font-size: var(--step--1); font-weight: 600; line-height: 1.3; color: var(--sec-fg); background: var(--sec); border: 1px solid var(--picked-line); border-radius: 2rem; white-space: nowrap; }
   .lines { grid-row: 3; position: relative; }
@@ -167,6 +202,8 @@ main .net .rest > a:only-child { display: inline-flex; align-items: center; min-
   .lines svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
   .lines path { fill: none; stroke: var(--field); stroke-width: 1.5; }
 }
+/* Two lines of a title only where they hold about a hundred letters: a full title is seen by opening the note, and that is a read. */
+@container (min-width: 60rem) { .net ul.near .what { -webkit-line-clamp: 2; } }
 @media (forced-colors: active) {
   ul.parts li, ul.notes, .where, .start, .tag, ul.parts .num b, .net a { border: 1px solid CanvasText; }
   nav.places a[aria-current=page] { outline: 2px solid Highlight; }

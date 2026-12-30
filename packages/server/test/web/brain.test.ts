@@ -85,8 +85,10 @@ describe("the Brain pages", () => {
       const start = "No notes for you to read yet. Notes are written by the AI apps that people connect to Witan. Ask your admin how to connect yours.";
       const t = text((await get(alice, "/brain")).body);
       expect(t).toContain(start);
-      expect(t).not.toContain("You decide which AI apps");
-      expect(text((await get(await a.browserFor(a.admin), "/brain")).body)).toContain("You decide which AI apps may do what under Administration .");
+      expect(t).not.toContain("You decide which apps");
+      const admin = text((await get(await a.browserFor(a.admin), "/brain")).body);
+      expect(admin).toContain("Notes are written by the AI apps that people connect to Witan. You decide which apps may do what under Administration .");
+      expect(admin).not.toContain("Ask your admin");
       expect(text((await get(alice, "/brain/mine")).body)).toContain("You have no unshared notes. When your AI app saves a note for you alone, it appears here.");
       expect(text((await get(alice, place(w().scopes.fin))).body)).toContain("No notes here yet. A note appears here when someone shares it through their AI app and it is approved.");
       expect(text((await get(alice, "/brain/wrote")).body)).toContain("There are no shared notes of yours in the places you are in.");
@@ -132,7 +134,7 @@ describe("the Brain pages", () => {
       const res = await get(alice, place(w().scopes.fin));
       expect(res.headers["cache-control"]).toBe("private, no-store");
       const t = text(res.body);
-      expect(t).toMatch(/Finance Everyone in Finance can read these notes\. Newest first\. Search the notes in Finance .*Fin two by you, \d+ December Fin one \d+ December$/);
+      expect(t).toMatch(/Finance Everyone in Finance can read these notes\. Newest first\. Search the notes in Finance .*Fin two by you, \d+ December Fin one \d+ December Dates follow world time \(UTC\), so a date can be one day off from yours\.$/);
       for (const hidden of ["Org one", "Bob asks", "Only in the note"]) expect(t).not.toContain(hidden);
       expect(/<title>([^<]*)/.exec(res.body)?.[1]).toBe("Notes in one place - Witan");
       expect(await logged()).toEqual([`${one} ${w().scopes.fin} listed`, `${two} ${w().scopes.fin} listed`].sort());
@@ -267,12 +269,11 @@ describe("the Brain pages", () => {
       const back = await mine("Alice got back");
       await returned(back);
       const asked = await a.proposal({ title: "Alice asks", target: w().scopes.fin });
-      await pool().query("update item_versions set created_at = '2026-11-01T00:00:00Z' where id = $1", [asked]); // what waits comes first, also when it is the oldest
       await shared(w().scopes.fin, "Alice shared", w().alice);
       await mine("Bob keeps", "bob");
       const t = text((await get(alice, "/brain/mine")).body);
       expect(t).toMatch(/Shared notes you wrote Waiting for approval Alice asks Waiting you asked to share it with Finance , 3 December If you opened someone else&#39;s request before you wrote this note, your note may have to wait until that request is decided or taken back, and more people may then have to agree\. Only you/);
-      expect(t).toMatch(/Only you can see these Alice got back Returned to you on 2 December\. Not shared\. Alice keeps Only you saved \d+ December$/);
+      expect(t).toMatch(/Only you can see these Alice got back Returned to you on 2 December\. Not shared\. Alice keeps Only you saved \d+ December Dates follow world time \(UTC\), so a date can be one day off from yours\.$/);
       for (const hidden of ["Alice shared", "Bob keeps", "carol"]) expect(t).not.toContain(hidden);
       expect(await logged()).toEqual([kept, back, asked].map((id) => `${id} ${w().scopes.priv.alice} listed`).sort());
       // The steward's own Mine holds nothing of what waits for her.
@@ -301,9 +302,13 @@ describe("the Brain pages", () => {
       }
     });
 
-    it("a further page that has become empty says so and leads back to the first one", async () => {
-      for (let i = 0; i < 26; i++) await mine(`Mine ${i}.`);
-      const next = hrefOf((await get(alice, "/brain/mine")).body, "Next page");
+    it("what waits is on the first page of Mine, however old it is; a further page that has become empty says so and leads back to the first one", async () => {
+      for (let i = 0; i < 25; i++) await mine(`Mine ${i}.`);
+      const asked = await a.proposal({ title: "Alice asks", target: w().scopes.fin });
+      await pool().query("update proposals set requirements_computed_at = '2026-11-01T00:00:00Z' where version_id = $1", [asked]);
+      const first = (await get(alice, "/brain/mine")).body;
+      expect(first).toContain("Alice asks");
+      const next = hrefOf(first, "Next page");
       await pool().query("delete from item_versions where id in (select id from item_versions where writer_handle = $1 order by created_at limit 1)", [w().alice]);
       const res = await get(alice, next);
       expect(text(res.body)).toMatch(/Shared notes you wrote There are no more notes\. Back to the first page$/);
@@ -337,7 +342,7 @@ describe("the Brain pages", () => {
       const res = await search(alice, { q: "zebra discounts" });
       const t = text(res.body);
       expect(res.headers["cache-control"]).toBe("private, no-store");
-      expect(t).toMatch(/Notes that match " zebra discounts " Price list Finance , \d+ December$/);
+      expect(t).toMatch(/Notes that match " zebra discounts " Price list Finance , \d+ December Dates follow world time \(UTC\), so a date can be one day off from yours\.$/);
       expect(/<title>([^<]*)/.exec(res.body)?.[1]).toBe("Search results - Witan");
       expect(await logged()).toEqual([`${fin} ${w().scopes.fin} listed`]);
       const none = (await search(alice, { q: "zzqq" })).body;
@@ -494,7 +499,7 @@ describe("the Brain pages", () => {
       expect(t).toContain("Label handbook");
       expect(t).toMatch(/History Written \d+ \w+ Approved \d+ \w+ Written with An AI app at app\.example/);
       for (const hidden of ["Sent for approval", "Returned", "steward", "scope"]) expect(t).not.toContain(hidden);
-      expect(t).toContain("Warning: another program on the writer&#39;s computer could pretend to be this app. Not known to this server any more. Name chosen by the app Allowed by your admin Based on");
+      expect(t).toContain("Warning: another program on the writer&#39;s computer could pretend to be this app. Not known to this server any more. Name chosen by the app Allowed by your admin Dates follow world time (UTC), so a date can be one day off from yours. Based on");
       expect(await logged()).toEqual([`${id} ${w().scopes.fin} read`]);
       expect(await audited()).toBe(1);
     });
@@ -520,7 +525,7 @@ describe("the Brain pages", () => {
         await pool().query("insert into agents (client_id, org_id, registration, auth_method, redirect_hosts, level, status) values ($1, $2, 'client_id_metadata', 'none', '{app.example}', $3, 'approved') on conflict do nothing", [clientId, w().orgId, now]);
         const id = await a.e.put({ scope: w().scopes.fin, kind: "group", status: "published", writer, title: "The note", content: "x", agent: { clientId, level: then, name: "Helper" } });
         const t = text((await get(alice, note(id))).body);
-        return /returns to app\.example\. (.*) Allowed by your admin\. Name chosen by the app Helper$/.exec(t)?.[1]?.replace("&#39;", "'");
+        return /returns to app\.example\. (.*) Allowed by your admin\. Name chosen by the app Helper Dates follow world time/.exec(t)?.[1]?.replace("&#39;", "'");
       };
       expect(await app("A1", "A1")).toBe("It proves its identity with a key or secret.");
       expect(await app("A2", "A2")).toBe("Its identity is tied to its own website.");

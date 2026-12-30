@@ -29,7 +29,7 @@ import { openScopeNames, type ItemBody } from "../items/sealing.js";
 import { loadVersionMeta, type VersionMeta } from "../items/store.js";
 import type { ToolDeps } from "../tools/shared.js";
 import { externalLink, html, markerNote, nameBlock, showText, titleHtml, written, type Html } from "./html.js";
-import { doneLine, forbiddenPage, notFoundPage, notOpenedPage, page, sendHtml, steppedLine } from "./layout.js";
+import { DATES_LINE, doneLine, forbiddenPage, notFoundPage, notOpenedPage, page, sendHtml, steppedLine } from "./layout.js";
 import { pageOpener } from "./page-open.js";
 import { shellFor } from "./shell.js";
 import { HOME, isBackground, isOwnNavigation, isPreload } from "./opened-by.js";
@@ -359,7 +359,7 @@ ${items}
 <ul class="links">
 ${requests.map((r) => html`<li><a href="${declassPath(r.id)}">Content of <bdi>${show(names.get(r.recordedScopeId) ?? "a scope")}</bdi>, proposed for <bdi>${show(names.get(r.targetScopeId) ?? "another scope")}</bdi></a></li>`)}
 </ul>${offered.length > requests.length ? html`\n<p><a href="/declassifications">All requests to declassify</a></p>` : ""}`
-      }`, { shell }));
+      }${items.length === 0 ? "" : DATES_LINE}`, { shell }));
     } catch (e) {
       deps.log?.(`approval queue unavailable: ${e instanceof Error ? e.constructor.name : "unexpected"}`);
       unavailablePage(reply);

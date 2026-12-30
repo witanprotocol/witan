@@ -340,6 +340,8 @@ describe("the approval page", () => {
       expect(queue).toContain(`<dt>Name chosen by the agent</dt><dd><bdi class="chosen">${esc(S.agent)}</bdi></dd>`);
       expect(queue).toContain("For <strong><bdi>Finance</bdi></strong>. Proposed ");
       expect(queue).toContain(" by <bdi>alice</bdi>.");
+      // A day without a time says whose day it is, at the end of the page (BRAIN-4).
+      expect(queue).toMatch(/<p class="fine">Dates follow world time \(UTC\), so a date can be one day off from yours\.<\/p>\s*<\/main>/);
       // The version page: each field in its element, the name behind its label, the facts before the sheet in the source.
       expect(version).toContain(`<h1 class="title"><span class="written">${esc(S.title)}</span></h1>`);
       expect(version).toContain(`<pre class="content written">${esc(S.content)}</pre>`);
