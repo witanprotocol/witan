@@ -117,6 +117,39 @@ describe("human pages", () => {
     expect(consent.res.body).toContain('<button type="submit" class="secondary" name="decision" value="deny">Cancel</button>');
   });
 
+  it("every page shows the Witan mark once, named once, and has it as the tab icon", async () => {
+    const ICON = '<link rel="icon" href="/assets/icon.svg" type="image/svg+xml">';
+    const LINK = /<a class="brand" href="\/"><svg class="mark"[^]*?<\/svg><span>Witan<\/span><\/a>/;
+    const cookie = await signIn(env.app, "ana");
+    const p = pkce();
+    const consent = await openConsent(env.app, cookie, { client_id: CLIENT_ID, redirect_uri: REDIRECT_URI, code_challenge: p.challenge, code_challenge_method: "S256" });
+    const pages = {
+      signIn: (await env.app.inject({ method: "GET", url: "/signin" })).body,
+      refusal: (await env.app.inject({ method: "GET", url: "/authorize" })).body,
+      signedIn: (await env.app.inject({ method: "GET", url: "/", headers: { cookie } })).body,
+      signedOutHome: (await env.app.inject({ method: "GET", url: "/" })).body,
+      consent: consent.res.body,
+    };
+    for (const [name, body] of Object.entries(pages)) {
+      expect(body, name).toContain(ICON);
+      expect(body.match(/<svg class="mark"/g), name).toHaveLength(1);
+    }
+    expect(pages.signedIn).toMatch(LINK);
+    // A page without the band says whose it is above its heading, with the way to the start.
+    expect(pages.refusal).toContain("<h1>Cannot sign in</h1>");
+    expect(pages.refusal).toMatch(new RegExp(`<main>\\s*${LINK.source}\\s*<h1>`));
+    // The signed-out Home heading is the word itself, so the mark stands in it and "Witan" is not said twice.
+    expect(pages.signedOutHome).toMatch(/<h1 class="brand"><svg class="mark"[^]*?<\/svg><span>Witan<\/span><\/h1>/);
+    // The consent page offers no way out but its two buttons: no link, whatever the client sent.
+    expect(pages.consent).toMatch(/<main>\s*<p class="brand"><svg class="mark"[^]*?<\/svg><span>Witan<\/span><\/p>/);
+    expect(pages.consent).not.toMatch(/<a /);
+
+    const icon = await env.app.inject({ method: "GET", url: "/assets/icon.svg" });
+    expect(icon.statusCode).toBe(200);
+    expect(icon.headers["content-type"]).toBe("image/svg+xml; charset=utf-8");
+    expect(icon.headers["x-content-type-options"]).toBe("nosniff");
+  });
+
   it("self-hosted stylesheet: served from a fixed allow-list, nothing else is reachable, no inline style on any page", async () => {
     const css = await env.app.inject({ method: "GET", url: "/assets/witan.css" });
     expect(css.statusCode).toBe(200);

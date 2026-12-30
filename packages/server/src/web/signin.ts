@@ -22,6 +22,7 @@ import { nameTooLong } from "../accounts/name.js";
 import { Gate } from "../util/gate.js";
 import { html, type Html } from "./html.js";
 import { forbiddenPage, page, sendHtml, signOutForm } from "./layout.js";
+import { mark } from "./mark.js";
 import { humanRoute } from "./pages.js";
 import { shellFor } from "./shell.js";
 
@@ -473,7 +474,7 @@ export function registerSignin(app: FastifyInstance, deps: SigninDeps): void {
   humanRoute(app, { method: "GET", path: "/", session: "page" }, async (req, reply) => {
     const session = await sessions.getPageSession(req.cookies[SESSION_COOKIE] ?? "");
     if (!session) {
-      return sendHtml(reply, 200, page("Home", html`<h1>Witan</h1><p><a href="/signin">Sign in</a></p>`));
+      return sendHtml(reply, 200, page("Home", html`<h1 class="brand">${mark()}<span>Witan</span></h1><p><a href="/signin">Sign in</a></p>`, { brand: "none" }));
     }
     const csrf = issueCsrf(reply);
     // The band (name, who sees which place, Sign out) is the same one every signed-in page wears, so it comes from the same place and carries this page's token.

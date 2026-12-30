@@ -6,7 +6,7 @@
   --bg: #e8ece7; --surface: #fbfcfa; --sunken: #dbe1da; --fg: #1b231f; --muted: #45534b; --line: #bcc6bd; --field: #63716a;
   --accent: #1d5c45; --accent-fg: #ffffff; --band: #1d4d3b; --band-fg: #ffffff;
   --err: #a01f29; --err-bg: #f8e3e2; --ok: #1d5c45; --ok-bg: #dcecdf; --info-bg: #dbe8e0;
-  --warn: #6b4300; --warn-bg: #f8ecc9; --warn-line: #946000; --mark: #f3e58a; --mark-fg: #4f3400; --claim-bg: #f3f0e4;
+  --warn: #6b4300; --warn-bg: #f8ecc9; --warn-line: #946000; --star: #b7790a; --mark: #f3e58a; --mark-fg: #4f3400; --claim-bg: #f3f0e4;
   --radius: 3px;
   --sans: system-ui, sans-serif;
   --serif: Charter, "Bitstream Charter", "Sitka Text", Cambria, "Iowan Old Style", Georgia, serif;
@@ -17,7 +17,7 @@
     --bg: #131714; --surface: #1b211d; --sunken: #0c0f0d; --fg: #e6ebe6; --muted: #a9b5ad; --line: #343e38; --field: #7f8d84;
     --accent: #8fd3b2; --accent-fg: #0c2118; --band: #0f2019; --band-fg: #e6ebe6;
     --err: #ff9c96; --err-bg: #3a1a1b; --ok: #8fd3b2; --ok-bg: #14301f; --info-bg: #17291f;
-    --warn: #f5c871; --warn-bg: #2a2311; --warn-line: #c0902f; --mark: #554600; --mark-fg: #ffe9a0; --claim-bg: #242a22;
+    --warn: #f5c871; --warn-bg: #2a2311; --warn-line: #c0902f; --star: #f2b23a; --mark: #554600; --mark-fg: #ffe9a0; --claim-bg: #242a22;
   }
 }
 *, *::before, *::after { box-sizing: border-box; }
@@ -75,9 +75,23 @@ li + li, dd + dt { margin-top: .75rem; }
 .skip { position: absolute; left: -999rem; }
 .skip:focus { left: var(--gutter, 0); top: 0; z-index: 2; min-height: 2.75rem; padding: .6rem 1rem; background: var(--fg); color: var(--bg); }
 
+/* The mark and the word (docs/brand/landing.md section 12): ink with a gold star on paper, white with a gold star on green. Only the star moves. */
+.brand { display: inline-flex; align-items: center; gap: .5rem; min-height: 2.75rem; font: 600 1.375rem/1 var(--serif); color: var(--fg); text-decoration: none; }
+main > .brand { display: flex; width: fit-content; margin: 0 0 1rem; }
+header.top, .about { --star: #f2b23a; }
+.mark { flex: none; width: 1.75rem; height: 1.75rem; }
+.mark .w { fill: none; stroke: currentColor; stroke-width: 4.6; stroke-linejoin: round; stroke-linecap: round; }
+.mark .head { fill: currentColor; }
+.mark .star { fill: var(--star); transform-box: fill-box; transform-origin: center; }
+@media (prefers-reduced-motion: no-preference) {
+  body.signin .mark .star, a.brand:hover .mark .star { animation: twinkle 1s ease-in-out .3s 3; }
+}
+@keyframes twinkle { 35% { transform: scale(1.3) rotate(45deg); } 70% { transform: scale(.95) rotate(90deg); } to { transform: scale(1) rotate(90deg); } }
+@media (forced-colors: active) { .mark .star { fill: currentColor; } }
+
 /* The band: Witan in the written voice's face, the places this person may go, who is signed in, Sign out. Wraps on a phone. */
 header.top { display: flex; flex-wrap: wrap; align-items: center; gap: .25rem 2rem; padding: .5rem var(--gutter); color: var(--band-fg); background: var(--band); border-bottom: 1px solid var(--line); }
-header.top .brand { font: 600 1.375rem/1 var(--serif); color: inherit; text-decoration: none; }
+header.top .brand { color: inherit; }
 header.top :focus-visible { outline-color: var(--band-fg); }
 nav.primary { flex: 1 1 auto; }
 nav.primary ul { display: flex; flex-wrap: wrap; gap: 0 1.5rem; list-style: none; margin: 0; padding: 0; }
@@ -120,7 +134,7 @@ body:not(.app) > .banner { width: min(24rem, calc(100% - 2rem)); margin: 1rem au
 /* The sign-in page: the form in a panel, beside a green block that says what Witan is (above it on a phone). In the source the form comes first. */
 body.signin main { display: grid; grid-template-rows: auto 1fr; max-width: none; min-height: 100vh; margin: 0; padding: 0; }
 .panel { order: 2; width: 100%; max-width: 26rem; margin: 0 auto; padding: 2rem 1.25rem 3rem; }
-.panel .brand { margin: 0 0 2rem; font: 600 1.375rem/1 var(--serif); color: var(--accent); }
+.panel .brand { display: flex; margin: 0 0 2rem; }
 .panel h1 { margin-bottom: 1.25rem; }
 .panel label { margin-bottom: .25rem; }
 .panel button { width: 100%; }

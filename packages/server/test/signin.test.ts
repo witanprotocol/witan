@@ -72,7 +72,7 @@ describe("sign-in page and sessions", () => {
     expect(res.body).not.toContain('class="skip"');
     expect(res.body.match(/<h1\b/g)).toHaveLength(1);
     // The wordmark is not read out before the heading that names the product; the block's words are Mira's; a new colleague with a setup code is shown the way.
-    expect(res.body).toContain('<p class="brand" aria-hidden="true">Witan</p>');
+    expect(res.body).toMatch(/<p class="brand" aria-hidden="true"><svg class="mark"[^]*?<\/svg><span>Witan<\/span><\/p>/);
     expect(res.body).toContain("<p>One place your AI apps share what your company knows. Access rules set by your administrators decide who can find what.</p>");
     expect(res.body).toContain('<p class="muted">New here and given a setup code? <a href="/setup-account">Set up your account</a></p>');
     expect(res.body.indexOf("passkey-help")).toBeLessThan(res.body.indexOf("New here and given a setup code?"));

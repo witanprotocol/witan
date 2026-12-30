@@ -4,7 +4,7 @@
 // the one `<h1>` and right after it the lines of the last action, so the skip link and a screen reader reach them (Uma S5; WCAG 2.4.3, 4.1.3). Everything comes through the `html` tag. The page loads only first-party files (REQ-ADM-002).
 import type { Banners, ChangeStatus } from "../../admin/api.js";
 import { html, type Html } from "../html.js";
-import { BAND, topBand } from "../layout.js";
+import { BAND, ICON_LINK, topBand } from "../layout.js";
 import { whenText } from "../time.js";
 import { banner, link } from "./components.js";
 import { NAV, SHELL, STATUS, type NavKey } from "./copy.js";
@@ -74,6 +74,7 @@ export function adminPage(o: ShellOptions): string {
 <title>${SHELL.title(o.h1)}</title>
 <link rel="stylesheet" href="/assets/witan.css">
 <link rel="stylesheet" href="/assets/admin.css">
+${ICON_LINK}
 ${o.script ? html`<script src="/assets/${o.script}" defer></script>
 ` : ""}</head>
 <body class="admin app">
