@@ -126,9 +126,12 @@ describe("agent registry at code redemption (REQ-PRIN-011, 022)", () => {
     expect((await db.pool.query("select actions from agent_grants_before_reset where client_id = $1", [CLIENT_ID])).rows).toEqual([{ actions: ["propose"] }]);
   });
 
-  it("migration 0085 puts the deny on `private` an earlier release removed back in force, for every entry not approved since its reset, and leaves every other earlier grant offered (#109)", async () => {
+  it("the migration puts the deny on `private` an earlier release removed back in force, for every entry not approved since its reset, and leaves every other earlier grant offered (#109)", async () => {
     const dir = new URL("../../migrations", import.meta.url).pathname;
-    await runner({ databaseUrl: db.cfg.databaseUrl, dir, direction: "down", count: readdirSync(dir).filter((f) => f >= "0085").length, migrationsTable: "pgmigrations", log: () => undefined });
+    const files = readdirSync(dir).filter((f) => f.endsWith(".sql")).sort();
+    const at = files.findIndex((f) => f.endsWith("_reset_keeps_private_deny.sql"));
+    expect(at).toBeGreaterThan(0);
+    await runner({ databaseUrl: db.cfg.databaseUrl, dir, direction: "down", count: files.length - at, migrationsTable: "pgmigrations", log: () => undefined });
     const orgId = (await db.pool.query<{ org_id: string }>("select org_id from org")).rows[0]?.org_id as string;
     for (const [id, status, returns] of [["c-new", "new", null], ["c-blocked-new", "blocked", "new"], ["c-blocked-approved", "blocked", "approved"], ["c-approved", "approved", null]] as const) {
       await db.pool.query("insert into agents (client_id, org_id, registration, auth_method, redirect_hosts, level, status, return_status) values ($1, $2, 'client_id_metadata', 'none', '{}', 'A2', $3, $4)", [id, orgId, status, returns]);

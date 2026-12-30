@@ -223,6 +223,10 @@ describe("one agent (wireframe 13)", () => {
     expect(t).toContain("Allowed: Read in Sales.");
     expect(t).toContain("Denied: Delete in Each person's private notes.");
     await approved.close();
+    // A `new` agent with a deny a reset kept still has the rest of its private notes, so the section says both (#109).
+    const kept = await one(detail(agent("A3"), { grants: [{ selector: { kind: "private" }, action: "read", effect: "deny" }] }));
+    expect(textOf((await kept.get("/admin/agents/A3", "admin")).body)).toContain("Access Can use only each person's private notes. Denied: Read in Each person's private notes.");
+    await kept.close();
     const blocked = await one(detail(agent("A2", { displayName: "Old Sync", status: "blocked" }), { forms: { "agent.unblock": tok("u"), "agent.grants": tok("g") } }));
     const b = await blocked.get("/admin/agents/A2", "admin");
     const bt = textOf(b.body);
@@ -377,7 +381,7 @@ describe("approve and the access matrix (wireframe 14)", () => {
     );
     expect(textOf(r.body)).toContain("Set each cell of the table below.");
     expect(textOf(r.body)).toContain(
-      'It reads, writes and deletes each person\'s own private notes, unless you change those cells in the table below. Shared scopes stay closed unless you allow them there. These are saved as access you can change later.',
+      'It reads, writes and deletes each person\'s own private notes, unless the table below says otherwise. Shared scopes stay closed unless you allow them there. These are saved as access you can change later.',
     );
     expect(textOf(r.body)).not.toContain("and nothing shared");
     // Each private control points at the note, so a screen reader hears why it starts at Allow (Uma round 5); no other control does.

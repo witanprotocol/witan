@@ -638,7 +638,7 @@ export const AGENTS = {
   becauseReset: "Because of this, it was set back to New and its access was removed.",
   earlierAccess: "Access it had before (not given back):",
   giveBackHint: "You can give these back one by one when you approve it again, if you still trust this agent.",
-  /** A reset removes the denies too, so they are listed on their own, never as access the agent had (#165). */
+  /** A reset removes the denies on shared scopes too, so they are listed on their own, never as access the agent had (#165). */
   earlierDenied: "Denied to it before (no longer in force):",
   denyBackHint: "You can deny these again when you approve it.",
   earlierOverridden: "Allowed before, but a Deny overrode it, so it did not have it:",
@@ -692,7 +692,7 @@ export const AGENTS = {
   // True whatever the table holds, since the table counts under every option (Uma U-3, Quinn Q-5), and with "Allow again" ticked (Rex round 5 issue 4). It names
   // "Allow again" only where the form has such a box (Uma DB-4 S1).
   modePersonalHelp: (allowAgain: boolean): string =>
-    `It reads, writes and deletes each person's own private notes, unless you change those cells in the table below. Shared scopes stay closed unless you allow them there${allowAgain ? ` or tick "Allow again" for them under "${EARLIER_H}"` : ""}. These are saved as access you can change later.`,
+    `It reads, writes and deletes each person's own private notes, unless the table below says otherwise. Shared scopes stay closed unless you allow them there${allowAgain ? ` or tick "Allow again" for them under "${EARLIER_H}"` : ""}. These are saved as access you can change later.`,
   modePreset: "Read, propose and propose corrections in every shared scope the person belongs to",
   modePresetHelp: "Rejecting and deleting are not included; add them for a scope below if you need them.",
   modePresetOff: "Not available for this agent, because its identity is not checked well enough. Choose specific scopes below.",

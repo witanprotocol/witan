@@ -376,7 +376,7 @@ export function registerAgents(app: FastifyInstance, deps: AdminDeps): void {
       const body =
         kind === "block"
           ? [AGENTS.blockBody(agentRef(d.agent, true))]
-          : [d.returnsTo === "approved" ? AGENTS.unblockApproved(agentRef(d.agent, true)) : AGENTS.unblockNew(agentRef(d.agent, true)), ...(d.returnsTo === "approved" || d.grants.length > 0 ? accessSummary(d) : [])];
+          : [d.returnsTo === "approved" ? AGENTS.unblockApproved(agentRef(d.agent, true)) : AGENTS.unblockNew(agentRef(d.agent, true)), ...accessSummary(d).filter((s) => s !== AGENTS.accessNone)];
       return ctx.page({
         h1,
         section: SECTION,
