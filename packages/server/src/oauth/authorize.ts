@@ -2,7 +2,7 @@
 // Copyright 2026 The Witan Authors
 import type { FastifyInstance, FastifyReply } from "fastify";
 import type { Pool } from "pg";
-import { SESSION_COOKIE, type Sessions } from "../auth/sessions.js";
+import { SESSION_COOKIE, type PageSession, type Sessions } from "../auth/sessions.js";
 import type { Clock } from "../clock.js";
 import type { Config } from "../config.js";
 import { csrfOk, issueCsrf } from "../web/signin.js";
@@ -12,7 +12,7 @@ import type { AccountRecordStore } from "../accounts/store.js";
 import { html, nameBlock, text, type Html } from "../web/html.js";
 import { forbiddenPage, page, sendHtml } from "../web/layout.js";
 import { humanRoute } from "../web/pages.js";
-import { assuranceLevel } from "../agents/registry.js";
+import { assuranceLevel, getAgent } from "../agents/registry.js";
 import { resolveClient, UnknownClient, type Client } from "./clients.js";
 import type { CimdDeps } from "./cimd.js";
 import { matchRedirectUri } from "./redirect.js";
@@ -123,14 +123,25 @@ export function registerAuthorize(app: FastifyInstance, deps: AuthorizeDeps): vo
     // Unread notices are shown once before the flow continues (Task 4); Continue returns here.
     const noticePage = deps.notices ? await deps.notices.interstitialFor(session.id, session.handle, req.url) : null;
     if (noticePage) return reply.code(302).header("location", noticePage).send();
-    const { client, redirectUri } = r.v;
+    return consentStep(reply, session, r.v);
+  });
+
+  const isBlocked = async (clientId: string): Promise<boolean> => (await getAgent(pool, clientId))?.status === "blocked";
+
+  /**
+   * What a signed-in human is shown for a valid request: the consent form, or, for a blocked agent, the words that say so and a way back, with no approval
+   * (REQ-SEC-083). Both carry a nonce of their own: the way back is the form's `deny`, so the client gets `access_denied`.
+   */
+  async function consentStep(reply: FastifyReply, session: PageSession, v: Valid) {
+    const { client, redirectUri } = v;
+    const blocked = await isBlocked(client.clientId);
     const csrf = issueCsrf(reply);
     const nonce = newSecret();
     // Expired rows can never be redeemed (the redeeming update requires expires_at > now), so they are pruned as new ones arrive.
     await pool.query("delete from oauth_consents where expires_at <= $1", [clock.now()]);
     await pool.query(
       "insert into oauth_consents (nonce_hash, page_session_id, request_hash, expires_at) values ($1, $2, $3, $4)",
-      [hashSecret(nonce), session.id, requestHash(r.v), new Date(clock.now().getTime() + CONSENT_LIFETIME_MS)],
+      [hashSecret(nonce), session.id, requestHash(v), new Date(clock.now().getTime() + CONSENT_LIFETIME_MS)],
     );
     const hidden = (name: string, value: string | undefined): Html => (value === undefined ? html`` : html`<input type="hidden" name="${name}" value="${value}">\n`);
     const redirectHost = new URL(redirectUri).host || new URL(redirectUri).protocol;
@@ -153,17 +164,30 @@ export function registerAuthorize(app: FastifyInstance, deps: AuthorizeDeps): vo
       client.host !== null
         ? html`This application (client document at <strong>${text(client.host)}</strong>)`
         : html`<strong>${text(client.name ?? "This application")}</strong> (${CONSENT_TEXT.registered})`;
+    const name = chosen === null ? html`` : html`${nameBlock(chosen)}\n`;
+    const form = html`<form method="post" action="/authorize">
+<input type="hidden" name="csrf" value="${csrf}">
+<input type="hidden" name="consent" value="${nonce}">
+${hidden("client_id", client.clientId)}${hidden("redirect_uri", redirectUri)}${hidden("code_challenge", v.challenge)}${hidden("code_challenge_method", "S256")}${hidden("state", v.state)}${hidden("resource", v.resource)}${hidden("response_type", "code")}${
+      blocked
+        ? html`<button type="submit" name="decision" value="deny">Return to the application</button>`
+        : html`<button type="submit" name="decision" value="approve">Approve</button>
+<button type="submit" class="secondary" name="decision" value="deny">Cancel</button>`
+    }
+</form>`;
+    if (blocked) {
+      const body = html`<h1>This application is blocked</h1>
+<p class="error" role="alert">An administrator has blocked this application, so it cannot connect to your Witan brain. Ask an administrator. Nothing was approved.</p>
+<p>${who} asked to connect. Returning goes to <strong>${text(redirectHost)}</strong>.</p>
+${name}${form}`;
+      return sendHtml(reply, 403, page("Application blocked", body, { brand: "plain" }), { formAction });
+    }
     const body = html`<h1>Allow this application?</h1>
 ${warning}<p>${who} asks to connect to your Witan brain. After approval it returns to <strong>${text(redirectHost)}</strong>.</p>
 <p>This application will act as you. It gets only the access an administrator has granted it in your organisation; approving does not widen that.</p>
-${chosen === null ? html`` : html`${nameBlock(chosen)}\n`}<form method="post" action="/authorize">
-<input type="hidden" name="csrf" value="${csrf}">
-<input type="hidden" name="consent" value="${nonce}">
-${hidden("client_id", client.clientId)}${hidden("redirect_uri", redirectUri)}${hidden("code_challenge", r.v.challenge)}${hidden("code_challenge_method", "S256")}${hidden("state", r.v.state)}${hidden("resource", r.v.resource)}${hidden("response_type", "code")}<button type="submit" name="decision" value="approve">Approve</button>
-<button type="submit" class="secondary" name="decision" value="deny">Cancel</button>
-</form>`;
+${name}${form}`;
     return sendHtml(reply, 200, page("Allow access", body, { brand: "plain" }), { formAction });
-  });
+  }
 
   humanRoute(app, { method: "POST", path: "/authorize", session: "page" }, async (req, reply) => {
     if (!csrfOk(req)) return forbiddenPage(reply);
@@ -190,6 +214,8 @@ ${hidden("client_id", client.clientId)}${hidden("redirect_uri", redirectUri)}${h
       return errorPage(reply, "This approval request is no longer valid. Start again from the application.");
     }
     if (body["decision"] !== "approve") return redirectBack(reply, 303, r.v, { error: "access_denied" });
+    // Blocked since the page was shown, or a forged approval: the same words, and no code.
+    if (await isBlocked(r.v.client.clientId)) return consentStep(reply, session, r.v);
     const code = newSecret();
     const { rowCount } = await pool.query(
       `insert into oauth_codes (code_hash, person_id, client_id, redirect_uri, code_challenge, resource, expires_at, page_session_id, auth_method)

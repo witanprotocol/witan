@@ -6,7 +6,7 @@ import { AuditUnavailable, type Audit } from "../../src/audit/index.js";
 import { assuranceLevel, getAgent, recordRedemption, redirectHost, setAgentStatus } from "../../src/agents/registry.js";
 import type { Client } from "../../src/oauth/clients.js";
 import { registerClient } from "../../src/oauth/clients.js";
-import { CLIENT_ID, fullFlow, getCode, pkce, setupOAuth, signIn, tokenRequest, type OAuthEnv } from "../helpers/oauth.js";
+import { CLIENT_ID, REDIRECT_URI, fullFlow, getCode, pkce, setupOAuth, signIn, tokenRequest, type OAuthEnv } from "../helpers/oauth.js";
 import { startTestDb, type TestDb } from "../helpers/testdb.js";
 
 describe("assurance level (REQ-PRIN-012)", () => {
@@ -99,9 +99,13 @@ describe("agent registry at code redemption (REQ-PRIN-011, 022)", () => {
     expect(entry).toEqual({ earlier_auth_method: "none", earlier_redirect_hosts: ["https://old.example"], reset: true, return_status: null });
     expect((await db.pool.query("select selector, actions, effect from agent_grants_before_reset where client_id = $1", [CLIENT_ID])).rows).toEqual([{ selector: "org", actions: ["read"], effect: "allow" }]);
 
+    // A blocked agent gets no new code (REQ-SEC-083), so the code is one issued before the block: its redemption records the reset and issues no token.
+    const cookie = await signIn(env.app);
+    const { verifier, challenge } = pkce();
+    const code = await getCode(env.app, cookie, { client_id: CLIENT_ID, redirect_uri: REDIRECT_URI, code_challenge: challenge, code_challenge_method: "S256" });
     await db.pool.query("update agents set status = 'blocked', return_status = 'approved', redirect_hosts = '{https://old.example}'");
-    await db.pool.query("update oauth_sessions set revoked_at = null");
-    await fullFlow(env);
+    const refused = await tokenRequest(env.app, { grant_type: "authorization_code", code, redirect_uri: REDIRECT_URI, client_id: CLIENT_ID, code_verifier: verifier });
+    expect(refused.json()).toMatchObject({ error: "invalid_grant" });
     expect((await getAgent(db.pool, CLIENT_ID))?.status).toBe("blocked");
     // A reset of a blocked entry makes `new` the status an unblock returns it to (REQ-AUTHZ-044 item 5); the next reset replaces the snapshot.
     expect((await db.pool.query("select return_status from agents where client_id = $1", [CLIENT_ID])).rows[0]).toEqual({ return_status: "new" });

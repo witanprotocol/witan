@@ -74,18 +74,21 @@ export function createOAuthStore(pool: Pool, clock: Clock): OAuthStore {
   return {
     async startFamily(handle, clientId, opts) {
       const sid = newSecret();
+      // No session for a blocked agent (REQ-SEC-083). The lock on its registry entry makes a concurrent block wait, then see this family and revoke it, or
+      // makes this statement wait and then find the entry blocked.
       const { rows } = await pool.query<{ id: string }>(
         `insert into oauth_sessions (person_id, client_id, created_at, sid_hash, expires_at, auth_method)
          select p.id, $2, $3, $4, $5, $6 from persons p
            join page_sessions ps on ps.person_id = p.id and ps.id = $7 and ps.revoked_at is null
+          join agents a on a.client_id = $2 and a.status <> 'blocked'
           where p.person_handle = $1
-            for share of ps
+            for share of ps, a
          returning id`,
         [handle, clientId, clock.now(), hashSecret(sid), opts.expiresAt, opts.authMethod, opts.pageSessionId],
       );
       const row = rows[0];
       // Locking the page session row makes a concurrent sign-out wait, then see this family and revoke it.
-      if (!row) throw new OAuthError("invalid_grant", "The sign-in behind this code has ended.");
+      if (!row) throw new OAuthError("invalid_grant", "The sign-in behind this code has ended, or the application may not sign in.");
       return { familyId: row.id, sid };
     },
     revokeFamily,
