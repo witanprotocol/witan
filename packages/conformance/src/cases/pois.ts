@@ -65,6 +65,8 @@ export function poisCases(w: World): void {
         const r = await w.call("alice", "claude", "brain_remember", { ...base, ...extra });
         expect(w.code(r), `extra fields ${Object.keys(extra).join(",")}`).toBe("invalid_input");
       }
+      // REQ-ITEM-044: a title with nothing to see.
+      for (const title of ["   ", "\u200B"]) expect(w.code(await w.call("alice", "claude", "brain_remember", { ...base, title })), `title ${JSON.stringify(title)}`).toBe("invalid_input");
       expect(idsWithMarker(await search(w, "alice", "claude", marker), marker), "no version is stored").toEqual([]);
       expect((await w.call("alice", "claude", "brain_remember", base)).isError, "control: the same write without the extra fields").toBe(false);
     });
