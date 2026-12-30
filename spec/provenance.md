@@ -38,7 +38,7 @@ The source chain (`REQ-PROV-011`) is stored with each version but has no wire fo
 
 **REQ-PROV-002.** The server MUST set `writer` to the human and `agent` to the OAuth client of the access token of the write (REQ-PRIN-010), with the agent's assurance level at write time (REQ-SEC-021).
 
-**REQ-PROV-003.** The server MUST record every lifecycle transition (`spec/write-approval.md`) as an event. Events are append-only: the server MUST NOT change or remove an event, except to remove it together with an erased version's tombstone (`REQ-ERA-003`). Personal-data erasure does not rewrite events (`REQ-PROV-009`). Events MUST NOT contain the id, title or content of any other version.
+**REQ-PROV-003.** The server MUST record every lifecycle transition (`spec/write-approval.md`) as an event. Events are append-only: the server MUST NOT change or remove an event, except to remove it together with an erased version's tombstone, or to remove the agent `name` from it when its version is erased (`REQ-ERA-003`). Personal-data erasure does not rewrite events (`REQ-PROV-009`). Events MUST NOT contain the id, title or content of any other version.
 
 **REQ-PROV-004.** An `approve` event MUST have `channel: "approval_page"`, `agent: null` and the confirming steward as `actor`. A server that holds an `approve` event with any agent has broken `REQ-WRT-010`. The schema rejects such an event.
 
