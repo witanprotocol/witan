@@ -127,9 +127,19 @@ function detailBody(ctx: AdminCtx, d: AgentDetail, extra: PageExtra): Html {
     // The status is a fact the server knows, so it comes before the name the agent chose (REQ-PRIN-013 item 4 (a), decision #350); the Status section below keeps the buttons.
     [AGENTS.statusH, statusLine(a)],
   ])}${levelWarning(a)}${chosenBlock(a)}</section>`;
+  // Only what differs is listed, and each value names its column: below 40rem a row is a card with no head (#149).
+  const changedRows =
+    d.before && d.now
+      ? [
+          [AGENTS.signInMethod, methodOf(d.before.method), methodOf(d.now.method)],
+          [AGENTS.returnsTo, hostsOf(d.before.redirectHosts), hostsOf(d.now.redirectHosts)],
+        ].filter(([, before, now]) => before !== now)
+      : [];
   const changed =
     d.before && d.now
-      ? html`<section class="block" id="changed"><h2>${AGENTS.changedH}</h2><table class="data"><caption class="visually-hidden">${AGENTS.changedH}</caption><thead><tr><th scope="col"></th><th scope="col">${AGENTS.before}</th><th scope="col">${AGENTS.now}</th></tr></thead><tbody><tr><th scope="row">${AGENTS.signInMethod}</th><td>${methodOf(d.before.method)}</td><td>${methodOf(d.now.method)}</td></tr><tr><th scope="row">${AGENTS.returnsTo}</th><td>${hostsOf(d.before.redirectHosts)}</td><td>${hostsOf(d.now.redirectHosts)}</td></tr></tbody></table><p>${AGENTS.becauseReset}</p>${
+      ? html`<section class="block" id="changed"><h2>${AGENTS.changedH}</h2><table class="data"><caption class="visually-hidden">${AGENTS.changedH}</caption><thead><tr><th scope="col"></th><th scope="col">${AGENTS.before}</th><th scope="col">${AGENTS.now}</th></tr></thead><tbody>${changedRows.map(
+          ([what, before, now]) => html`<tr><th scope="row" class="rowhead" data-label="">${what}</th><td data-label="${AGENTS.before}">${before}</td><td data-label="${AGENTS.now}">${now}</td></tr>`,
+        )}</tbody></table><p>${AGENTS.becauseReset}</p>${
           d.earlierGrants.length > 0 ? html`<p>${AGENTS.earlierAccess}</p><ul class="stack">${d.earlierGrants.map((g) => html`<li>${cellText(d, g)}</li>`)}</ul><p class="muted">${AGENTS.giveBackHint}</p>` : ""
         }</section>`
       : "";

@@ -150,12 +150,24 @@ describe("one agent (wireframe 13)", () => {
     expect(r.body).toContain('<h2>What changed</h2><table class="data"><caption class="visually-hidden">What changed</caption>');
     expect(t).toContain("Sign-in method Proves its identity with a key Public app, no secret");
     expect(t).toContain("Returns to writer.example.com writer.example.com:8443");
+    // Each value names its column where the rows are cards, at phone width (#149).
+    expect(r.body).toContain('<tr><th scope="row" class="rowhead" data-label="">Sign-in method</th><td data-label="Before">Proves its identity with a key</td><td data-label="Now">Public app, no secret</td></tr>');
     expect(t).toContain("Because of this, it was set back to New and its access was removed.");
     expect(t).toContain("Read in Sales");
     expect(t).toContain("Propose for sharing in Sales");
     expect(t).toContain("New. It can use only each person's private notes.");
     expect(r.body).toContain("/approve");
     expect(r.body).toContain("/block");
+  });
+
+  it.each([
+    ["Sign-in method", { method: "none" as const, redirectHosts: ["a.example"] }, { method: "none" as const, redirectHosts: ["b.example"] }],
+    ["Returns to", { method: "private_key_jwt" as const, redirectHosts: ["a.example"] }, { method: "none" as const, redirectHosts: ["a.example"] }],
+  ])("the What changed table leaves out %s when it did not change (#149)", async (same, before, now) => {
+    const a = await one(detail(agent("TW", { reset: true }), { before, now }));
+    const table = /<table class="data">.*?<\/table>/s.exec((await a.get("/admin/agents/TW", "admin")).body)?.[0] ?? "";
+    expect(table.match(/<tr>/g)).toHaveLength(2); // the head and the one row that changed
+    expect(table).not.toContain(same);
   });
 
   it("an approved agent shows its access in words; a blocked one says it is blocked, narrows what can be changed, and offers Unblock and Change access", async () => {
