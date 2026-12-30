@@ -419,7 +419,7 @@ describe("roles (wireframe 07)", () => {
     expect(r.body).not.toContain('name="s__s3"');
     expect(r.body).not.toContain('name="s__org"');
     expect(t).toContain("All administrators are stewards of the organisation scope.");
-    expect(t).toContain("carol has no second factor. They can sign in as an administrator, but cannot make changes until they add one.");
+    expect(t).toContain("carol has no second factor. Until they add one, they cannot make most changes as an administrator. They are asked to add one at every sign-in.");
     expect(t).toContain("Inactive: carol is no longer a member of Sales. Untick to remove the role.");
     expect(hiddenOf(r.body, `/admin/accounts/${H.carol}/roles`, "token")).toBe("tok-roles");
   });
@@ -558,6 +558,7 @@ describe("the confirmation pages (wireframes 05, 06, 24)", () => {
 
   it("turning on an account being erased is the erasure refusal", async () => {
     const a = await setup(detail(carol, { forms: { "account.enable": tok("e") } }), { enable: vi.fn(async () => ({ kind: "refused", reason: "erasing" }) as AdminResult) });
+    expect(textOf((await a.get(url("turn-on"), "admin")).body)).toContain("carol can sign in again with their password, and with their second factor if they have one. carol and every administrator are told.");
     const r = await a.post(url("turn-on"), { token: "tok-e" }, "admin");
     expect(r.status).toBe(409);
     expect(textOf(r.body)).toContain("This account is being erased, so it cannot be turned back on. Nothing was changed.");
@@ -594,11 +595,18 @@ describe("the confirmation pages (wireframes 05, 06, 24)", () => {
       expect(member).toContain("A second factor or recovery code of carol was or may have been taken by someone else");
       expect(member).toContain("I have checked with carol, in person or by phone, that they asked for this.");
       expect(member).toContain("If the password of carol is shorter than 15 characters, carol must add a new second factor at the next sign-in.");
-      expect(member).toContain("For 24 hours after a new second factor is added, it cannot approve or make changes.");
+      expect(member).toContain("For 24 hours from this reset, a new second factor cannot approve or make most admin changes. After that it can, even if it was only just added. Another steward or administrator can approve in the meantime.");
+      const taken = "If someone else may know the password, turn off the account first. Reset the second factors, and turn the account back on only when carol is ready to sign in and add a second factor straight away. After adding it, carol should sign out once: that ends every other session.";
+      expect(member).toContain(taken);
+      // It stands before the details, so it is read first (Kai).
+      expect(member.indexOf(taken)).toBeLessThan(member.indexOf("What happens next:"));
       await h?.close();
       const steward = textOf((await (await setup(resetDetail({}, summary(H.carol, "carol", { stewardOf: [scope("s1", "Sales")] })))).get(url("reset"), "admin")).body);
-      expect(steward).toContain("At the next sign-in, carol must add a new second factor before doing anything else.");
-      expect(steward).not.toContain("shorter than 15");
+      expect(steward).toContain("If the password of carol is shorter than 15 characters, carol must add a new second factor at the next sign-in before doing anything else. Otherwise carol is asked to add one at every sign-in, but can skip it. In that case the password alone opens the account until one is added: anyone who knows it can read what carol can read, and connect an AI app.");
+      expect(steward).toContain(taken);
+      await h?.close();
+      const admin = textOf((await (await setup(resetDetail({}, summary(H.carol, "carol", { admin: true })))).get(url("reset"), "admin")).body);
+      expect(admin).toContain("Otherwise carol is asked to add one at every sign-in, but can skip it.");
     });
 
     it("sends the reason and the tick; a missing reason and tick come back as field errors, the reason is kept and the tick is never refilled", async () => {
