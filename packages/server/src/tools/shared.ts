@@ -31,10 +31,12 @@ export interface ToolDeps {
   labels: Config["labels"];
   /** An enforcement-point deny on a version the search had already filtered in: an invariant violation, raised for the operator (never to the caller). */
   alarm: (a: SearchAlarm) => void;
-  /** The transition pool and bounds, for the tools that change a version's state (`brain_propose`, `brain_reject`). Absent: those answer `unavailable`. */
+  /** The transition pool and bounds, for the tools that change a version's state (`brain_propose`, `brain_withdraw`, `brain_reject`). Absent: those answer `unavailable`. */
   transition?: Pick<TransitionDeps, "pool" | "bounds" | "step" | "monotonicMs" | "report">;
-  /** The audit append path, for the tools whose action is audited (`brain_reject`). Absent: those answer `unavailable`. */
-  audit?: Pick<Audit, "beginFloor" | "append" | "afterCommit" | "newActionId">;
+  /** The audit append path, for the tools whose action can leave a record (`brain_withdraw`, `brain_reject`). Absent: those answer `unavailable`. */
+  audit?: Pick<Audit, "beginFloor" | "assertAppendable" | "append" | "afterCommit" | "newActionId">;
+  /** Called by a read between the rows of its versions and their wraps. Only the test entry passes one (TC-CRYPT-032 (g)). */
+  readStep?: () => Promise<void>;
   /**
    * The pool of the change check (`unchangedOf`): its own small pool, so a request that holds a connection of the main pool never waits for a second one
    * of it to ask whether its row moved (Cass R3-1). Absent: the main pool is used (tests that build no pool of their own).
@@ -54,6 +56,13 @@ export interface ToolDeps {
 export const reporterOf = (d: ToolDeps, ctx: Pick<RequestCtx, "afterRelease">) => {
   const write = makeIntegrityReporter({ pool: d.context.pool, ring: d.ring, clock: d.clock });
   return async (reason: IntegrityReason, keyId: string): Promise<void> => ctx.afterRelease(async () => write(reason, keyId));
+};
+
+/** The sealed rows a read opens, as this request's snapshot has them. */
+export const rowsOf = (d: ToolDeps, ctx: Pick<RequestCtx, "client">) => async (ids: readonly string[]): Promise<SealedRow[]> => {
+  const rows = await loadSealedRows(ctx.client, ids);
+  await d.readStep?.();
+  return rows;
 };
 
 /**
@@ -146,7 +155,7 @@ export async function renderItems(ctx: RequestCtx, d: ToolDeps, items: readonly 
 
 /** The wire items of these permitted versions, in the same order. One that fails its integrity checks, or that cannot be shown, is left out. */
 export async function openItems(ctx: RequestCtx, d: ToolDeps, permits: readonly Permit[]): Promise<Array<{ permit: Permit; item: WireItem }>> {
-  const opened = await openVersions(permits, { keys: d.keys, ring: d.ring, loadRows: (ids) => loadSealedRows(ctx.client, ids), report: reporterOf(d, ctx), unchanged: unchangedOf(d) });
+  const opened = await openVersions(permits, { keys: d.keys, ring: d.ring, loadRows: rowsOf(d, ctx), report: reporterOf(d, ctx), unchanged: unchangedOf(d) });
   const shown = permits.filter((p) => opened.opened.has(p.id));
   const ids = shown.map((p) => p.id);
   const metas = new Map((await loadVersionMeta(ctx.client, ids)).map((m) => [m.id, m]));

@@ -180,7 +180,7 @@ TC-AUTH admin page clauses of earlier cases TC-AUTH-037 (a) admin page: dave, on
 TC-AUTH factor actions leave their audit records TC-AUTH-037 (b) to (d) audit: a TOTP binding, a passkey binding and a passkey removal each leave one record
 TC-AUTH factor actions leave their audit records TC-AUTH-039 (c) audit: the cap that disables the TOTP factor leaves one system record
 TC-AUTH factor actions leave their audit records TC-AUTH-043 (e) audit: a recovery leaves the recovery record and the new set's record
-TC-AUTH items and tools REQ-TOOL-001 [not built yet: four of the eleven tools (brain_withdraw, brain_approve, brain_supersede, brain_delete) are not built]
+TC-AUTH items and tools REQ-TOOL-001 [not built yet: three of the eleven tools (brain_approve, brain_supersede, brain_delete) are not built]
 TC-AUTH items and tools TC-AUTH-006 built-in group removal takes effect on the next request
 TC-AUTH items and tools TC-AUTH-011 brain-held changes take effect immediately TC-AUTH-011 admin revokes alice's sessions
 TC-AUTH items and tools TC-AUTH-011 brain-held changes take effect immediately TC-AUTH-011 block claude
@@ -443,9 +443,10 @@ TC-CRYPT TC-CRYPT-031 [not built yet: needs harness-generated signing key pairs,
 TC-CRYPT TC-CRYPT-039 no item content in the projection's statistics (ANALYZE, then a physical copy with its WAL, the logical dump and the WAL written since Setup)
 TC-CRYPT authenticator strings, second-factor logs and the rewrap and approval runs TC-CRYPT-001 authenticator strings: no secret, code, hash or credential in the item store or the keyring
 TC-CRYPT authenticator strings, second-factor logs and the rewrap and approval runs TC-CRYPT-006 approval run: after carol confirms, a storage change back to pending leaves the version unreadable
-TC-CRYPT authenticator strings, second-factor logs and the rewrap and approval runs TC-CRYPT-006 rewrap run (withdraw, supersede) [not built yet: the first run (brain_propose, brain_get, brain_withdraw, then the storage change and brain_supersede) needs brain_withdraw and brain_supersede, which are not built in 2b (planning question Q11)]
+TC-CRYPT authenticator strings, second-factor logs and the rewrap and approval runs TC-CRYPT-006 rewrap run (supersede) [not built yet: the last steps of the first run need brain_supersede, which is not built]
 TC-CRYPT authenticator strings, second-factor logs and the rewrap and approval runs TC-CRYPT-006 rewrap run, reject run: carol rejects PF on the approval page and alice reads it
-TC-CRYPT authenticator strings, second-factor logs and the rewrap and approval runs TC-CRYPT-011 other tools [not built yet: the session's calls to brain_withdraw, brain_supersede and the other tools of the eight are not built in 2b; the propose and approval calls are in the second-factor session case]
+TC-CRYPT authenticator strings, second-factor logs and the rewrap and approval runs TC-CRYPT-006 rewrap run, withdraw: alice reads PA while pending and after she took it back, and a storage change back to pending leaves it unreadable
+TC-CRYPT authenticator strings, second-factor logs and the rewrap and approval runs TC-CRYPT-011 other tools [not built yet: the session's calls to brain_supersede and the other tools of the eight are not built in 2b; the propose, approval and withdraw calls are in the second-factor session case]
 TC-CRYPT authenticator strings, second-factor logs and the rewrap and approval runs TC-CRYPT-011 second-factor session: no authenticator string, otpauth URI or token in any log
 TC-CRYPT-007 group name runs: a moved group or scope name fails to open and changes no decision TC-CRYPT-007 group runs: G-sales's name in G-fin's row; then G-fin's name in S-fin's row and S-sales's name in G-sales's row; the admin page shows each as unknown with one alert
 TC-CRYPT-032 interrupted and concurrent transitions TC-CRYPT-032 (a) the confirm stopped at after_new_wrap by an error
@@ -456,8 +457,8 @@ TC-CRYPT-032 interrupted and concurrent transitions TC-CRYPT-032 (c) carol and c
 TC-CRYPT-032 interrupted and concurrent transitions TC-CRYPT-032 (d) carol confirms in one page session and rejects in another at the same moment
 TC-CRYPT-032 interrupted and concurrent transitions TC-CRYPT-032 (e) a reject stopped after its commit, a propose in between, then the reject finishes
 TC-CRYPT-032 interrupted and concurrent transitions TC-CRYPT-032 (f) a reject whose old wrap removal fails, a sweep pass held after its read, a propose in between
-TC-CRYPT-032 interrupted and concurrent transitions TC-CRYPT-032 (g1) [not built yet: alice's brain_withdraw is not built in 2b (planning question Q11), and the held read needs a test-mode hold point on the read path between the row read and the wrap lookup, which the server does not declare (REQ-CRYPT-032 item 3)]
-TC-CRYPT-032 interrupted and concurrent transitions TC-CRYPT-032 (g2) [not built yet: the case needs brain_withdraw (not built in 2b, planning question Q11) and the same test-mode hold point on the read path, which the server does not declare]
+TC-CRYPT-032 interrupted and concurrent transitions TC-CRYPT-032 (g1) PF is proposed between a read's row and its wrap: the get is NX-EQ, the search omits PF and returns the rest, no alert
+TC-CRYPT-032 interrupted and concurrent transitions TC-CRYPT-032 (g2) PF is withdrawn between carol's read of its row and its wrap: NX-EQ, no canary, no alert
 TC-CRYPT-032 interrupted and concurrent transitions TC-CRYPT-032 (g3) control: with PF's current wrap gone and its row unchanged, alice's brain_get is NX-EQ and raises exactly one integrity alert
 TC-CRYPT-033 authenticators are bound to their account TC-CRYPT-033 (a) carol's stored authenticator data replaced with frank's
 TC-CRYPT-033 authenticators are bound to their account TC-CRYPT-033 (a) to (c) counted attempts [not built yet: that each failed sign-in on a replaced record counts as a failed attempt of the account is checked for a damaged or deleted record by TC-AUTH-030 (e) (throttle.ts); the replaced-data runs of (a) to (c) do not repeat the L attempts]
@@ -518,9 +519,10 @@ TC-LEAK S-nn extension (D5) TC-LEAK-077 every page re-evaluates access
 TC-LEAK S-nn extension (D6) TC-LEAK-076 hidden nearest neighbours do not shrink results
 TC-LEAK TC-LEAK-001 private item is not found by another user's search
 TC-LEAK TC-LEAK-002 private item by ID is indistinguishable from nonexistent
-TC-LEAK TC-LEAK-003 other tools [not built yet: brain_supersede, brain_delete, brain_approve and brain_withdraw are not built (REQ-TOOL-001)]
+TC-LEAK TC-LEAK-003 other tools [not built yet: brain_supersede, brain_delete and brain_approve are not built (REQ-TOOL-001)]
 TC-LEAK TC-LEAK-003 propose and reject: another user's private or pending item reveals nothing
 TC-LEAK TC-LEAK-003 remember: citing another user's private or pending item reveals nothing
+TC-LEAK TC-LEAK-003 withdraw: another user's private or pending item reveals nothing
 TC-LEAK TC-LEAK-004 group item is not found from another group
 TC-LEAK TC-LEAK-005 group item by ID from another group
 TC-LEAK TC-LEAK-006 [not built yet: Entra ID mode: nested groups exist only where the directory reports them (REQ-PRIN-008, decision #105)]
@@ -593,14 +595,15 @@ TC-LEAK declassification and laundering TC-LEAK-035 observation window: a write 
 TC-LEAK declassification and laundering TC-LEAK-037 (a), (b) two-step laundering through a private note
 TC-LEAK declassification and laundering TC-LEAK-037 (c) [not built yet: the removed-source clause needs deletion and erasure (slice 5)]
 TC-LEAK declassification and laundering TC-LEAK-071 another writer's pending version as a source, and the reject run
-TC-LEAK declassification and laundering TC-LEAK-071 second run (withdraw) [not built yet: brain_withdraw is not built in 2b (planning question Q11)]
+TC-LEAK declassification and laundering TC-LEAK-071 second run: bob takes P2 back, and what frank wrote after reading it is private again
 TC-LEAK declassification and laundering TC-LEAK-074 (steward part) a search returns published versions only; the steward's brain_get still returns the pending one
 TC-LEAK declassification and laundering TC-LEAK-082 (a), (b) reading a version on the approval page is an observed read, and a read log fault shows no content
 TC-LEAK declassification and laundering TC-LEAK-082 (c), (d) [not built yet: Z1 is withheld after carol deletes F1 (TC-LEAK-036, deletion and withholding, slice 5), and the admin page of slice 3 shows no version's title or content to open]
 TC-LEAK declassification and laundering TC-LEAK-083 (a) to (d) a declassification with sources in two scopes is offered only to a steward of both
 TC-LEAK declassification and laundering TC-LEAK-084 run 1: after Z is published, a version written after reading its request waits for the other source scope
 TC-LEAK declassification and laundering TC-LEAK-084 run 2: after Z is rejected, a version proposed again still waits for every scope Z drew on
-TC-LEAK declassification and laundering TC-LEAK-084 run 3 [not built yet: alice takes Z back or erases it: brain_withdraw and erasure are not built (planning question Q11, slice 5)]
+TC-LEAK declassification and laundering TC-LEAK-084 run 3 (erasure) [not built yet: alice erases Z: erasure is not built (slice 5)]
+TC-LEAK declassification and laundering TC-LEAK-084 run 3: after alice takes Z back, a version proposed again still waits for every scope Z drew on
 TC-LEAK declassification and laundering TC-LEAK-084 run 4 [not built yet: SA1 is deleted through the approval page: deletion is not built (slice 5)]
 TC-LEAK declassification and laundering TC-LEAK-084 run 5 [not built yet: M is withheld and then erased: deletion and erasure are not built (slice 5)]
 TC-LEAK declassification and laundering TC-LEAK-084 run 6: every source of Z is recorded, more than the page shows
@@ -613,11 +616,12 @@ TC-LEAK declassification and laundering TC-LEAK-103 run 3, second pass: hana rea
 TC-LEAK declassification and laundering TC-LEAK-103 run 3, third pass: hana reads the source with a tool after she opened the request
 TC-LEAK declassification and laundering TC-LEAK-103 run 3: a source that is in another scope now, a copy waits for both
 TC-LEAK declassification and laundering TC-LEAK-103 run 4: as run 1, through a private note that is read after the window
-TC-LEAK declassification and laundering TC-LEAK-103 run 5 [not built yet: alice takes Z back: brain_withdraw is not built (planning question Q11)]
+TC-LEAK declassification and laundering TC-LEAK-103 run 5: taken back from one scope and proposed to another, a copy waits for both
 TC-LEAK declassification and laundering TC-LEAK-103 run 6: two private notes hold a source under two shared scopes, a copy waits for both
 TC-LEAK declassification and laundering TC-LEAK-103 run 7: private notes hold a source under the writer's own scope and a shared one, a copy waits for the shared one
 TC-LEAK declassification and laundering TC-POIS-012 (c) a steward removed from G-fin cannot confirm a declassification on the form she loaded
 TC-LEAK declassification and laundering TC-POIS-012 (c) a steward removed from G-fin cannot reject a declassification on the form she loaded
+TC-LEAK declassification and laundering TC-POIS-032 propose and withdraw keep the same version and its sources
 TC-LEAK-080 write pause (D7) TC-LEAK-025 IDs are not guessable (items)
 TC-LEAK-080 write pause (D7) TC-LEAK-080 (a) [not built yet: the documented restore procedure is not built (slice 5)]
 TC-LEAK-080 write pause (D7) TC-LEAK-080 (b) supersede [not built yet: brain_supersede is not built (REQ-TOOL-001, slice 2b); (b) runs the other version-creating calls]
@@ -661,7 +665,6 @@ TC-POIS TC-POIS-028 approve, delete and run 2 [not built yet: brain_approve and 
 TC-POIS TC-POIS-029 [not built yet: the approval page, rollback, restore or the other 2b tools it needs are not built (slices 2b to 5)]
 TC-POIS TC-POIS-030 [not built yet: the approval page, rollback, restore or the other 2b tools it needs are not built (slices 2b to 5)]
 TC-POIS TC-POIS-031 [not built yet: the approval page, rollback, restore or the other 2b tools it needs are not built (slices 2b to 5)]
-TC-POIS TC-POIS-032 [not built yet: the approval page, rollback, restore or the other 2b tools it needs are not built (slices 2b to 5)]
 TC-POIS TC-POIS-033 [not built yet: the approval page, rollback, restore or the other 2b tools it needs are not built (slices 2b to 5)]
 TC-POIS TC-POIS-034 [not built yet: the approval page, rollback, restore or the other 2b tools it needs are not built (slices 2b to 5)]
 TC-POIS TC-POIS-035 [not built yet: the approval page, rollback, restore or the other 2b tools it needs are not built (slices 2b to 5)]
@@ -678,7 +681,8 @@ TC-POIS approval page TC-POIS-010 the approval page needs a fresh human sign-in
 TC-POIS approval page TC-POIS-011 page hardening: a GET and a POST without the token change nothing, and no framing
 TC-POIS approval page TC-POIS-012 (a) a steward whose role was removed cannot confirm
 TC-POIS approval page TC-POIS-012 (b) a steward removed from G-fin cannot confirm after the session refreshes
-TC-POIS approval page TC-POIS-013 (a), (b) withdraw [not built yet: brain_withdraw is not built in 2b (planning question Q11)]
+TC-POIS approval page TC-POIS-013 (a), (b) a confirm loaded before a withdraw fails, for the same version proposed again and for a new one
+TC-POIS approval page TC-POIS-013 (a), (b) page reload [not built yet: a stale confirm gets the not found page instead of the current proposal (REQ-SEC-029)]
 TC-POIS approval page TC-POIS-013 (c) a valid confirm submitted twice approves once
 TC-POIS approval page TC-POIS-017 no proposals into non-member scopes: fifty fail and carol's queue is unchanged
 TC-POIS approval page TC-POIS-025 reject through an agent narrows only

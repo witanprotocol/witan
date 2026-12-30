@@ -32,6 +32,14 @@ export async function propose(w: World, as: string, target: string, o: { agent?:
   return { itemId, versionId, marker, title, text: r.text };
 }
 
+/** `brain_withdraw`: the writer takes the proposal back; the same version is private again. */
+export async function withdraw(w: World, as: string, p: Proposed): Promise<void> {
+  const r = await w.call(as, "claude", "brain_withdraw", { item_id: p.itemId });
+  if (r.isError) throw new Error(`withdraw ${p.marker} as ${as}: ${r.text.slice(0, 300)}`);
+  const state = await stateOf(w, p);
+  if (state !== "private") throw new Error(`withdraw ${p.marker} as ${as}: the version is ${state}`);
+}
+
 /** The status of a version through the inspection hook. */
 export async function stateOf(w: World, p: Proposed): Promise<string> {
   return String((await w.adapter.inspect(p.versionId)).fields["status"]);

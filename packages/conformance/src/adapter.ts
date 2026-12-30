@@ -130,10 +130,11 @@ export type Tamper =
 
 /**
  * The step names of a transition and of the sweep at which a test can inject a failure or hold the work (plan Task 1 and Task 16, TC-CRYPT-032).
+ * `read_before_wrap_lookup` is the point of a read (`brain_get`, `brain_search`) between the rows of its versions and their wraps (TC-CRYPT-032 (g)).
  * `after_factor_verified` is the hold of Tasks 6 and 7 between a verification and its session or window. `after_commit_before_floor` (slice 2c, plan Task 14) is the point
  * after the commit of a change to a person record and before the record generation floor is raised (TC-CRYPT-033 (g)).
  */
-export type TransitionStep = "after_new_wrap" | "after_state_commit" | "before_old_wrap_removal" | "sweep_after_read" | "after_factor_verified" | "after_commit_before_floor";
+export type TransitionStep = "after_new_wrap" | "after_state_commit" | "before_old_wrap_removal" | "sweep_after_read" | "read_before_wrap_lookup" | "after_factor_verified" | "after_commit_before_floor";
 export interface TransitionFault {
   step: TransitionStep;
   /** `error`: throw once at the step; `exit`: kill the process at the step; `hold`: wait at the step until `releaseHold(step)`. Each fires once. */

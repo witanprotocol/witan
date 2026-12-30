@@ -73,6 +73,7 @@ async function main(): Promise<void> {
     toolLimits,
     firstBindingHoldMs: firstBindingHoldSeconds * 1000,
     transitionStep: step,
+    readStep: () => step("read_before_wrap_lookup"),
     guardStep: step,
     accountStep: (name) => (name === "after_row_read" ? undefined : step(name)),
     adminStep: step,

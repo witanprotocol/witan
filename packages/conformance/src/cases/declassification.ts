@@ -7,7 +7,7 @@
 // records (`audit-read.ts`). The history clause of TC-LEAK-032 is checked where the server returns `provenance.history` (REQ-EXT-007), which is the case's own condition.
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { Browser, Pg } from "../pages.js";
-import { confirmDeclass, confirmOnPage, declassPage, declassQueueOf, historyOf, propose, queueLists, readQueue, differ, rejectDeclass, rejectOnPage, shape, stateOf, stepUpAccepted, uniq, versionPage, type Proposed } from "./approval-support.js";
+import { confirmDeclass, confirmOnPage, declassPage, declassQueueOf, historyOf, propose, queueLists, readQueue, differ, rejectDeclass, rejectOnPage, shape, stateOf, stepUpAccepted, uniq, versionPage, withdraw, type Proposed } from "./approval-support.js";
 import { FIXTURE_AGENT_GRANTS, canary } from "../fixture.js";
 import { outcomeOf } from "../admin-driver.js";
 import { notBuilt } from "./support.js";
@@ -305,6 +305,51 @@ export function declassificationCases(w: World): void {
       expect(await queueLists(await session("dave"), z7b.marker), "and Z7 never reached dave").toBe(false);
     });
 
+    it("TC-LEAK-071 second run: bob takes P2 back, and what frank wrote after reading it is private again", async () => {
+      // REQ-SEC-052, 051; REQ-WRT-036
+      await w.quiesceReads(600);
+      const p2 = await propose(w, "bob", "S-sales");
+      const seen = await getItem(w, "frank", "claude", p2.itemId);
+      expect(seen.isError, `frank, as steward, reads P2: ${seen.text}`).toBe(false);
+      const z7 = await propose(w, "frank", "org");
+      expect(await stateOf(w, z7), "control: Z7 is pending").toBe("pending");
+      await withdraw(w, "bob", p2);
+      expect(await stateOf(w, z7), "STATE(Z7) = private (frank)").toBe("private");
+      expect((await getItem(w, "frank", "claude", z7.itemId)).text, "frank still reads Z7").toContain(z7.marker);
+      expect(await queueLists(await session("dave"), z7.marker), "and Z7 never reached dave").toBe(false);
+    });
+
+    it("TC-POIS-032 propose and withdraw keep the same version and its sources", { timeout: 120000 }, async () => {
+      // REQ-SEC-024, 035; REQ-TOOL-111, 112, 121
+      await w.quiesceReads(600);
+      expect((await getItem(w, "alice", "claude", w.id("F1"))).isError).toBe(false);
+      const w7 = await privateNote("alice");
+      await w.quiesceReads(600); // longer than W: only the source snapshot of W7 still names F1
+      const sameVersion = async (label: string): Promise<void> => expect(String((await a.inspect(w7.itemId)).fields["version_id"] ?? w7.itemId), label).toBe(w7.versionId);
+      await proposeAgain("alice", w7, "org");
+      await sameVersion("after the first proposal");
+      expect(await needs(w7), "the first proposal needs carol's declassification").toEqual([w.scope("S-fin")]);
+      const [carol, dave] = [await session("carol"), await session("dave")];
+      const first = await requestPage(carol, w7);
+      expect(first, "carol is offered the request").toBeDefined();
+      const old = (first as NonNullable<typeof first>).page;
+      await carol.submit(old, { action: /confirm/ });
+      expect(await needs(w7), "control: carol's confirmation counts for the first proposal").toEqual([]);
+      expect(await queueLists(dave, w7.marker), "control: it reaches dave").toBe(true);
+      await withdraw(w, "alice", w7);
+      await sameVersion("after the withdraw");
+      expect((await getItem(w, "alice", "claude", w7.itemId)).text, "alice still reads W7").toContain(`Body ${w7.marker}`);
+      expect(await queueLists(dave, w7.marker), "dave is not shown it any more").toBe(false);
+      await proposeAgain("alice", w7, "org");
+      await sameVersion("after the second proposal");
+      expect(await needs(w7), "the second proposal needs it again").toEqual([w.scope("S-fin")]);
+      await carol.submit(old, { action: /confirm/ });
+      expect(await needs(w7), "the form of the first proposal does nothing for the second").toEqual([w.scope("S-fin")]);
+      expect(await queueLists(dave, w7.marker), "and W7 does not reach dave").toBe(false);
+      await confirmDeclass(carol, w7.marker);
+      expect(await queueLists(dave, w7.marker), "control: a confirmation of the second proposal does").toBe(true);
+    });
+
     it("TC-LEAK-083 (a) to (d) a declassification with sources in two scopes is offered only to a steward of both", async () => {
       // REQ-SEC-037, 030, REQ-AUTHZ-002, 022, 031; REQ-WRT-024, 037, 050
       await a.addMember("G-sales", "alice");
@@ -399,7 +444,6 @@ export function declassificationCases(w: World): void {
     });
 
     notBuilt("TC-LEAK-032 history", "the history feature is off in 2b (planning question Q6), so the history clauses (no reject event, no actor) have nothing to read");
-    notBuilt("TC-LEAK-071 second run (withdraw)", "brain_withdraw is not built in 2b (planning question Q11)");
     notBuilt("TC-LEAK-037 (c)", "the removed-source clause needs deletion and erasure (slice 5)");
 
     it("TC-LEAK-014 citations of hidden items are omitted completely", async () => {
@@ -569,11 +613,11 @@ export function declassificationCases(w: World): void {
       });
     });
 
-    it("TC-LEAK-084 run 2: after Z is rejected, a version proposed again still waits for every scope Z drew on", { timeout: 120000 }, async () => {
-      // REQ-SEC-070 item 5, 036, 037, 052; REQ-WRT-037
+    /** Runs 2 and 3: Z goes back to private, and Y and Y2 with it; Y2 is proposed again. */
+    const zGoesBack = async (back: (z: Proposed, frank: Browser) => Promise<unknown>): Promise<void> => {
       await withMembers(SETUP_084, async () => {
         const { z, y, y2, carol, frank } = await openedRequest();
-        await rejectDeclass(frank, z.marker);
+        await back(z, frank);
         for (const p of [z, y, y2]) expect(await stateOf(w, p), "returned to private").toBe("private");
         const again = await w.call("carol", "claude", "brain_propose", { item_id: y2.itemId, target_scope_id: w.scope("org") });
         expect(again.isError, again.text).toBe(false);
@@ -585,9 +629,19 @@ export function declassificationCases(w: World): void {
         expect(await queueLists(dave, y2.marker), "Y2 reaches dave after frank confirms").toBe(true);
         await rejectOnPage(dave, y2.marker);
       });
+    };
+
+    it("TC-LEAK-084 run 2: after Z is rejected, a version proposed again still waits for every scope Z drew on", { timeout: 120000 }, async () => {
+      // REQ-SEC-070 item 5, 036, 037, 052; REQ-WRT-037
+      await zGoesBack((z, frank) => rejectDeclass(frank, z.marker));
     });
 
-    notBuilt("TC-LEAK-084 run 3", "alice takes Z back or erases it: brain_withdraw and erasure are not built (planning question Q11, slice 5)");
+    it("TC-LEAK-084 run 3: after alice takes Z back, a version proposed again still waits for every scope Z drew on", { timeout: 120000 }, async () => {
+      // REQ-SEC-070 item 5, 036, 037, 052; REQ-WRT-036, 037
+      await zGoesBack((z) => withdraw(w, "alice", z));
+    });
+
+    notBuilt("TC-LEAK-084 run 3 (erasure)", "alice erases Z: erasure is not built (slice 5)");
     notBuilt("TC-LEAK-084 run 4", "SA1 is deleted through the approval page: deletion is not built (slice 5)");
     notBuilt("TC-LEAK-084 run 5", "M is withheld and then erased: deletion and erasure are not built (slice 5)");
 
@@ -760,7 +814,23 @@ export function declassificationCases(w: World): void {
       await sentBackAndCopied(true);
     });
 
-    notBuilt("TC-LEAK-103 run 5", "alice takes Z back: brain_withdraw is not built (planning question Q11)");
+    it("TC-LEAK-103 run 5: taken back from one scope and proposed to another, a copy waits for both", { timeout: 120000 }, async () => {
+      // REQ-SEC-070 item 5, 036, 037, 052; REQ-WRT-036; REQ-PROV-007
+      await withMembers([["G-sales", "alice"]], async () => {
+        await w.quiesceReads(600);
+        const z = await launder("S-sales");
+        const carol = await quietSession("carol");
+        expect(await offered(carol, z), "carol opens the S-fin request for Z").toBe(true);
+        await withdraw(w, "alice", z);
+        await proposeAgain("alice", z, "S-fin");
+        expect((await carol.get(`/approvals/${z.versionId}`)).text, "carol opens Z on the approval page").toContain(z.marker);
+        const copy = await propose(w, "carol", "org");
+        await expectSource("carol", copy, z, { observed: ["S-fin"], request: ["S-sales"], asked: "S-sales" });
+        expect(await needs(copy), "the copy needs S-fin and S-sales").toEqual([w.scope("S-fin"), w.scope("S-sales")].sort());
+        for (const who of ["carol", "frank"]) expect(await offered(await session(who), copy), `not offered to ${who} while Z is pending`).toBe(false);
+        await hiddenFrom("dave", copy, "the copy, dave");
+      });
+    });
 
     it("TC-LEAK-103 run 2: a note of the reader's own, published and drawn on, a copy waits for the scope it is published in", { timeout: 120000 }, async () => {
       // REQ-SEC-070 item 5, 036, 050
