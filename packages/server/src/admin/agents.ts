@@ -366,12 +366,19 @@ async function changedCells(db: Db, ref: AgentRef, cells: readonly GrantSetting[
   return cells.filter((c) => c.effect !== startingEffect(state, c.selector, c.action));
 }
 
+/** Whether going from `stored` to `wanted` widens a cell on `groups` or `org` (the A3 and A4 warning, REQ-ADM-042). */
+const widensBroad = (stored: readonly GrantCell[], wanted: readonly GrantCell[]): boolean => {
+  const broad = (c: GrantCell) => c.selector.kind === "groups" || c.selector.kind === "org";
+  return grantDiffWidens(stored.filter(broad), wanted.filter(broad));
+};
+
 /**
  * Approves a `new` entry and sets its access in one fresh action (REQ-AUTHZ-044 item 2): `agent.status` `approve`, then the net grants only: the defaults as
  * explicit allow grants on `private` where the cell holds no stored grant (not under the one-by-one option, item 6.6), the form's choices (under the other options
  * only the cells that differ from their starting value), the preset (refused for A3 and A4, item 3; only where a cell holds no stored grant) and the earlier grants
- * ticked to give again (refused over a stored grant with the other effect). Inputs that give one cell two values are refused, and so is an option the page does
- * not offer; every stale check comes first. Clears the reset's earlier values and its snapshot.
+ * ticked to give again (refused over a stored grant with the other effect). An allow on `groups` or `org` that this would add to an A3 or A4 entry first answers
+ * `confirm`, with nothing written, and the confirmed POST computes it all again (REQ-ADM-042). Inputs that give one cell two values are refused, and so is an
+ * option the page does not offer; every stale check comes first. Clears the reset's earlier values and its snapshot.
  */
 export async function approveAgent(d: AgentServiceDeps, actor: AdminActor, token: FormToken, ref: AgentRef, input: AgentApproveInput): Promise<AdminResult> {
   // The step-up keeps the option, the cells that differ from their starting value and the grants to give again (Quinn Q1).
@@ -416,8 +423,6 @@ export async function approveAgent(d: AgentServiceDeps, actor: AdminActor, token
     const submitted = submittedInputs(input, (c) => startingEffect(state, c.selector, c.action));
     const values = inputValues(input, submitted, stored);
     if (values === null) throw new AdminAbort({ kind: "refused", reason: "conflicting_choices" });
-    const c: Change = { tx, actor, clientId: r.client_id, actionId: tx.newActionId(), entries: [] };
-    c.entries.push(adminActions.agentStatus({ actionId: c.actionId, actor: who(actor), clientId: r.client_id, change: "approve", status: "approved" }));
     const final = new Map(stored);
     // One by one, no default is added: each cell holds what was submitted for it (item 6.6).
     for (const action of access === "choose" ? [] : DEFAULT_ACTIONS) {
@@ -428,6 +433,10 @@ export async function approveAgent(d: AgentServiceDeps, actor: AdminActor, token
       if (v.effect === "unset") final.delete(key);
       else final.set(key, { selector: v.selector, action: v.action, effect: v.effect });
     }
+    // The warning again before an approval that gives an A3 or A4 entry an allow on `groups` or `org`; nothing is written until the admin goes on (REQ-ADM-042).
+    if (weak(r.level) && widensBroad([...stored.values()], [...final.values()]) && bound["confirmed"] !== "a3_a4_widening") return { kind: "confirm", warning: "a3_a4_widening" };
+    const c: Change = { tx, actor, clientId: r.client_id, actionId: tx.newActionId(), entries: [] };
+    c.entries.push(adminActions.agentStatus({ actionId: c.actionId, actor: who(actor), clientId: r.client_id, change: "approve", status: "approved" }));
     // Only the difference is written and recorded, so a default that a choice replaces, or that a stored grant keeps, leaves no record.
     for (const [key, g] of final) if (stored.get(key)?.effect !== g.effect) await setCell(c, g.selector, g.action, g.effect);
     for (const [key, g] of stored) if (!final.has(key)) await setCell(c, g.selector, g.action, "unset");
@@ -440,12 +449,6 @@ export async function approveAgent(d: AgentServiceDeps, actor: AdminActor, token
     return { kind: "done", line: "agent_approved" };
   });
 }
-
-/** Whether going from `stored` to `wanted` widens a cell on `groups` or `org` (the A3 and A4 warning, REQ-ADM-042). */
-const widensBroad = (stored: readonly GrantCell[], wanted: readonly GrantCell[]): boolean => {
-  const broad = (c: GrantCell) => c.selector.kind === "groups" || c.selector.kind === "org";
-  return grantDiffWidens(stored.filter(broad), wanted.filter(broad));
-};
 
 /**
  * Saves grant settings of an approved or blocked entry. Freshness comes from the server's own diff (`grantDiffWidens`, REQ-SEC-048); a widening of a

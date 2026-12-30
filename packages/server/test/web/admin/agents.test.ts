@@ -663,6 +663,23 @@ describe("approve and the access matrix (wireframe 14)", () => {
     expect(hiddenOf(r.body, "/admin/agents/D1/access", "token")).toBe("tok-new");
     expect(hiddenOf(r.body, "/admin/agents/D1/access", "c__org.read")).toBe("allow");
     expect(hiddenOf(r.body, "/admin/agents/D1/access", "c__s-SCOPESALES.delete")).toBe("deny");
+    expect(t).not.toContain("The agent is not approved yet.");
+    await a.close();
+    // The approval form has the same page before it takes effect (#120): it says so, its button approves, and it is a plain form that needs no script.
+    const approve = vi.fn(async () => ({ kind: "confirm", warning: "a3_a4_widening", token: "tok-new" as FormToken }) as AdminResult<never>);
+    const earlier = { selector: { kind: "org" }, action: "propose", effect: "allow" } as AgentDetail["earlierGrants"][number];
+    const b = await one(approveDetail(desk, { earlierGrants: [earlier] }), { approve });
+    const p = await b.post("/admin/agents/D1/approve", { token: "tok-ap", access: "choose", "c__org.read": "allow", "ga__org.propose.allow": "1" }, "admin");
+    const u = textOf(p.body);
+    expect(p.status).toBe(200);
+    expect(u).toContain("Give the agent at notes.example.com access to every shared scope?");
+    expect(u).toContain("Warning: this agent returns only to the person's own computer (127.0.0.1).");
+    expect(u).toContain("Anything it reads there, any other program that claims to be it can read too.");
+    expect(u).toContain("The agent is not approved yet.");
+    expect(p.body).toContain('<button type="submit">Approve and save access</button>');
+    expect(p.body).toMatch(/<form method="post" action="\/admin\/agents\/D1\/approve"/);
+    expect(p.body).toMatch(/<a [^>]*href="\/admin\/agents\/D1\/approve"[^>]*>Go back and change it<\/a>/);
+    for (const [name, value] of [["token", "tok-new"], ["access", "choose"], ["c__org.read", "allow"], ["ga__org.propose.allow", "1"]] as const) expect(hiddenOf(p.body, "/admin/agents/D1/approve", name), name).toBe(value);
   });
 
   it("change access for an approved agent is the same table with Save access and the note on what saves at once", async () => {

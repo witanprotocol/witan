@@ -714,6 +714,7 @@ export const AGENTS = {
   giveAgain: (effect: "allow" | "deny", cell: string): string => `${effect === "allow" ? "Allow again" : "Deny again"}: ${cell}`,
   earlierH: EARLIER_H,
   approveButton: "Approve and save access",
+  notApprovedYet: "The agent is not approved yet.",
   saveAccess: "Save access",
   changeH1: (name: string): string => `Change the access of ${name}`,
   changeNote: "Removing access and adding a Deny save straight away. Giving more access asks you to confirm it is you.",

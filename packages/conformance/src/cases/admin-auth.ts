@@ -837,6 +837,15 @@ export function adminAuthCases(w: World): void {
       try {
         expect(outcomeOf((await adm.setAccess(d, ref, {}, { approve: true, preset: true })).out), "the preset is refused for an A3 entry").not.toBe("ok");
         expect(await S.actionsSince(m), "nothing was written").toEqual([]);
+        // An approval that would give the A3 entry an allow on org shows the warning again, and nothing is saved before dave goes on (REQ-ADM-042).
+        const d2 = await S.fresh("dave");
+        const m2 = await S.mark();
+        const broad = await adm.setAccess(d2, ref, { "private:read": "allow", "org:read": "allow" }, { approve: true });
+        expect(outcomeOf(broad.out), "an allow on org for an A3 entry: the warning before the approval").toBe("confirm");
+        expect(await S.actionsSince(m2), "nothing was written before dave goes on").toEqual([]);
+        expect((await d2.get(ADMIN_PATH.agentAction(ref, "approve"))).hasForm({ action: /\/approve/ }), "loopy still awaits its approval").toBe(true);
+        expect(outcomeOf(await d2.submit(broad.out, { action: /\/approve/ })), "dave goes on: the approval completes").toBe("ok");
+        await restoreLoopy();
         const one = await adm.setAccess(await S.fresh("dave"), ref, { "private:read": "allow" }, { approve: true });
         expect(outcomeOf(one.out), "the same grants added one by one are accepted").toBe("ok");
       } finally {
@@ -1036,7 +1045,11 @@ export function adminAuthCases(w: World): void {
         const page = await d2.get(ADMIN_PATH.agentAction(claude, "approve"));
         const ticks = [giveAgainName(page, /read in (the )?org/i), giveAgainName(page, /propose[^]*in (the )?org/i)];
         const m2 = await S.mark();
-        const out = await d2.submit(page, { action: /\/approve/ }, { access: "personal", ...Object.fromEntries(ticks.map((t) => [t, "1"])) });
+        const warned = await d2.submit(page, { action: /\/approve/ }, { access: "personal", ...Object.fromEntries(ticks.map((t) => [t, "1"])) });
+        // The reset left claude at A4, and both grants are an allow on org: the warning comes first (REQ-ADM-042).
+        expect(outcomeOf(warned), "the warning before the approval").toBe("confirm");
+        expect(await agentRecords(m2), "nothing was written before dave goes on").toEqual([]);
+        const out = await d2.submit(warned, { action: /\/approve/ });
         expect(outcomeOf(out), "dave approves claude giving two earlier grants again").toBe("ok");
         const recs = await expectNet(m2, "claude", "(i3) give again");
         expect(recs.filter((r) => r.action === "agent.grant" && r.attrs["selector"] === "org").length, "the two earlier grants are among the records").toBeGreaterThanOrEqual(2);

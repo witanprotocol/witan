@@ -190,7 +190,7 @@ async function accessPage(ctx: AdminCtx, d: AgentDetail, mode: Mode, extra: Page
   const token = d.forms[mode === "approve" ? "agent.approve" : "agent.grants"];
   const action = P.agent(a.ref, mode === "approve" ? "/approve" : "/access");
 
-  // The warning step before a widening save (REQ-ADM-042): everything posted is carried, with the new single-use token.
+  // The warning step before a widening save or approval (REQ-ADM-042): everything posted is carried, with the new single-use token.
   if (extra.confirm) {
     const w = WARNING[extra.confirm.warning](n);
     const carried = Object.entries(ctx.form?.fields ?? {}).map(([k, v]) => hidden(k, v));
@@ -198,7 +198,7 @@ async function accessPage(ctx: AdminCtx, d: AgentDetail, mode: Mode, extra: Page
       h1: w.h1,
       section: SECTION,
       narrow: true,
-      body: html`${levelWarning(a)}<div class="warning"><strong>${w.lead}</strong> ${w.text}</div>${postForm({ action, csrf: ctx.csrf, token: extra.confirm.token, children: html`${carried}${actions(html`<button type="submit">${w.save}</button>`, cancelLink(action, w.back))}` })}`,
+      body: html`${levelWarning(a)}<div class="warning"><strong>${w.lead}</strong> ${w.text}</div>${mode === "approve" ? html`<p>${AGENTS.notApprovedYet}</p>` : ""}${postForm({ action, csrf: ctx.csrf, token: extra.confirm.token, children: html`${carried}${actions(html`<button type="submit">${mode === "approve" ? AGENTS.approveButton : w.save}</button>`, cancelLink(action, w.back))}` })}`,
     });
   }
   if (token === undefined) return ctx.fixed(409, h1, AGENTS.notOffered, back);
