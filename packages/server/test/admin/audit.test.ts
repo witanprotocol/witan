@@ -142,7 +142,7 @@ describe("the audit log section", () => {
       const token = (await accountDetail(d, a, handle))?.forms["account.roles"] as FormToken;
       expect(await saveRoles(d, a, token, handle, { admin: false, stewardOf })).toMatchObject({ kind: "done" });
     };
-    const both = expect.stringMatching(new RegExp(` a steward of (${sales} and ${workshop}|${workshop} and ${sales})$`));
+    const both = expect.stringMatching(new RegExp(` a steward of the scopes ${sales} and ${workshop}$`));
     await roles([s.scope, ws.scope]);
     expect(await newest("steward.add")).toEqual([both]);
     await roles([]);

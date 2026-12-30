@@ -216,15 +216,20 @@ describe("audit log (wireframe 19)", () => {
     };
 
     it.each<[string, ReturnType<typeof act>[], string[]]>([
-      ["two groups", [act("group.member_add", [fay, inGroup(group("G1", "Sales")), inGroup(group("G2", "Workshop"))])], ["added fay to the groups Sales and Workshop."]],
+      ["two groups", [act("group.member_add", [fay, inGroup(group("G2", "Workshop")), inGroup(group("G1", "Sales"))])], ["added fay to the groups Sales and Workshop."]],
       ["one group, as before", [act("group.member_remove", [fay, inGroup(group("G1", "Sales"))])], ["removed fay from the group Sales."]],
-      ["three scopes", [act("steward.add", [ben, inScope("Finance"), inScope("Sales"), inScope("Workshop")])], ["made ben a steward of Finance, Sales and Workshop."]],
+      ["three scopes", [act("steward.add", [ben, inScope("Workshop"), inScope("Finance"), inScope("Sales")])], ["made ben a steward of the scopes Finance, Sales and Workshop."]],
+      // Remy 1: the noun tells several scopes from one whose name holds "and" or a comma.
+      ["two scopes", [act("steward.add", [ben, inScope("Workshop"), inScope("Sales")])], ["made ben a steward of the scopes Sales and Workshop."]],
+      ["one scope with and in its name", [act("steward.add", [ben, inScope("Sales and Workshop")])], ["made ben a steward of Sales and Workshop."]],
+      ["one group with a comma in its name", [act("group.member_add", [fay, inGroup(group("G1", "Sales, Finance and Workshop"))])], ["added fay to the group Sales, Finance and Workshop."]],
+      ["members in alphabetical order", [act("group.member_add", [{ ...fay, account: ref(H.sam, "gus") } as never, fay, inGroup(group("G1", "Sales"))])], ["added fay, gus to the group Sales."]],
       ["one scope, as before", [act("steward.remove", [ben, inScope("Sales")])], ["removed ben as a steward of Sales."]],
       ["a swap", [act("steward.add", [ben, inScope("Workshop")]), act("steward.remove", [ben, inScope("Sales")])], ["made ben a steward of Workshop.", "removed ben as a steward of Sales."]],
       ["groups of a scope", [act("scope.map", [inScope("Finance"), inGroup(group("G1", "Sales")), inGroup(group("G2", "Workshop"))])], ["gave the groups Sales and Workshop access to the scope Finance."]],
-      ["names that cannot be shown", [act("group.member_add", [fay, goneGroup, inGroup(group("G1", null)), inGroup(group("G2", "Sales"))])], ["added fay to the group Sales, a group whose name cannot be read (g1) and another group."]],
-      ["groups that are all gone", [act("group.member_add", [fay, goneGroup, { ...goneGroup, id: "0a1c" }])], ["added fay to 2 groups."]],
-      ["scopes without a name", [act("steward.add", [ben, inScope(null), goneScope, inScope("Sales")])], ["made ben a steward of Sales and 2 other scopes."]],
+      ["names that cannot be shown", [act("group.member_add", [fay, goneGroup, inGroup(group("G1", null)), inGroup(group("G2", "Sales"))])], ["added fay to a group, a group whose name cannot be read (g1) and the group Sales."]],
+      ["groups that are all gone", [act("group.member_add", [fay, goneGroup, { ...goneGroup, id: "0a1c" }])], ["added fay to several groups."]],
+      ["scopes without a name", [act("steward.add", [ben, inScope(null), goneScope, inScope("Sales")])], ["made ben a steward of several scopes and the scope Sales."]],
       // A grant whose own scope has no name never takes the name of another grant's scope.
       ["a grant", [{ ...act("agent.grant", [goneScope]), attrs: { effect: ["allow"], change: ["added"], selector: ["scope"], actions: ["read"] } as never }, act("steward.add", [ben, inScope("Sales")])], ["allowed an agent to read in a scope."]],
     ])("%s", async (_name, acts, sentences) => {
@@ -232,30 +237,33 @@ describe("audit log (wireframe 19)", () => {
       for (const s of sentences) expect(t).toContain(s);
     });
 
-    it("thirty groups are counted first and all named", async () => {
-      const names = Array.from({ length: 30 }, (_, i) => `Team ${i + 1}`);
-      const t = await shown({ actions: [act("group.member_add", [fay, ...names.map((n, i) => inGroup(group(`G${i}`, n)))])] });
-      expect(t).toContain(`added fay to 30 groups (${names.slice(0, -1).join(", ")} and Team 30).`);
+    it("thirty groups are all named, in alphabetical order, with no number (REQ-AUD-051)", async () => {
+      const names = Array.from({ length: 30 }, (_, i) => `Team ${String(i + 1).padStart(2, "0")}`);
+      const t = await shown({ actions: [act("group.member_add", [fay, ...names.map((n, i) => inGroup(group(`G${i}`, n))).reverse()])] });
+      expect(t).toContain(`added fay to the groups ${names.slice(0, -1).join(", ")} and Team 30.`);
     });
 
-    it("on an entry that hides something, only readable scopes are named, no number is given, and a place that may be a hidden one is only \"a scope\"", async () => {
-      const many = ["A1", "B2", "C3", "D4", "E5", "F6"];
+    it("on an entry that hides something, every line says only \"a scope\", so none shows that the hidden one is its own (Kai)", async () => {
       const t = await shown({
         hasHidden: true,
         actions: [
           act("steward.add", [ben, inScope("Workshop")]),
-          act("steward.remove", [ben, ...many.map(inScope)]),
+          act("steward.remove", [ben]),
+          act("scope.create", [inScope("Workshop")]),
+          act("scope.change", []),
           act("scope.map", [inScope("Workshop"), inGroup(group("G1", "Sales")), goneGroup]),
           { ...act("agent.grant", [inScope("Workshop")]), attrs: { effect: ["allow"], change: ["added"], selector: ["scope"], actions: ["read", "propose"] } as never },
           act("version.restore", []),
         ],
       });
-      expect(t).toContain("made ben a steward of Workshop.");
-      expect(t).toContain("removed ben as a steward of A1, B2, C3, D4, E5 and F6.");
-      expect(t).toContain("gave the group Sales and another group access to a scope.");
+      expect(t).toContain("made ben a steward of a scope.");
+      expect(t).toContain("removed ben as a steward of a scope.");
+      expect(t).toContain("created a scope.");
+      expect(t).toContain("changed a scope.");
+      expect(t).toContain("gave a group and the group Sales access to a scope.");
       expect(t).toContain("to propose and read in a scope.");
       expect(t.match(/versions or scopes you cannot see\./g)).toHaveLength(1);
-      expect(t).not.toMatch(/\d scopes|other scope/);
+      expect(t).not.toMatch(/Workshop|several scopes/);
     });
   });
 
