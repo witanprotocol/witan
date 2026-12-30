@@ -155,9 +155,9 @@ export function registerApprovals(app: FastifyInstance, deps: ApprovalDeps): voi
   const reportIntegrity = makeIntegrityReporter({ pool: tools.context.pool, ring: tools.ring, clock });
 
   /** One page request's context, or the response to send instead (a rejected person gets what a person with nothing to see gets). */
-  async function contextFor(reply: FastifyReply, handle: PersonHandle): Promise<PageCtx | null> {
+  async function contextFor(reply: FastifyReply, session: PageSession): Promise<PageCtx | null> {
     try {
-      return await establishPageContext(tools.context, handle);
+      return await establishPageContext(tools.context, session.handle, session.id);
     } catch (e) {
       if (e instanceof ContextRejected) notFoundPage(reply);
       else {
@@ -218,7 +218,7 @@ export function registerApprovals(app: FastifyInstance, deps: ApprovalDeps): voi
     const cursorText = queryValue(req.query, "cursor");
     if (scope === "bad" || agent === "bad" || cursorText === "bad" || (order !== null && order !== "oldest" && order !== "newest")) return notFoundPage(reply);
     const f: Filters = { scope, agent, order: order ?? "oldest" };
-    const ctx = await contextFor(reply, session.handle);
+    const ctx = await contextFor(reply, session);
     if (!ctx) return reply;
     const laters: Array<() => Promise<void>> = [];
     try {
@@ -293,7 +293,7 @@ export function registerApprovals(app: FastifyInstance, deps: ApprovalDeps): voi
       const requests = offered.slice(0, QUEUE_PAGE);
       const names = await openScopeNames(tools.keys, ctx.client, [...new Set([...ctx.stewardScopes, ...shown.map((r) => r.target_scope_id), ...requests.flatMap((r) => [r.recordedScopeId, r.targetScopeId])])]);
       // Recorded and committed before the first byte; a failure here is thrown and the page is the unavailable page, with no title (REQ-WRT-029 item 3).
-      await commitPageReads(ctx, shown.map(toRef));
+      await commitPageReads(ctx, shown.map(toRef), "title");
       const writers = new Map<string, string>();
       for (const h of new Set(shown.map((r) => r.writer_handle))) {
         const o = await deps.accounts.openRecord(h as PersonHandle);
@@ -372,7 +372,7 @@ ${requests.map((r) => html`<li><a href="${declassPath(r.id)}">Content of <bdi>${
     if (!session) return toSignin(req, reply);
     const id = (req.params as { id: string }).id;
     if (!isVersionId(id)) return notFoundPage(reply);
-    const ctx = await contextFor(reply, session.handle);
+    const ctx = await contextFor(reply, session);
     if (!ctx) return reply;
     let later: () => Promise<void> = async () => undefined;
     try {
@@ -386,7 +386,7 @@ ${requests.map((r) => html`<li><a href="${declassPath(r.id)}">Content of <bdi>${
       const proposal = (await ctx.client.query<{ ref: string }>("select ref from proposals where version_id = $1 and state = 'open'", [id])).rows[0];
       if (!body || !meta || !proposal) return notFoundPage(reply);
       const { view, confirmable } = await versionView(ctx, meta, body);
-      await commitPageReads(ctx, [ref]);
+      await commitPageReads(ctx, [ref], "content");
       const csrf = issueCsrf(reply);
       await ctx.abort().catch(() => undefined);
       return sendHtml(reply, 200, page("Approval", html`${steppedLine(req.query, confirmable ? "Now choose Confirm and publish, or Reject." : "Now choose Reject.")}${view(csrf, proposal.ref)}`, { shell: await shellFor(reply, session.handle, "approvals", csrf) }));
@@ -517,7 +517,7 @@ ${
     const formRef = oneValue(req.body, "proposal");
     if (!isVersionId(id) || formVersion !== id || !isProposalRef(formRef)) return notFoundPage(reply);
     // The same access check as the confirm: a human who may not act on the version gets the response of a random reference.
-    const ctx = await contextFor(reply, session.handle);
+    const ctx = await contextFor(reply, session);
     if (!ctx) return reply;
     let org: string;
     let privateScopeId: string;
@@ -561,7 +561,7 @@ ${
     if (!isVersionId(id) || formVersion !== id || !isProposalRef(formRef)) return notFoundPage(reply);
 
     // The access check, before anything else, so that a human who may not act on the version gets the response of a random reference.
-    const ctx = await contextFor(reply, session.handle);
+    const ctx = await contextFor(reply, session);
     if (!ctx) return reply;
     let org: string;
     let privateScopeId: string;

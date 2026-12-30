@@ -14,6 +14,7 @@ import { ensurePrivateScope } from "../items/store.js";
 import type { TokenContext } from "../oauth/tokens.js";
 import { createPdp, type Pdp } from "./pdp.js";
 import { readableScopes, type PepContext, type ReadableScopes, type ScopeInfo } from "./pep.js";
+import { ReadAudit, type ReadAuditSink, type ShownVersions } from "../items/read-audit.js";
 import { writesPausedUntil } from "../items/read-log.js";
 import type { VersionRef } from "./permit.js";
 
@@ -45,6 +46,8 @@ export interface ContextDeps {
   directory: Directory;
   keys: Pick<KeyService, "serving">;
   clock: Clock;
+  /** Where each request that decrypted a version is recorded (REQ-CRYPT-073). */
+  readAudit: ReadAuditSink;
   /** Server-wide health that only some calls need (Tasks 6 and 8 wire them in). Unset means healthy. */
   health?: { embedder?: () => boolean | Promise<boolean>; projection?: () => boolean | Promise<boolean> };
   /** The test build's seam wraps the decision point to inject faults (Task 9). Never set in a release build. */
@@ -74,9 +77,14 @@ export interface RequestCtx extends PepContext {
   stewardScopes: readonly string[];
   /** The settings this request's transaction runs under, for a transition that opens its own transaction as the same person. */
   rlsSettings: Readonly<Record<string, string>>;
-  /** Commits the request's transaction (the read log entry is in it, so this happens before the result is sent) and releases the connection. */
-  commit(): Promise<void>;
-  /** Rolls back and releases. Safe to call after `commit`. */
+  /** Notes every version the request decrypts; the opener takes it. */
+  audit: ReadAudit;
+  /**
+   * Writes the read audit record with what the result shows, and commits the request's transaction, which holds it and the read log entry, so this happens
+   * before the result is sent. Then releases the connection. If either fails it throws, and no item data may be sent.
+   */
+  commit(shown: ShownVersions): Promise<void>;
+  /** Rolls back, releases, and records what was decrypted as not shown. Safe to call after `commit`. */
   abort(): Promise<void>;
   /**
    * Work that needs the pool but must not hold a second connection while the request holds its own, and that must survive a rollback (the
@@ -140,16 +148,50 @@ export async function privateScopeOf(pool: Pool, orgId: string, handle: string):
   }
 }
 
+/**
+ * Ends a request's transaction and gives its connection back. At a commit the read audit record is the transaction's last statement: one durable commit, no
+ * second connection. When the record or the commit fails this throws, and the caller sends no item data. A request that did not commit then leaves a record
+ * that says nothing was shown, on a connection of its own (a request never holds two); if that fails too, the sink has told the operator.
+ */
+export async function endRequest(client: PoolClient, sql: "commit" | "rollback", audit: ReadAudit, shown: ShownVersions): Promise<void> {
+  let failure: unknown;
+  let end = sql;
+  if (sql === "commit") {
+    try {
+      await audit.write(shown, client);
+    } catch (e) {
+      failure = e;
+      end = "rollback";
+    }
+  }
+  let unsound: Error | undefined;
+  try {
+    const { command } = await client.query(end);
+    // PostgreSQL answers the commit of a transaction in which a statement failed with a rollback and no error: the record would be gone.
+    if (end === "commit" && command !== "COMMIT") throw new Error("the commit was answered with a rollback");
+  } catch (e) {
+    // The commit or rollback did not finish: the connection may still be inside the transaction, so it is destroyed instead of returned.
+    unsound = e instanceof Error ? e : new Error("query failed");
+    failure ??= unsound;
+  }
+  client.release(unsound);
+  if (end === "commit" && !unsound) return;
+  await audit.writeNotShown().catch(() => undefined);
+  if (failure !== undefined) throw failure;
+}
+
 export async function establishContext(deps: ContextDeps, token: TokenContext, needs: Needs = {}): Promise<RequestCtx> {
   const { pool, directory, keys, clock } = deps;
   let orgId: string;
   let privateScopeId: string;
+  let agentRef: string;
   try {
     orgId = await getOrgId(pool);
     if (token.orgId !== orgId) throw new ContextRejected();
     if ((await directory.facts(token.handle)).status !== "active") throw new ContextRejected();
-    const agent = await pool.query<{ status: string }>("select status from agents where client_id = $1 and org_id = $2", [token.clientId, orgId]);
+    const agent = await pool.query<{ status: string; ref: string }>("select status, ref from agents where client_id = $1 and org_id = $2", [token.clientId, orgId]);
     if (agent.rows[0] === undefined || agent.rows[0].status === "blocked") throw new ContextRejected();
+    agentRef = agent.rows[0].ref;
     if (!keys.serving()) throw new ContextUnavailable("key_service");
     if (needs.embedder && deps.health?.embedder && !(await deps.health.embedder())) throw new ContextUnavailable("embedder");
     if (needs.projection && deps.health?.projection && !(await deps.health.projection())) throw new ContextUnavailable("projection");
@@ -169,18 +211,13 @@ export async function establishContext(deps: ContextDeps, token: TokenContext, n
   }
   let open = true;
   const later: Array<() => Promise<void>> = [];
-  const finish = async (sql: "commit" | "rollback"): Promise<void> => {
+  const audit = new ReadAudit(deps.readAudit, { person: token.handle, agent: { ref: agentRef, clientId: token.clientId }, session: token.sessionId });
+  const finish = async (sql: "commit" | "rollback", shown: ShownVersions = null): Promise<void> => {
     if (!open) return;
     open = false;
-    let unsound: Error | undefined;
     try {
-      await client.query(sql);
-    } catch (e) {
-      // The commit or rollback did not finish: the connection may still be inside the transaction, so it is destroyed instead of returned.
-      unsound = e instanceof Error ? e : new Error("query failed");
-      throw e;
+      await endRequest(client, sql, audit, shown);
     } finally {
-      client.release(unsound);
       for (const job of later.splice(0)) await job().catch(() => undefined);
     }
   };
@@ -220,7 +257,7 @@ export async function establishContext(deps: ContextDeps, token: TokenContext, n
     const stewardScopes = (await stewardScopesOf(client, token.handle, orgId)).filter((id) => readableSet.has(id));
     const settings: RlsSettingsInput = { person: token.handle, ownScope: privateScopeId, readScopes: readable.scopeIds, privateReadable: readable.privateReadable, stewardScopes };
     await applyRlsSettings(client, settings);
-    return { ...ctx, client, readable, stewardScopes, rlsSettings: rlsSettingsOf(settings), commit: () => finish("commit"), abort: () => finish("rollback"), afterRelease: (job) => void later.push(job) };
+    return { ...ctx, client, readable, stewardScopes, rlsSettings: rlsSettingsOf(settings), audit, commit: (shown) => finish("commit", shown), abort: () => finish("rollback"), afterRelease: (job) => void later.push(job) };
   } catch (e) {
     await finish("rollback").catch(() => undefined);
     throw e instanceof ContextRejected || e instanceof ContextUnavailable ? e : new ContextUnavailable(failureClass(e));

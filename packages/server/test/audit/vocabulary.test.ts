@@ -84,6 +84,8 @@ const SPEC: Record<string, { actors: ActorKind[]; required: string[]; optional: 
   "setting.org_name": { actors: ["person"], required: [], optional: [], counts: [], requiredCounts: [], detail: [] },
   // Alpha.2 (REQ-PRIN-035, Q-20): the local operator registers or changes a pre-registered client.
   "client.register": { actors: ["local_operator"], required: ["change", "level"], optional: ["fields"], counts: ["redirect_uris"], requiredCounts: ["redirect_uris"], detail: [] },
+  // The read audit (REQ-CRYPT-131): the local operator reads it.
+  "read_audit.read": { actors: ["local_operator"], required: [], optional: ["from", "to"], counts: [], requiredCounts: [], detail: [] },
 };
 
 describe("the vocabulary table is the spec table", () => {
@@ -193,6 +195,7 @@ const valid: Record<string, AuditEntry> = {
   },
   "setting.org_name": { action: "setting.org_name", actor: person },
   "client.register": { action: "client.register", actor: local, refs: [ref("agent", "k9", "subject")], attrs: { change: "added", level: "A3" }, counts: { redirect_uris: 2 } },
+  "read_audit.read": { action: "read_audit.read", actor: local, refs: [ref("person", "usr_bob", "subject")], attrs: { from: "2026-12-01T00:00:00Z", to: "2026-12-08T00:00:00Z" } },
 };
 
 const refused = (e: AuditEntry, code?: string) => {

@@ -51,7 +51,7 @@ export async function brainSearch(d: ToolDeps, token: TokenContext, args: unknow
   if (ctx === "unavailable") return UNAVAILABLE;
   try {
     const page = await search(ctx, { embedder: d.embedder, alarm: d.alarm, ...(d.rebuild ? { stale: d.rebuild } : {}) }, { query: a.query, limit, scopeIds, after, ...(vector ? { vector } : {}) });
-    const opened = await openVersions(page.permits, { keys: d.keys, ring: d.ring, loadRows: rowsOf(d, ctx), report: reporterOf(d, ctx), unchanged: unchangedOf(d) });
+    const opened = await openVersions(page.permits, { keys: d.keys, ring: d.ring, audit: ctx.audit, loadRows: rowsOf(d, ctx), report: reporterOf(d, ctx), unchanged: unchangedOf(d) });
     // A permitted version that fails its integrity checks is left out; the page may then be short by that version (REQ-RET-002).
     const shown = page.permits.filter((p) => opened.opened.has(p.id));
     const ids = shown.map((p) => p.id);
@@ -76,10 +76,10 @@ export async function brainSearch(d: ToolDeps, token: TokenContext, args: unknow
 
     await record(ctx.client, ctx.person, entries);
     const next_cursor = page.next === null ? undefined : sealCursor(d.keys, d.clock, binding, page.next);
-    await ctx.commit();
+    await ctx.commit({ ids: entries.map((e) => e.versionId), as: "content" });
     return success({ results, ...(next_cursor !== undefined ? { next_cursor } : {}) });
   } catch {
-    // The index not ready, the embedder or a database failing, the key service, a read log that cannot be written: nothing is returned.
+    // The index not ready, the embedder or a database failing, the key service, a read log or a read audit that cannot be written: nothing is returned.
     return UNAVAILABLE;
   } finally {
     await ctx.abort().catch(() => undefined);

@@ -385,6 +385,16 @@ export const ACTIONS: Readonly<Record<string, ActionDef>> = {
     // `fields` is written for a change, and for nothing else.
     rule: (e) => ((e.attrs?.["change"] === "changed") === (e.attrs?.["fields"] !== undefined) ? null : e.attrs?.["change"] === "changed" ? "attr_missing:fields" : "attr_key:fields"),
   },
+  // The local operator reads the read audit (REQ-CRYPT-131): whose, when limited to one person, and the range, when limited to one; never how much it found.
+  "read_audit.read": {
+    actors: ["local_operator"],
+    sessions: [],
+    refs: [rd("person", "subject", "?")],
+    attrs: { from: opt(undefined, isRfc3339), to: opt(undefined, isRfc3339) },
+    counts: {},
+    detail: [],
+    enabledInThisBuild: true,
+  },
 };
 
 /** What a caller hands to `append`: the action's whole entry, before any split over records. The actor is an `AuditActor` of `actor.ts`. */

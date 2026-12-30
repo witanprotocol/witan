@@ -9,6 +9,7 @@ import { createSessions } from "../../src/auth/sessions.js";
 import type { Pool } from "pg";
 import { createPool, createTransitionPool } from "../../src/db/pool.js";
 import { runtimeConfig } from "../../src/db/roles.js";
+import { createReadAuditSink } from "../../src/items/read-audit.js";
 import type { TransitionStep } from "../../src/items/transition.js";
 import type { Pdp } from "../../src/authz/pdp.js";
 import type { PersonHandle } from "../../src/directory/types.js";
@@ -121,6 +122,8 @@ export async function startToolEnv(): Promise<ToolEnv> {
   const transitionStep: ToolEnv["transitionStep"] = { current: undefined };
   const audit: ToolEnv["audit"] = { current: undefined };
   const token = (person: string, agent = "ag-all"): TokenContext => ({ handle: person as PersonHandle, clientId: agent, sessionId: "sess-1", orgId: e.w.orgId, tokenId: `jti-${agent}` });
+  // One for the environment, as a server has one: it holds the period key and the seals reserved for it.
+  const readAudit = createReadAuditSink({ pool: e.k.db.app, ring: e.ring, keys: e.k.keys, clock: e.k.clock });
   const depsFor = (wrapPdp?: (pdp: Pdp) => Pdp, wrapRing?: Who["wrapRing"]): ToolDeps => ({
     changePool: spiedChangePool,
     ...(audit.current ? { audit: audit.current } : {}),
@@ -129,6 +132,7 @@ export async function startToolEnv(): Promise<ToolEnv> {
       directory: e.w.directory,
       keys: e.k.keys,
       clock: e.k.clock,
+      readAudit,
       // The projection check reads the readiness row only: the real `healthy()` would start a background rebuild in the middle of a test.
       health: { embedder: () => e.embedder.healthy(), projection: () => ready(e.k.db.app, e.embedder.modelId) },
       ...(wrapPdp ? { wrapPdp } : {}),
@@ -212,7 +216,7 @@ export async function startToolEnv(): Promise<ToolEnv> {
         await c.query("begin");
         await c.query("set local session_replication_role = replica");
         await c.query("truncate search.entries, item_versions cascade");
-        await c.query("truncate readlog.entries");
+        await c.query("truncate readlog.entries, read_audit");
         await settleAllAlerts();
         await c.query("truncate alert_seen, integrity_alerts");
         await c.query("commit");

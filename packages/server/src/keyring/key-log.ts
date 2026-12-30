@@ -8,6 +8,7 @@
  */
 export type KeyEvent =
   | "created"
+  | "destroyed"
   | "unwrap"
   | "unwrap_failed"
   | "signing_key_created"

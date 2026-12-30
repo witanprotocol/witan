@@ -64,10 +64,10 @@ export async function brainGet(d: ToolDeps, token: TokenContext, args: unknown):
     permitted = true;
 
     // REQ-AUTHZ-043: from here on a failure must not tell a permitted item from an absent one. Only the four named causes are `unavailable`: the key
-    // service, the keyring (every call through `keyring` below), the read log and the commit. Anything else, the item store included, is NOT_FOUND.
+    // service, the keyring (every call through `keyring` below), the read log and the commit, which writes the read audit record. Anything else, the item store included, is NOT_FOUND.
     const keyring = unavailableOnFailure(d.ring);
     const deps: ToolDeps = { ...d, ring: keyring };
-    const opened = await openVersions([permit], { keys: d.keys, ring: keyring, loadRows: rowsOf(d, ctx), report: reporterOf(deps, ctx), unchanged: unchangedOf(deps) });
+    const opened = await openVersions([permit], { keys: d.keys, ring: keyring, audit: ctx.audit, loadRows: rowsOf(d, ctx), report: reporterOf(deps, ctx), unchanged: unchangedOf(deps) });
     const body = opened.opened.get(permit.id);
     if (!body) return NOT_FOUND;
 
@@ -83,7 +83,7 @@ export async function brainGet(d: ToolDeps, token: TokenContext, args: unknown):
       return unavailable(d, "read_log", e);
     }
     try {
-      await ctx.commit();
+      await ctx.commit({ ids: [id], as: "content" });
     } catch (e) {
       return unavailable(d, "commit", e);
     }

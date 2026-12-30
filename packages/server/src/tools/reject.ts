@@ -5,7 +5,7 @@
 // stewards the scope and may read the version as its steward (its declassifications are done, REQ-AUTHZ-022) and the agent holds `read` and `reject` there;
 // then `invalid_state` for a version that is already published. The writer of a version is held to the same rule: as a writer they withdraw.
 //
-// The version is opened and rendered as the steward sees it now, on the request's transaction, which then ends; the rejection runs on its own connection
+// The version is opened and rendered as the steward sees it now, on the request's transaction, which then ends with the read audit record; the rejection runs on its own connection
 // (`rejectVersion`), bound to the proposal that was checked here, with the read of the returned version and the audit record in its transaction.
 import { failureClass } from "../authz/context.js";
 import { checkReject, checkVersion } from "../authz/pep.js";
@@ -47,7 +47,7 @@ export async function brainReject(d: ToolDeps, token: TokenContext, args: unknow
 
     // From here on as `brain_get`: only the key service and the keyring are `unavailable` (REQ-AUTHZ-043).
     const deps: ToolDeps = { ...d, ring: unavailableOnFailure(d.ring) };
-    const opened = await openVersions([permit], { keys: d.keys, ring: deps.ring, loadRows: (ids) => loadSealedRows(ctx.client, ids), report: reporterOf(deps, ctx), unchanged: unchangedOf(deps) });
+    const opened = await openVersions([permit], { keys: d.keys, ring: deps.ring, audit: ctx.audit, loadRows: (ids) => loadSealedRows(ctx.client, ids), report: reporterOf(deps, ctx), unchanged: unchangedOf(deps) });
     const body = opened.opened.get(permit.id);
     const meta = (await loadVersionMeta(ctx.client, [id]))[0];
     const links = (await loadVersionLinks(ctx.client, [id])).get(id);
@@ -55,6 +55,13 @@ export async function brainReject(d: ToolDeps, token: TokenContext, args: unknow
     // The version as it is once the rejection commits: the same content, `private`, in its writer's private scope and with no target.
     const [shown] = await renderItems(ctx, deps, [{ meta: { ...meta, status: "private", targetScopeId: null, targetScopeKind: null }, body, links }]);
     if (!shown) return NOT_FOUND;
+    try {
+      // The read is recorded before the version changes (REQ-CRYPT-073), as in `brain_propose`. The record says "content" also when the rejection is then refused.
+      await ctx.commit({ ids: [id], as: "content" });
+    } catch (e) {
+      d.log?.(`brain_reject unavailable, the read could not be recorded: ${failureClass(e)}`);
+      return UNAVAILABLE;
+    }
     item = shown;
     input = { versionId: id, proposalRef: proposal.ref, orgId: ctx.org, privateScopeId: ctx.privateScopeId, caller: ctx, read: { versionId: id, recordedScopeId: recordedScope(ref, ctx.person) } };
   } catch (e) {
@@ -62,7 +69,7 @@ export async function brainReject(d: ToolDeps, token: TokenContext, args: unknow
     d.log?.(`brain_reject unavailable before the transition: ${failureClass(e instanceof KeyringFailure ? e.why : e)}`);
     return UNAVAILABLE;
   } finally {
-    // Nothing was written on the request's transaction; the connection goes back before the transition takes its own.
+    // The connection goes back before the transition takes its own.
     await ctx.abort().catch(() => undefined);
   }
 

@@ -220,9 +220,9 @@ describe("test seam: fault routes and the tools", () => {
     }
   });
 
-  it("read_log_write: the version is not returned when its read log entry cannot be written, and a clear lets it through", async () => {
+  it.each(["read_log_write", "read_audit_write"])("%s: the version is not returned when that record of the read cannot be written, and a clear lets it through", async (target) => {
     await org("Travel policy", "Book trains first");
-    expect(await post({ target: "read_log_write", mode: "error" })).toBe(204);
+    expect(await post({ target, mode: "error" })).toBe(204);
     expect(await bob("brain_search", { query: "travel trains" })).toBe(UNAVAILABLE);
     expect((await e.k.db.pool.query("select 1 from pg_trigger where tgname = 'witan_seam_fault'")).rowCount).toBeGreaterThan(0); // on the table and every partition
     await app.inject({ method: "DELETE", url: "/__test/faults" });

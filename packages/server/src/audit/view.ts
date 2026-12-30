@@ -113,7 +113,7 @@ export const AUDIT_GROUP_ACTIONS: Readonly<Record<AuditActionGroup, readonly str
     "version.reject", "version.declassify_reject", "version.withhold",
   ],
   settings_keys: ["setting.observation_window", "setting.org_name", "signing_key.rotate", "signing_key.revoke", "signing_key.provider_disable"],
-  server: ["audit.start", "deployment.upgrade", "deployment.restore", "action.failed"],
+  server: ["audit.start", "deployment.upgrade", "deployment.restore", "action.failed", "read_audit.read"],
 };
 
 /**

@@ -139,6 +139,15 @@ export const actions = {
       attrs: { change: i.fields ? "changed" : "added", level: i.level, ...(i.fields ? { fields: [...i.fields].sort().join("+") } : {}) },
       counts: { redirect_uris: i.redirectUris },
     }),
+  /** `witan read-audit`: written before the command writes any record (REQ-CRYPT-131). */
+  readAuditRead: (i: Acting & { subject?: PersonHandle; from?: string; to?: string }): AuditEntry =>
+    built({
+      ...idOf(i),
+      action: "read_audit.read",
+      actor: i.actor,
+      refs: i.subject === undefined ? [] : [subjectRef(i.subject)],
+      attrs: { ...(i.from === undefined ? {} : { from: i.from }), ...(i.to === undefined ? {} : { to: i.to }) },
+    }),
   accountEmail: (i: Acting & { subject: PersonHandle; change: "set" | "changed" | "removed" | "confirmed" }): AuditEntry =>
     built({ ...idOf(i), action: "account.email", actor: i.actor, refs: [subjectRef(i.subject)], attrs: { change: i.change } }),
   accountDisplayName: (i: Acting & { subject: PersonHandle; change: "set" | "changed" | "removed" }): AuditEntry =>
