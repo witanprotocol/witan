@@ -4,6 +4,16 @@ import { assertProductionWaits, DEFAULT_WAITS_SECONDS, MAX_FAILURES_LIMIT, type 
 import { trustedMatcher } from "./accounts/source.js";
 import { normaliseBaseUrl } from "./search/openai-embedder.js";
 
+/** The limit on tool calls (REQ-TOOL-014): what one window lets through for one person through one agent. */
+export interface ToolLimits {
+  callsPerMinute: number;
+  writesPerMinute: number;
+  rejectsPerHour: number;
+}
+export const DEFAULT_TOOL_LIMITS: Readonly<ToolLimits> = { callsPerMinute: 60, writesPerMinute: 20, rejectsPerHour: 20 };
+/** The highest value a setting takes, so that the limit cannot be set out of existence. */
+const MAX_TOOL_LIMIT = 10_000;
+
 export interface Config {
   /** The issuer and the base of the MCP canonical URI. */
   publicBaseUrl: URL;
@@ -51,6 +61,7 @@ export interface Config {
   transition: { transactionTimeoutSeconds: number; elapsedSeconds: number };
   /** Sign-in throttling (REQ-SEC-062). Production configuration only: the loader refuses a longest wait under an hour. */
   signin: ThrottleConfig;
+  toolLimits: ToolLimits;
   /**
    * The operator's own password blocklist (WITAN_PASSWORD_BLOCKLIST_FILE, REQ-SEC-064): a mounted file, one entry per line, added to the shipped list.
    * Unset: only the shipped list. A file that cannot be read stops the start.
@@ -199,5 +210,15 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
   const trustedProxies = (env["WITAN_TRUSTED_PROXIES"] ?? "").split(",").map((p) => p.trim()).filter((p) => p !== "");
   trustedMatcher(trustedProxies); // throws on an entry that is not an address or a range
   const signin: ThrottleConfig = { waitsSeconds, maxFailures, sourceFailureLimit, counterWindowSeconds: 86_400, trustedProxies };
-  return { publicBaseUrl, databaseUrl, keyringDatabaseUrl, kekFile, keyProvider, readLogWindowSeconds, appDbPassword, indexerDbPassword, labels: parseLabels(env["WITAN_LABELS"]), embedder: parseEmbedder(env), port, accessTokenTtlSeconds, allowedOrigins, transition, signin, passwordBlocklistFile: env["WITAN_PASSWORD_BLOCKLIST_FILE"] || undefined };
+  const toolLimit = (name: string, fallback: number): number => {
+    const v = integer(env, name, fallback);
+    if (v < 1 || v > MAX_TOOL_LIMIT) throw new Error(`${name} must be between 1 and ${MAX_TOOL_LIMIT} (REQ-TOOL-014)`);
+    return v;
+  };
+  const toolLimits: ToolLimits = {
+    callsPerMinute: toolLimit("WITAN_TOOL_CALLS_PER_MINUTE", DEFAULT_TOOL_LIMITS.callsPerMinute),
+    writesPerMinute: toolLimit("WITAN_TOOL_WRITES_PER_MINUTE", DEFAULT_TOOL_LIMITS.writesPerMinute),
+    rejectsPerHour: toolLimit("WITAN_TOOL_REJECTS_PER_HOUR", DEFAULT_TOOL_LIMITS.rejectsPerHour),
+  };
+  return { publicBaseUrl, databaseUrl, keyringDatabaseUrl, kekFile, keyProvider, readLogWindowSeconds, appDbPassword, indexerDbPassword, labels: parseLabels(env["WITAN_LABELS"]), embedder: parseEmbedder(env), port, accessTokenTtlSeconds, allowedOrigins, transition, signin, toolLimits, passwordBlocklistFile: env["WITAN_PASSWORD_BLOCKLIST_FILE"] || undefined };
 }

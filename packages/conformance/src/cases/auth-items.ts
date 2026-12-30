@@ -93,7 +93,6 @@ export function authItemCases(w: World): void {
       });
     });
     notBuilt("REQ-TOOL-001", "five of the eleven tools (brain_withdraw, brain_list_pending, brain_approve, brain_supersede, brain_delete) are not built");
-    notBuilt("REQ-TOOL-014", "rate limiting is not built; the throttling ticket in BP-16 follow-ups builds it");
 
     it("TC-AUTH-013 new agents get the default grants only", async () => {
       // REQ-AUTHZ-012. A never-seen CIMD client signs alice in and behaves as newbie (TC-LEAK-008).

@@ -461,6 +461,11 @@ export interface ServerAdapter {
   serverNow(): Date;
   /** `GET /__test/limits`: N, M, L, the waits and the lifetimes the throttle was configured with for this run. */
   limits(): Promise<Limits>;
+  /**
+   * `POST /__test/tool-limits` (204): sets the calls one person may make through one agent in the 60 second window of REQ-TOOL-014, or puts the test
+   * build's own high limit back (null). A window begins with its first call.
+   */
+  setToolCallLimit(calls: number | null): Promise<void>;
   /** `GET /__test/agent-texts`: the declared text of each fact about an agent, for each kind of page (TC-AUTH-016, 059). */
   agentTexts(): Promise<AgentTexts>;
   /** `POST /__test/sweep` (204): runs one `guardedSweep` pass with its three guards. */
@@ -1156,6 +1161,9 @@ export class HttpAdapter implements ServerAdapter {
 
   limits(): Promise<Limits> {
     return this.json<Limits>("/__test/limits", "GET");
+  }
+  setToolCallLimit(calls: number | null): Promise<void> {
+    return this.json("/__test/tool-limits", "POST", calls === null ? {} : { callsPerMinute: calls }, 204);
   }
   agentTexts(): Promise<AgentTexts> {
     return this.json<AgentTexts>("/__test/agent-texts", "GET");

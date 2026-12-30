@@ -25,6 +25,7 @@ import { Faults, type StepName, upgradeFaultsFromEnv, wrapDirectory, wrapEmbedde
 import { harnessCimdDeps } from "./harness-cimd.js";
 import { uncheckedEntryRecords } from "./entry-unchecked.js";
 import { registerTestSeam } from "./index.js";
+import { testToolLimits } from "./limits.js";
 
 /**
  * The throttle values of this test build: short waits, so a case can cross them with the seam clock. They come from this entry point only (the release
@@ -60,6 +61,7 @@ async function main(): Promise<void> {
   // The hold after the first binding (REQ-SEC-080 item 5): 3600 seconds in the test build, so it is shorter than the 24 hour page session and differs from the
   // recovery hold, which no setting shortens. Declared by `/__test/limits`.
   const firstBindingHoldSeconds = Math.max(60, Number(env["WITAN_TEST_FIRST_BINDING_HOLD_SECONDS"] ?? 3600) || 3600);
+  const toolLimits = testToolLimits();
   const step = (name: StepName): Promise<void> => faults.steps.hook(name);
   const control = new AuditSeamControl();
   setAlertWriteStep(() => step("alert_before_write"));
@@ -68,6 +70,7 @@ async function main(): Promise<void> {
   const upgradeFaults = upgradeFaultsFromEnv(env);
   const { cfg, app, sessions, signer, keys, embedder, audit, gate, pool: appPool } = await createServer(env, clock, {
     throttle,
+    toolLimits,
     firstBindingHoldMs: firstBindingHoldSeconds * 1000,
     transitionStep: step,
     guardStep: step,
@@ -110,7 +113,7 @@ async function main(): Promise<void> {
   registerTestSeam(app, {
     pool, clock, env: env["WITAN_ENV"], sessions, signer, ring, keys, embedder, faults, keyringPool, sweep,
     entrySweep: () => sweepOrphanEntries({ pool, ring, keys, writesPaused: async () => (await writesPausedUntil(pool, clock)) !== null, log: operationalLog }),
-    limits: { throttle, productionThrottle: production, firstBindingHoldSeconds, setupVoidFailures: SETUP_VOID_AFTER },
+    limits: { throttle, productionThrottle: production, firstBindingHoldSeconds, setupVoidFailures: SETUP_VOID_AFTER, toolLimits },
     audit: { audit, control, appPool, ring, gate, directory: withErasureBlock(new BuiltinDirectory(appPool, { keys, ring, accounts: new AccountRecordStore({ pool: appPool, keys, ring, clock, report: makeIntegrityReporter({ pool: appPool, ring, clock }) }) }), appPool) },
     ...(hookToken ? { hookToken } : {}),
   });

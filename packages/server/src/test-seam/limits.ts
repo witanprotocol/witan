@@ -4,6 +4,7 @@
 // size their runs without guessing (REQ-SEC-068 item 4). Content-free: numbers only. The throttle values reach the server only through the test entry
 // point's argument; the release build has no setting for them.
 import type { FastifyInstance } from "fastify";
+import type { ToolLimits } from "../config.js";
 import { CHALLENGE_SECONDS, PENDING_TOTP_SECONDS, RECOVERY_SESSION_SECONDS } from "../accounts/lifetimes.js";
 import { longestWait, type ThrottleConfig } from "../accounts/waits.js";
 import { HOLD_MS } from "../accounts/hold.js";
@@ -19,7 +20,12 @@ export interface LimitsDeps {
   firstBindingHoldSeconds?: number;
   /** The failed setup attempts after which a setup code is voided (REQ-PRIN-029 item 4.3), handed in by the entry point so this module imports no account code. */
   setupVoidFailures?: number;
+  /** The tool call limits the server reads on every call; `POST /__test/tool-limits` changes this object. */
+  toolLimits?: ToolLimits;
 }
+
+/** The tool call limits of the test build: out of the way of every case but the one that lowers them (TC-LEAK-079). */
+export const testToolLimits = (): ToolLimits => ({ callsPerMinute: 1_000_000, writesPerMinute: 1_000_000, rejectsPerHour: 1_000_000 });
 
 /** The answer. `N` is 1: a wait applies from the first failure on one account (the schedule's first entry). The factor counter shares the schedule. */
 export function limitsOf(d: LimitsDeps) {
@@ -66,4 +72,12 @@ export function limitsOf(d: LimitsDeps) {
 
 export function registerLimits(app: FastifyInstance, d: LimitsDeps): void {
   app.get("/__test/limits", async () => limitsOf(d));
+  // `{"callsPerMinute": n}` lowers the limit on every call of one person through one agent; `{}` puts the test build's own values back.
+  app.post("/__test/tool-limits", async (req, reply) => {
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const n = body["callsPerMinute"];
+    if (!d.toolLimits || Object.keys(body).some((k) => k !== "callsPerMinute") || (n !== undefined && !(Number.isInteger(n) && (n as number) > 0))) return reply.code(400).send({ error: "bad_request" });
+    Object.assign(d.toolLimits, testToolLimits(), n === undefined ? {} : { callsPerMinute: n });
+    return reply.code(204).send();
+  });
 }

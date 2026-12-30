@@ -11,6 +11,7 @@ import type { TokenService } from "../oauth/tokens.js";
 import { newToolServer, SERVER_INFO, type RequestState } from "../tools/register.js";
 import type { ToolDeps } from "../tools/shared.js";
 import { OAUTH_SCOPE } from "../oauth/tokens.js";
+import { calledTools, type ToolCallLimiter } from "./limits.js";
 import { challengeOf, requestContext, requireToken } from "./auth.js";
 
 export interface McpDeps {
@@ -20,6 +21,7 @@ export interface McpDeps {
   store: OAuthStore;
   /** The three tools (Task 7). Absent in tests of the OAuth layer, which then serve an empty tool list as slice 1 did. */
   tools?: ToolDeps;
+  limiter: ToolCallLimiter;
 }
 
 /** The web-standard request the SDK handler serves, rebuilt from the already-verified Fastify request. */
@@ -66,6 +68,9 @@ export function mountMcp(app: FastifyInstance, deps: McpDeps): void {
 
   app.post("/mcp", { onRequest: guard }, async (req: FastifyRequest, reply: FastifyReply) => {
     const state: RequestState = { token: requestContext(req), rejected: false };
+    // REQ-TOOL-014: after the token is verified and before anything of the call is looked at but the tool names. One answer, whatever the call names.
+    const wait = deps.limiter.take(state.token, calledTools(req.body));
+    if (wait !== null) return reply.code(429).header("retry-after", String(wait)).header("cache-control", "no-store").send({ error: "rate_limited" });
     const authInfo: AuthInfo = { token: "", clientId: state.token.clientId, scopes: [OAUTH_SCOPE], extra: { witan: state } };
     const res = await handler.fetch(toWebRequest(req, deps.cfg), { parsedBody: req.body, authInfo });
     // A context that is established but no longer valid (a blocked agent, another org) is HTTP 401 whatever the call was (REQ-TOOL-013).

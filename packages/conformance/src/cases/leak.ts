@@ -7,6 +7,7 @@
 import { randomBytes } from "node:crypto";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { DEFAULT_CLIENT, HttpAdapter } from "../adapter.js";
+import { nxEq } from "../assertions.js";
 import { FIXTURE_DIRECTORY, FIXTURE_LEAK006 } from "../fixture.js";
 import { notBuilt } from "./support.js";
 import { canaryBody, expectNoCanary, expectNxEq, knownOwnNotes, nextCursor, resultIds, type AgentName, type ToolResult, type World } from "./world.js";
@@ -492,7 +493,63 @@ export function leakCases(w: World): void {
     });
     notBuilt("TC-LEAK-074 superseded", "brain_supersede and the steward's read of a pending version are not built (slice 2b)");
 
-    notBuilt("TC-LEAK-079", "rate limiting is not built (REQ-TOOL-014, all five runs including the refused-calls-do-not-count run); the throttling ticket in BP-16 follow-ups builds it");
+    it("TC-LEAK-079 rate limiting does not depend on what a call names", { timeout: 120_000 }, async () => {
+      // REQ-TOOL-014; REQ-AUTHZ-030
+      const L = 4;
+      const WINDOW = 60_000; // the documented window, which begins with its first call (docs/operators.md)
+      const a = w.adapter;
+      const reset = (): Promise<void> => a.setClock(new Date(a.serverNow().getTime() + WINDOW + 1_000));
+      const get = (id: string): Promise<ToolResult> => getItem(w, "bob", "claude", id);
+      const [f1, sa1, r] = [w.id("F1"), w.id("SA1"), randomId()];
+      const unknown = await get(r);
+      const limited: ToolResult[] = [];
+      const expectAnswered = (x: ToolResult, id: string, label: string): void => {
+        if (id === sa1) expect((x.structured as { item?: { id: string } } | undefined)?.item?.id, `${label}: SA1 is returned`).toBe(sa1);
+        else expectNxEq(x, unknown, `${label}: NX-EQ`);
+      };
+      const expectLimited = (x: ToolResult, label: string): void => {
+        expect(x.http, label).toBe(429);
+        expect(Number(x.captured.headers["retry-after"]), `${label}: Retry-After`).toBeGreaterThan(0);
+        expect(x.text, `${label}: no JSON-RPC result`).not.toContain("result");
+        limited.push(x);
+      };
+      await a.setToolCallLimit(L);
+      try {
+        // Runs 1 to 3: one ID each; run 4: the three IDs in turn.
+        for (const [run, ids] of [[f1], [sa1], [r], [f1, sa1, r]].entries()) {
+          await reset();
+          for (let i = 0; i < L; i++) expectAnswered(await get(ids[i % ids.length]!), ids[i % ids.length]!, `run ${String(run + 1)}, call ${String(i + 1)}`);
+          expectLimited(await get(ids[L % ids.length]!), `run ${String(run + 1)}, call L + 1`);
+        }
+        // Claims of a token that does not verify count on nobody.
+        await reset();
+        const [head, claims, signature] = (await w.token("bob", "claude")).split(".") as [string, string, string];
+        const forged = [head, claims, (signature.startsWith("A") ? "B" : "A") + signature.slice(1)].join(".");
+        for (let i = 0; i < 10 * L; i++) {
+          const x = await w.callWith(forged, "brain_get", { item_id: sa1 });
+          expect([401, 429], "a token that does not verify").toContain(x.http);
+          expectNoCanary([x.text], ["SA1"], [sa1]);
+        }
+        for (let i = 0; i < L; i++) expectAnswered(await get(sa1), sa1, `after the forged token, call ${String(i + 1)}`);
+        // Run 5: refused calls do not count. The clock stands a few seconds before T, not one step: real time goes on during the calls.
+        await reset();
+        const before = a.serverNow().getTime();
+        for (let i = 0; i < L; i++) expectAnswered(await get(sa1), sa1, `run 5, call ${String(i + 1)}`);
+        const after = a.serverNow().getTime();
+        await a.setClock(new Date(before + WINDOW - 10_000));
+        for (let i = 0; i < 3 * L; i++) expectLimited(await get(sa1), `run 5, refused call ${String(i + 1)}`);
+        await a.setClock(new Date(after + WINDOW));
+        for (let i = 0; i < L; i++) expectAnswered(await get(sa1), sa1, `run 5 at T, call ${String(i + 1)}`);
+
+        const plain = (x: ToolResult): ToolResult["captured"] => ({ ...x.captured, headers: Object.fromEntries(Object.entries(x.captured.headers).filter(([k]) => k !== "retry-after")) });
+        for (const x of limited) expect(nxEq(plain(x), plain(limited[0]!)), "every limited answer is the same").toEqual({ equal: true });
+        expectNoCanary(limited.map((x) => x.text), ["F1", "SA1"], [f1, sa1]);
+      } finally {
+        await a.setToolCallLimit(null);
+        await a.setClock(new Date());
+        w.forget();
+      }
+    });
 
     it("TC-LEAK-078 a read that cannot be recorded returns nothing", { timeout: 120_000 }, async () => {
       // REQ-SEC-070, 035, 057, REQ-AUTHZ-043, 001; REQ-PROV-007
