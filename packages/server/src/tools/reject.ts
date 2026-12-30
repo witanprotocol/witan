@@ -9,7 +9,6 @@
 // (`rejectVersion`), bound to the proposal that was checked here, with the read of the returned version and the audit record in its transaction.
 import { failureClass } from "../authz/context.js";
 import { checkReject, checkVersion } from "../authz/pep.js";
-import { KeyServiceUnavailable } from "../crypto/key-service.js";
 import { recordedScope } from "../items/read-log.js";
 import { rejectVersion, type RejectInput } from "../items/reject.js";
 import { openVersions } from "../items/sealing.js";
@@ -28,7 +27,6 @@ export async function brainReject(d: ToolDeps, token: TokenContext, args: unknow
   // No `creates`: a rejection makes no version, so it stays available while writes are paused after a restore, as on the approval page.
   const ctx = await establish(d, token, {});
   if (ctx === "unavailable") return UNAVAILABLE;
-  let permitted = false;
   let item: WireItem;
   let input: RejectInput;
   try {
@@ -43,9 +41,9 @@ export async function brainReject(d: ToolDeps, token: TokenContext, args: unknow
     if (ref.status !== "pending") return INVALID_STATE;
     const proposal = (await ctx.client.query<{ ref: string }>("select ref from proposals where version_id = $1 and state = 'open'", [id])).rows[0];
     if (!proposal) return NOT_FOUND;
-    permitted = true;
 
-    // From here on as `brain_get`: only the key service and the keyring are `unavailable` (REQ-AUTHZ-043).
+    // This call changes a version, so a failure from here on is `unavailable` and logged, the item store's included (REQ-AUTHZ-043): `not_found` would tell
+    // the steward that the proposal is gone while it can still be approved.
     const deps: ToolDeps = { ...d, ring: unavailableOnFailure(d.ring) };
     const opened = await openVersions([permit], { keys: d.keys, ring: deps.ring, loadRows: (ids) => loadSealedRows(ctx.client, ids), report: reporterOf(deps, ctx), unchanged: unchangedOf(deps) });
     const body = opened.opened.get(permit.id);
@@ -58,7 +56,6 @@ export async function brainReject(d: ToolDeps, token: TokenContext, args: unknow
     item = shown;
     input = { versionId: id, proposalRef: proposal.ref, orgId: ctx.org, privateScopeId: ctx.privateScopeId, caller: ctx, read: { versionId: id, recordedScopeId: recordedScope(ref, ctx.person) } };
   } catch (e) {
-    if (permitted && !(e instanceof KeyServiceUnavailable) && !(e instanceof KeyringFailure)) return NOT_FOUND;
     d.log?.(`brain_reject unavailable before the transition: ${failureClass(e instanceof KeyringFailure ? e.why : e)}`);
     return UNAVAILABLE;
   } finally {
