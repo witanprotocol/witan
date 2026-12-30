@@ -704,6 +704,13 @@ describe("the agents section", () => {
     const r = await saveAgentGrants(d, a, await form(ref, "agent.grants"), ref, { cells });
     expect(r).toMatchObject({ kind: "confirm", shared: { allowed: expect.arrayContaining([allow("org", "read"), inOne]), noLongerDenied: expect.arrayContaining([deny("org", "read"), deny("org", "propose")]) } });
     expect(r.kind === "confirm" && r.warning === "a3_a4_widening" ? [r.shared.allowed.length, r.shared.noLongerDenied.length] : r).toEqual([2, 2]);
+    // A save that only removes a deny opens access too, so it gets the same page.
+    const removal = { cells: [unset("org", "read")] };
+    const only = await saveAgentGrants(d, a, await form(ref, "agent.grants"), ref, removal);
+    expect(only).toMatchObject({ kind: "confirm", warning: "a3_a4_widening", shared: { allowed: [], noLongerDenied: [deny("org", "read")] } });
+    expect(await grants(c)).toContain("org:read:deny");
+    expect(await saveAgentGrants(d, a, only.kind === "confirm" ? only.token : ("" as FormToken), ref, removal)).toEqual({ kind: "done", line: "access_saved" });
+    expect(await grants(c)).not.toContain("org:read:deny");
   });
 
   it.each([

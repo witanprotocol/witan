@@ -847,16 +847,42 @@ export function adminAuthCases(w: World): void {
         const m2 = await S.mark();
         const broad = await adm.setAccess(d2, ref, { "private:read": "allow", "org:read": "allow" }, { approve: true });
         expect(outcomeOf(broad.out), "an allow on org for an A3 entry: the warning before the approval").toBe("confirm");
+        expect(broad.out.text, "the page lists read on org").toMatch(/read in (the )?org/i);
+        expect(broad.out.text, "it does not list private").not.toMatch(/private notes/i);
+        expect(broad.out.text, "it says that nothing is saved yet").toMatch(/nothing is saved yet/i);
         expect(await S.actionsSince(m2), "nothing was written before dave goes on").toEqual([]);
         expect((await d2.get(ADMIN_PATH.agentAction(ref, "approve"))).hasForm({ action: /\/approve/ }), "loopy still awaits its approval").toBe(true);
         expect(outcomeOf(await d2.submit(broad.out, { action: /\/approve/ })), "dave goes on: the approval completes").toBe("ok");
+        // Second part: the page lists each allow the save adds and the deny it removes.
+        const DENIED = /no longer denied: read in (the )?org/i;
+        const save = async (cells: Record<string, "allow" | "deny" | "unset">) => {
+          const b = await S.fresh("dave");
+          return { b, out: (await adm.setAccess(b, ref, cells)).out };
+        };
+        expect(outcomeOf((await save({ "org:read": "deny" })).out), "second part, setup: a deny of read on org").toBe("ok");
+        const m3 = await S.mark();
+        const three = (await save({ "groups:read": "allow", [`${w.scope("S-fin")}:read`]: "allow", "org:read": "unset" })).out;
+        expect(outcomeOf(three), "second part: the warning before the save").toBe("confirm");
+        for (const line of [/read in every group scope/i, /read in S-fin/i, DENIED]) expect(three.text, "second part: the page lists all three").toMatch(line);
+        expect(await S.actionsSince(m3), "second part: nothing was written").toEqual([]);
+        // Third part: a save that only removes the deny.
+        const only = await save({ "groups:read": "allow" });
+        expect(outcomeOf(await only.b.submit(only.out, { action: /\/access/ })), "third part, setup: allow read on groups, through the warning").toBe("ok");
+        const m4 = await S.mark();
+        const removal = await save({ "org:read": "unset" });
+        expect(outcomeOf(removal.out), "third part: the warning before a save that only removes the deny").toBe("confirm");
+        expect(removal.out.text, "third part: the page lists the removed deny").toMatch(DENIED);
+        expect(removal.out.text, "third part: and nothing else").not.toMatch(/every group scope|S-fin|private notes/i);
+        expect(await S.actionsSince(m4), "third part: nothing was written before dave goes on").toEqual([]);
+        expect(outcomeOf(await removal.b.submit(removal.out, { action: /\/access/ })), "third part: dave goes on").toBe("ok");
+        expect(await S.actionsSince(m4), "third part: the deny is removed").toEqual(["agent.grant"]);
         await restoreLoopy();
         const one = await adm.setAccess(await S.fresh("dave"), ref, { "private:read": "allow" }, { approve: true });
         expect(outcomeOf(one.out), "the same grants added one by one are accepted").toBe("ok");
       } finally {
         await restoreLoopy();
       }
-    }, 600_000);
+    }, 900_000);
 
     it("TC-AUTH-054 (f) a grant added to a new entry without approving it is refused", async () => {
       await a.signIn("alice", w.client("chatgpt")).catch(() => undefined);
