@@ -16,6 +16,8 @@ export interface ReadEntry {
   recordedScopeId: string;
   /** `request`: a proposal shown while its declassification is open, or a source of it (REQ-SEC-070 item 5). Counts as a read; never shown as a source. */
   kind?: "read" | "request";
+  /** A source that was removed already when the page was made: nothing of it is shown, and an erase of it has nothing left to wait for. */
+  removed?: boolean;
 }
 
 /**
@@ -32,13 +34,14 @@ export function recordedScope(v: { scopeId: string; status: string; writerHandle
  */
 export async function record(db: Db, person: string, entries: readonly ReadEntry[]): Promise<void> {
   if (entries.length === 0) return;
-  // `witan_hold_reads` keeps an erase of these versions out until the commit, and fails when one is erased already (REQ-SEC-070 item 7).
-  await db.query(`with held as materialized (select witan_hold_reads($2::text[]) as ok)
+  // `witan_hold_reads` keeps an erase of these versions out until the commit, and fails when one was erased since the request looked (REQ-SEC-070 item 7).
+  await db.query(`with held as materialized (select witan_hold_reads($5::text[]) as ok)
     insert into readlog.entries (person_handle, version_id, recorded_scope_id, kind) select $1, v, s, k from held, unnest($2::text[], $3::text[], $4::text[]) as t(v, s, k) where held.ok`, [
     person,
     entries.map((e) => e.versionId),
     entries.map((e) => e.recordedScopeId),
     entries.map((e) => e.kind ?? "read"),
+    entries.filter((e) => !e.removed).map((e) => e.versionId),
   ]);
 }
 
@@ -47,7 +50,7 @@ export async function record(db: Db, person: string, entries: readonly ReadEntry
  * recorded against the last time, and besides it every scope a version was recorded under with the kind `request`. Through any agent: the log is keyed by the
  * person (REQ-SEC-035). An unknown kind counts as `read` (REQ-SEC-070 items 1 and 5).
  */
-export async function recentReads(db: Db, person: string): Promise<Array<Required<ReadEntry>>> {
+export async function recentReads(db: Db, person: string): Promise<Array<Required<Omit<ReadEntry, "removed">>>> {
   const { rows } = await db.query<{ version_id: string; recorded_scope_id: string; request: boolean }>(
     `with recent as materialized (
        select e.version_id, e.recorded_scope_id, e.read_at, e.kind = 'request' as request

@@ -622,7 +622,9 @@ describe("the declassification page", () => {
       }
       await pool().query("update item_versions set status = 'withheld' where id = $1", [src]);
       const live = await published(org(), "Live source");
-      const [erased, behind, behindLive, own] = ["iv_erased", "iv_behind", "iv_behind_live", "iv_own"] as const;
+      const erased = await a.e.put({ scope: a.e.w.scopes.priv.alice, kind: "private", status: "private", writer: a.e.w.alice, title: "Erased source", content: "Gone" });
+      await pool().query("update item_versions set status = 'erased', body = null, dek_id = null, trust_level = null, agent_written = null, agent_client_id = null, agent_level = null, agent_name = null, erased_at = now(), erase_action_id = 'act_x' where id = $1", [erased]);
+      const [behind, behindLive, own] = ["iv_behind", "iv_behind_live", "iv_own"] as const;
       await a.e.source(id, erased, "observed", org());
       await a.e.source(id, behind, "chain", people(), erased);
       await a.e.source(id, live, "observed", org());

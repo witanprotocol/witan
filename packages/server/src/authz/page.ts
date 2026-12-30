@@ -222,7 +222,8 @@ async function notReady(c: PageCtx, proposals: readonly VersionRef[]): Promise<V
 async function requestSources(c: PageCtx, versionId: string): Promise<ReadEntry[]> {
   const rows = await storedSnapshot(c.client, versionId);
   if (rows.length === 0) throw new Error("a proposal with an open declassification has no recorded source");
-  const reached = removedSourceWalk(rows, await removedAmong(c.client, rows.map((r) => r.versionId)));
+  const removed = await removedAmong(c.client, rows.map((r) => r.versionId));
+  const reached = removedSourceWalk(rows, removed);
   const scopes = await c.scopeInfo([...new Set(reached.map((r) => r.recordedScopeId))]);
-  return reached.filter((r) => scopes.get(r.recordedScopeId)?.kind !== "private").map((r) => ({ ...r, kind: "request" }));
+  return reached.filter((r) => scopes.get(r.recordedScopeId)?.kind !== "private").map((r) => ({ ...r, kind: "request", removed: removed.has(r.versionId) }));
 }
