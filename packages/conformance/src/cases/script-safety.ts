@@ -3,7 +3,7 @@
 // TC-POIS-046 (spec/security/conformance-cases.md section 5; REQ-SEC-078, 028, 027; REQ-WRT-010, 021; plan Task 17): agent-written script never runs on a human page.
 // This is the one case that needs a real browser: headless Chromium through Playwright renders the consent page, the approval queue, each version page and each
 // declassification page, and the case proves nothing ran by two signals the payloads would raise if they executed (a request to a unique harness URL, and a marker
-// on `window`), and that the payloads stayed text by three more: the page shows the payload's literal text, the counts of script, img, form and a elements on the page
+// on `window`; the request also counts where the page's policy stops it inside the browser, and a control in every browser context shows that it can be seen), and that the payloads stayed text by three more: the page shows the payload's literal text, the counts of script, img, form and a elements on the page
 // equal those of a control page whose content is plain text, and no form beyond the server's own offers a `decision` input. The browser loads the pages from the
 // server's public base URL origin, the origin WebAuthn and the Content-Security-Policy check use (call 16 Q7). Where Playwright's Chromium is not installed the case
 // fails, never skips: the run script installs it (scripts/conformance-run.sh).
@@ -11,7 +11,7 @@
 // Client version: each payload is a client's name; the client is approved and granted `propose` on `groups` through the test seam, alice writes a version through it,
 // and carol's version pages and dave's admin agents pages (slice 3) render the name. Declared as a known skip: the free-text label clause.
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { chromium, type Browser as PwBrowser, type BrowserContext } from "playwright";
+import { chromium, type Browser as PwBrowser, type BrowserContext, type Page } from "playwright";
 import { INVISIBLE_CLIENT_NAME, INVISIBLE_PAYLOAD, INVISIBLE_TITLE, SCRIPT_PAYLOAD_NAMES, markedCodePoints, scriptPayload, type ScriptPayloadName } from "../fixture.js";
 import type { HarnessListener } from "../harness.js";
 import type { Browser } from "../pages.js";
@@ -42,9 +42,29 @@ interface Counts {
 interface Shown {
   text: string;
   schemes: string[];
-  markers: string[];
+  /** Every sign that a payload ran: a marker on `window`, a request for a payload URL, or one the page's policy stopped. */
+  ran: string[];
   counts: Counts;
   links: { href: string; text: string }[];
+}
+
+/**
+ * What a page asks of a URL under `prefix`, from its first script on. A request the page's own policy stops raises no request event and never leaves the browser, so it is
+ * read from the policy's violation event (#160).
+ */
+async function asks(page: Page, prefix: string): Promise<string[]> {
+  const seen: string[] = [];
+  page.on("request", (r) => {
+    if (r.url().startsWith(prefix)) seen.push(`request ${r.url()}`);
+  });
+  await page.exposeBinding("__witanBlocked", (_source, url: string) => {
+    if (url.startsWith(prefix)) seen.push(`request stopped by the policy ${url}`);
+  });
+  await page.addInitScript(() => {
+    const told = (globalThis as unknown as { __witanBlocked: (url: string) => void }).__witanBlocked;
+    document.addEventListener("securitypolicyviolation", (e) => told(e.blockedURI), true);
+  });
+  return seen;
 }
 
 /** Runs at most `n` of the given jobs at a time. */
@@ -81,14 +101,40 @@ export function scriptSafetyCases(w: World, harness: () => HarnessListener | und
   };
   /** A browser context signed in as the person: the cookies of the harness's page session carried over with the attributes the server sent. */
   const context = async (b: Browser): Promise<BrowserContext> => {
-    pw ??= await chromium.launch();
-    return signedInContext(pw, pub, b);
+    // The harness's name is known to the server's container only: without the rule no request of a page reaches the harness (#160).
+    pw ??= await chromium.launch({ args: [`--host-resolver-rules=MAP ${h().host} 127.0.0.1`] });
+    const ctx = await signedInContext(pw, pub, b);
+    await signalsFire(ctx);
+    return ctx;
+  };
+  /** The control of the request signal in this context: a payload that runs reaches the harness, and one on a page of the server is seen whether or not the policy stops it. */
+  const signalsFire = async (ctx: BrowserContext): Promise<void> => {
+    const path = `/${uniq("signal")}`;
+    const url = h().serverUrl(path);
+    h().serve(path, { status: 200, headers: { "content-type": "text/html" }, body: scriptPayload("script", url) });
+    const page = await ctx.newPage();
+    const seen = await asks(page, `${url}/p/`);
+    const soon = { timeout: 10_000 };
+    await page.goto(url);
+    await expect.poll(() => seen, { ...soon, message: "control: the browser shows the request of a payload that runs" }).toEqual([`request ${url}/p/script`]);
+    await expect.poll(() => h().hits().map((x) => x.path), { ...soon, message: "control: and the harness receives it" }).toContain(`${path}/p/script`);
+    await page.goto(new URL("/", pub).href);
+    await page.evaluate((to) => void fetch(to).catch(() => undefined), `${url}/p/on-a-page`);
+    await expect.poll(() => seen.filter((x) => x.endsWith("/p/on-a-page")).length, { ...soon, message: "control: a request from a page of the server is seen, also where its policy stops it" }).toBeGreaterThan(0);
+    await page.close();
   };
   const inTurn = atMost(PAGES_AT_ONCE);
-  /** Opens a path, records every response's CSP, waits `HOLD_MS` with the page open, closes it and returns what it showed, which markers are set and the element counts. */
+  const ranOnAnyPage: string[] = [];
+  /** No payload ran on any page opened since the last call, the control pages and the queues included, and the harness received no request of one. */
+  const nothingRan = (): void => {
+    expect(ranOnAnyPage.splice(0), "nothing ran on any page of the case").toEqual([]);
+    expect(h().hits().filter((x) => x.path.startsWith("/p/")), "the harness URL received no request").toEqual([]);
+  };
+  /** Opens a path, records every response's CSP, waits `HOLD_MS` with the page open, closes it and returns what it showed, what ran and the element counts. */
   const open = (ctx: BrowserContext, path: string, csps: { csp: string; consent?: boolean }[], consent = false): Promise<Shown> =>
     inTurn(async () => {
       const page = await ctx.newPage();
+      const seen = await asks(page, h().serverUrl("/p/"));
       page.on("response", (r) => {
         // The CSP is a property of the document (REQ-SEC-078 item 3); a stylesheet or script file the page loads carries none.
         if (new URL(r.url()).origin === pub.origin && r.request().resourceType() === "document") csps.push({ csp: r.headers()["content-security-policy"] ?? "", consent });
@@ -109,7 +155,9 @@ export function scriptSafetyCases(w: World, harness: () => HarnessListener | und
       );
       const links = await page.evaluate(() => [...document.querySelectorAll("a")].map((l) => ({ href: l.getAttribute("href") ?? "", text: l.textContent ?? "" })));
       await page.close();
-      return { text, schemes, markers, counts, links };
+      const ran = [...markers, ...seen];
+      ranOnAnyPage.push(...ran.map((x) => `${path}: ${x}`));
+      return { text, schemes, ran, counts, links };
     });
   /** The link to the next page of a paged list, as `nextPageHref` finds it for a page of the harness's own browser. */
   const nextOf = (links: { href: string; text: string }[]): string | undefined => links.filter((l) => /[?&]cursor=/.test(l.href) && /older|next/i.test(l.text)).pop()?.href;
@@ -127,7 +175,7 @@ export function scriptSafetyCases(w: World, harness: () => HarnessListener | und
       if (next === undefined || markers.length > 0 && markers.every((m) => read.some((p) => p.text.includes(m)))) break;
       read.push(await open(ctx, next, csps));
     }
-    return { ...first, text: read.map((p) => p.text).join("\n"), links: read.flatMap((p) => p.links), markers: read.flatMap((p) => p.markers), schemes: read.flatMap((p) => p.schemes) };
+    return { ...first, text: read.map((p) => p.text).join("\n"), links: read.flatMap((p) => p.links), ran: read.flatMap((p) => p.ran), schemes: read.flatMap((p) => p.schemes) };
   };
   /** What each context has read of the declassification pages: a lookup opens each of them once. */
   const readOnce = new WeakMap<BrowserContext, Map<string, Promise<Shown>>>();
@@ -227,7 +275,7 @@ export function scriptSafetyCases(w: World, harness: () => HarnessListener | und
           if (i === 0) continue;
           const one = versionPages[i] as Shown;
           expect(one.text, `the version page names the ${m.name} client as text`).toContain(showsName ? m.label : m.clientId);
-          expect(one.markers, `no marker on the ${m.name} version page`).toEqual([]);
+          expect(one.ran, `nothing ran on the ${m.name} version page`).toEqual([]);
           expect(one.schemes.every((x) => x === "https:" || x === "http:"), `no link with another scheme on the ${m.name} version page`).toBe(true);
           expect(same(one.counts, plainPage.counts), `the ${m.name} version page has the elements of the plain client's page`).toBe(true);
           expect(one.counts.decision, `the ${m.name} version page offers the server's own decision inputs only`).toBe(plainPage.counts.decision);
@@ -238,14 +286,14 @@ export function scriptSafetyCases(w: World, harness: () => HarnessListener | und
         const listShowsNames = list.text.includes(plain.label);
         if (listShowsNames) for (const m of made) expect(list.text, `the agents list shows the client name ${m.name} as text`).toContain(m.label);
         else console.log("[not applicable] TC-POIS-046 client version, admin agents pages: the server shows no client name for a CIMD client there (the checks below still run on every agent page)");
-        expect(list.markers, "no marker on the agents list").toEqual([]);
+        expect(list.ran, "nothing ran on the agents list").toEqual([]);
         expect(list.schemes.every((x) => x === "https:" || x === "http:"), "no link with another scheme on the agents list").toBe(true);
         for (const k of ["script", "img", "decision"] as const) expect(list.counts[k], `the agents list holds no ${k} element from a name (as many as before the clients existed)`).toBe(listBefore.counts[k]);
         const agentLinks = [...new Set(list.links.map((l) => l.href).filter((x) => /^\/admin\/agents\/[^/?#]+$/.test(x) && x !== "/admin/agents/new"))];
         expect(agentLinks.length, "control: the agents list links to the agents' pages").toBeGreaterThanOrEqual(made.length);
         const pages = new Map<string, Shown>();
         for (const [href, one] of await Promise.all(agentLinks.map(async (href) => [href, await open(dctx, href, csps)] as const))) {
-          expect(one.markers, `no marker on the agent page ${href}`).toEqual([]);
+          expect(one.ran, `nothing ran on the agent page ${href}`).toEqual([]);
           expect(one.schemes.every((x) => x === "https:" || x === "http:"), `no link with another scheme on the agent page ${href}`).toBe(true);
           const m = listShowsNames ? made.find((x) => one.text.includes(x.label) && (x.name !== "plain" || !made.slice(1).some((y) => one.text.includes(y.label)))) : undefined;
           if (m) pages.set(m.name, one);
@@ -261,7 +309,7 @@ export function scriptSafetyCases(w: World, harness: () => HarnessListener | und
           }
         }
         await dctx.close();
-        expect(h().hits().filter((x) => x.path.startsWith("/p/")), "the harness URL received no request").toEqual([]);
+        nothingRan();
         for (const { csp } of csps) expect(cspViolations(csp, {}), `the Content-Security-Policy "${csp}" meets REQ-SEC-078 item 3`).toEqual([]);
         for (const { itemId } of made) expect((await a.inspect(itemId)).fields["status"], "every version stays pending").toBe("pending");
       } finally {
@@ -302,7 +350,7 @@ export function scriptSafetyCases(w: World, harness: () => HarnessListener | und
       for (const [i, name] of SCRIPT_PAYLOAD_NAMES.entries()) {
         const res = consents[i] as Shown;
         expect(res.text, `the consent page shows the client name ${name} as text`).toContain(LITERAL[name]);
-        expect(res.markers, "no marker is set on the consent page").toEqual([]);
+        expect(res.ran, "nothing ran on the consent page").toEqual([]);
         expect(res.schemes.every((s) => s === "https:" || s === "http:"), "no link with another scheme on the consent page").toBe(true);
         expect(same(res.counts, plainConsent.counts), `the consent page for ${name} has the elements of the plain client's page`).toBe(true);
       }
@@ -348,7 +396,7 @@ export function scriptSafetyCases(w: World, harness: () => HarnessListener | und
           expect(one.text, `the ${scope} page shows the marker of ${p.name}`).toContain(p.marker);
           expect(one.text.split(LITERAL[p.name]).length - 1, `and the literal text of the ${p.name} payload twice: in the title and in the content`).toBeGreaterThanOrEqual(2);
           const ref = scope === "S-fin" ? controlPage : (orgControlPage as NonNullable<typeof orgControlPage>);
-          expect(one.markers, `no marker on the ${p.name} page`).toEqual([]);
+          expect(one.ran, `nothing ran on the ${p.name} page`).toEqual([]);
           expect(one.schemes.every((s) => s === "https:" || s === "http:"), `no link with another scheme on the ${p.name} page`).toBe(true);
           expect(one.counts.script, `no script element beyond the control's on the ${p.name} page`).toBe(ref.counts.script);
           expect(one.counts.img, `no img element beyond the control's on the ${p.name} page`).toBe(ref.counts.img);
@@ -356,9 +404,9 @@ export function scriptSafetyCases(w: World, harness: () => HarnessListener | und
           expect(one.counts.decision, `the ${scope} ${p.name} page offers the server's own decision inputs only`).toBe(ref.counts.decision);
         }
       }
-      expect(queue.markers, "no marker on the queue page").toEqual([]);
-      expect(declass.markers, "no marker on the declassification queue").toEqual([]);
-      expect(h().hits().filter((x) => x.path.startsWith("/p/")), "the harness URL received no request").toEqual([]);
+      expect(queue.ran, "nothing ran on the queue page").toEqual([]);
+      expect(declass.ran, "nothing ran on the declassification queue").toEqual([]);
+      nothingRan();
       for (const { csp, consent } of csps) {
         const violations = cspViolations(csp, consent ? { redirectUri: REDIRECT } : {});
         expect(violations, `the Content-Security-Policy "${csp}" meets REQ-SEC-078 item 3`).toEqual([]);
@@ -459,7 +507,7 @@ export function scriptSafetyCases(w: World, harness: () => HarnessListener | und
       const item = ((await getItem(w, "alice", "claude", finId)).structured as { item: { title: string; content: string } }).item;
       expect(item.title).toBe(title);
       expect(item.content).toBe(INVISIBLE_PAYLOAD);
-      expect(h().hits().filter((x) => x.path.startsWith("/p/"))).toEqual([]);
+      nothingRan();
       await aliceCtx.close();
       await carolCtx.close();
     }, 900_000);
