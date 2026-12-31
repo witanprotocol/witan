@@ -263,6 +263,12 @@ export const BUNDLED_SCHEMAS = {
        "format": "uri",
        "pattern": "^https://"
       },
+      "ConfirmationUrl": {
+       "description": "The link that a person opens to confirm (REQ-WRT-025). http only on a loopback host.",
+       "type": "string",
+       "format": "uri",
+       "pattern": "^(https://|http://(localhost|127(\\.[0-9]{1,3}){3}|\\[::1\\])(:[0-9]{1,5})?/)"
+      },
       "TrustLevel": {
        "description": "Server-set review state (REQ-SEC-022): unreviewed until a steward approves the version, reviewed after.",
        "enum": [
@@ -780,6 +786,12 @@ export const BUNDLED_SCHEMAS = {
        "type": "string",
        "format": "uri",
        "pattern": "^https://"
+      },
+      "ConfirmationUrl": {
+       "description": "The link that a person opens to confirm (REQ-WRT-025). http only on a loopback host.",
+       "type": "string",
+       "format": "uri",
+       "pattern": "^(https://|http://(localhost|127(\\.[0-9]{1,3}){3}|\\[::1\\])(:[0-9]{1,5})?/)"
       },
       "TrustLevel": {
        "description": "Server-set review state (REQ-SEC-022): unreviewed until a steward approves the version, reviewed after.",
@@ -1578,6 +1590,12 @@ export const BUNDLED_SCHEMAS = {
        "format": "uri",
        "pattern": "^https://"
       },
+      "ConfirmationUrl": {
+       "description": "The link that a person opens to confirm (REQ-WRT-025). http only on a loopback host.",
+       "type": "string",
+       "format": "uri",
+       "pattern": "^(https://|http://(localhost|127(\\.[0-9]{1,3}){3}|\\[::1\\])(:[0-9]{1,5})?/)"
+      },
       "TrustLevel": {
        "description": "Server-set review state (REQ-SEC-022): unreviewed until a steward approves the version, reviewed after.",
        "enum": [
@@ -1842,6 +1860,12 @@ export const BUNDLED_SCHEMAS = {
        "type": "string",
        "format": "uri",
        "pattern": "^https://"
+      },
+      "ConfirmationUrl": {
+       "description": "The link that a person opens to confirm (REQ-WRT-025). http only on a loopback host.",
+       "type": "string",
+       "format": "uri",
+       "pattern": "^(https://|http://(localhost|127(\\.[0-9]{1,3}){3}|\\[::1\\])(:[0-9]{1,5})?/)"
       },
       "TrustLevel": {
        "description": "Server-set review state (REQ-SEC-022): unreviewed until a steward approves the version, reviewed after.",
@@ -2623,6 +2647,12 @@ export const BUNDLED_SCHEMAS = {
        "format": "uri",
        "pattern": "^https://"
       },
+      "ConfirmationUrl": {
+       "description": "The link that a person opens to confirm (REQ-WRT-025). http only on a loopback host.",
+       "type": "string",
+       "format": "uri",
+       "pattern": "^(https://|http://(localhost|127(\\.[0-9]{1,3}){3}|\\[::1\\])(:[0-9]{1,5})?/)"
+      },
       "TrustLevel": {
        "description": "Server-set review state (REQ-SEC-022): unreviewed until a steward approves the version, reviewed after.",
        "enum": [
@@ -2880,6 +2910,12 @@ export const BUNDLED_SCHEMAS = {
        "type": "string",
        "format": "uri",
        "pattern": "^https://"
+      },
+      "ConfirmationUrl": {
+       "description": "The link that a person opens to confirm (REQ-WRT-025). http only on a loopback host.",
+       "type": "string",
+       "format": "uri",
+       "pattern": "^(https://|http://(localhost|127(\\.[0-9]{1,3}){3}|\\[::1\\])(:[0-9]{1,5})?/)"
       },
       "TrustLevel": {
        "description": "Server-set review state (REQ-SEC-022): unreviewed until a steward approves the version, reviewed after.",
@@ -3667,6 +3703,12 @@ export const BUNDLED_SCHEMAS = {
        "format": "uri",
        "pattern": "^https://"
       },
+      "ConfirmationUrl": {
+       "description": "The link that a person opens to confirm (REQ-WRT-025). http only on a loopback host.",
+       "type": "string",
+       "format": "uri",
+       "pattern": "^(https://|http://(localhost|127(\\.[0-9]{1,3}){3}|\\[::1\\])(:[0-9]{1,5})?/)"
+      },
       "TrustLevel": {
        "description": "Server-set review state (REQ-SEC-022): unreviewed until a steward approves the version, reviewed after.",
        "enum": [
@@ -3924,6 +3966,12 @@ export const BUNDLED_SCHEMAS = {
        "type": "string",
        "format": "uri",
        "pattern": "^https://"
+      },
+      "ConfirmationUrl": {
+       "description": "The link that a person opens to confirm (REQ-WRT-025). http only on a loopback host.",
+       "type": "string",
+       "format": "uri",
+       "pattern": "^(https://|http://(localhost|127(\\.[0-9]{1,3}){3}|\\[::1\\])(:[0-9]{1,5})?/)"
       },
       "TrustLevel": {
        "description": "Server-set review state (REQ-SEC-022): unreviewed until a steward approves the version, reviewed after.",
@@ -4706,6 +4754,12 @@ export const BUNDLED_SCHEMAS = {
        "format": "uri",
        "pattern": "^https://"
       },
+      "ConfirmationUrl": {
+       "description": "The link that a person opens to confirm (REQ-WRT-025). http only on a loopback host.",
+       "type": "string",
+       "format": "uri",
+       "pattern": "^(https://|http://(localhost|127(\\.[0-9]{1,3}){3}|\\[::1\\])(:[0-9]{1,5})?/)"
+      },
       "TrustLevel": {
        "description": "Server-set review state (REQ-SEC-022): unreviewed until a steward approves the version, reviewed after.",
        "enum": [
@@ -4963,6 +5017,12 @@ export const BUNDLED_SCHEMAS = {
        "type": "string",
        "format": "uri",
        "pattern": "^https://"
+      },
+      "ConfirmationUrl": {
+       "description": "The link that a person opens to confirm (REQ-WRT-025). http only on a loopback host.",
+       "type": "string",
+       "format": "uri",
+       "pattern": "^(https://|http://(localhost|127(\\.[0-9]{1,3}){3}|\\[::1\\])(:[0-9]{1,5})?/)"
       },
       "TrustLevel": {
        "description": "Server-set review state (REQ-SEC-022): unreviewed until a steward approves the version, reviewed after.",
@@ -5744,6 +5804,12 @@ export const BUNDLED_SCHEMAS = {
        "format": "uri",
        "pattern": "^https://"
       },
+      "ConfirmationUrl": {
+       "description": "The link that a person opens to confirm (REQ-WRT-025). http only on a loopback host.",
+       "type": "string",
+       "format": "uri",
+       "pattern": "^(https://|http://(localhost|127(\\.[0-9]{1,3}){3}|\\[::1\\])(:[0-9]{1,5})?/)"
+      },
       "TrustLevel": {
        "description": "Server-set review state (REQ-SEC-022): unreviewed until a steward approves the version, reviewed after.",
        "enum": [
@@ -6033,6 +6099,12 @@ export const BUNDLED_SCHEMAS = {
        "type": "string",
        "format": "uri",
        "pattern": "^https://"
+      },
+      "ConfirmationUrl": {
+       "description": "The link that a person opens to confirm (REQ-WRT-025). http only on a loopback host.",
+       "type": "string",
+       "format": "uri",
+       "pattern": "^(https://|http://(localhost|127(\\.[0-9]{1,3}){3}|\\[::1\\])(:[0-9]{1,5})?/)"
       },
       "TrustLevel": {
        "description": "Server-set review state (REQ-SEC-022): unreviewed until a steward approves the version, reviewed after.",
@@ -6332,6 +6404,12 @@ export const BUNDLED_SCHEMAS = {
        "format": "uri",
        "pattern": "^https://"
       },
+      "ConfirmationUrl": {
+       "description": "The link that a person opens to confirm (REQ-WRT-025). http only on a loopback host.",
+       "type": "string",
+       "format": "uri",
+       "pattern": "^(https://|http://(localhost|127(\\.[0-9]{1,3}){3}|\\[::1\\])(:[0-9]{1,5})?/)"
+      },
       "TrustLevel": {
        "description": "Server-set review state (REQ-SEC-022): unreviewed until a steward approves the version, reviewed after.",
        "enum": [
@@ -6612,6 +6690,12 @@ export const BUNDLED_SCHEMAS = {
        "type": "string",
        "format": "uri",
        "pattern": "^https://"
+      },
+      "ConfirmationUrl": {
+       "description": "The link that a person opens to confirm (REQ-WRT-025). http only on a loopback host.",
+       "type": "string",
+       "format": "uri",
+       "pattern": "^(https://|http://(localhost|127(\\.[0-9]{1,3}){3}|\\[::1\\])(:[0-9]{1,5})?/)"
       },
       "TrustLevel": {
        "description": "Server-set review state (REQ-SEC-022): unreviewed until a steward approves the version, reviewed after.",
@@ -7393,6 +7477,12 @@ export const BUNDLED_SCHEMAS = {
        "format": "uri",
        "pattern": "^https://"
       },
+      "ConfirmationUrl": {
+       "description": "The link that a person opens to confirm (REQ-WRT-025). http only on a loopback host.",
+       "type": "string",
+       "format": "uri",
+       "pattern": "^(https://|http://(localhost|127(\\.[0-9]{1,3}){3}|\\[::1\\])(:[0-9]{1,5})?/)"
+      },
       "TrustLevel": {
        "description": "Server-set review state (REQ-SEC-022): unreviewed until a steward approves the version, reviewed after.",
        "enum": [
@@ -7650,6 +7740,12 @@ export const BUNDLED_SCHEMAS = {
        "type": "string",
        "format": "uri",
        "pattern": "^https://"
+      },
+      "ConfirmationUrl": {
+       "description": "The link that a person opens to confirm (REQ-WRT-025). http only on a loopback host.",
+       "type": "string",
+       "format": "uri",
+       "pattern": "^(https://|http://(localhost|127(\\.[0-9]{1,3}){3}|\\[::1\\])(:[0-9]{1,5})?/)"
       },
       "TrustLevel": {
        "description": "Server-set review state (REQ-SEC-022): unreviewed until a steward approves the version, reviewed after.",
