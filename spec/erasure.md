@@ -25,7 +25,7 @@ The security requirements for all three are REQ-SEC-038 to REQ-SEC-047 in `spec/
 
 ### Erasing a version
 
-**REQ-ERA-001.** Erasing a version MUST remove its title, content, label and sources, and every index entry, embedding, chunk and cache entry derived from it, and the version's own proposal and declassification records, from every store the server controls, before the operation is reported complete (REQ-SEC-042, including the backup rule there). The mechanism MUST include destroying the version's data key in the same operation (REQ-CRYPT-054). Erasing a version MUST NOT erase or change any other version, except as `REQ-ERA-010` and `REQ-ERA-011` require.
+**REQ-ERA-001.** Erasing a version MUST remove its title, content, label and sources, and every index entry, embedding, chunk and cache entry derived from it, and the version's own proposal and declassification records, from every store the server controls, before the operation is reported complete (REQ-SEC-042, including the backup rule there). The copy of IDs that REQ-SEC-070 item 7 keeps for a day is the one exception. The mechanism MUST include destroying the version's data key in the same operation (REQ-CRYPT-054). Erasing a version MUST NOT erase or change any other version, except as `REQ-ERA-010` and `REQ-ERA-011` require.
 
 **REQ-ERA-002.** Once an erase operation has completed, tools MUST NOT return the version or any part of it. A `brain_search` for its exact title or content MUST NOT return it, and `brain_get` for its id MUST return `not_found`. No path, including restore, rollback and backup restore, can return an erased version to any other state (REQ-CRYPT-058).
 

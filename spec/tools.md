@@ -222,7 +222,7 @@ Proposes one of the caller's `private` versions to a group or org scope (T14). T
 
 Input: `item_id`, `target_scope_id` (both required). Output: `{ "item": WireItem }`, the version now `pending`.
 
-**REQ-TOOL-111.** The caller MUST be the writer of the version and the call MUST pass `REQ-TOOL-012` (else `not_found`); `target_scope_id` MUST meet `REQ-TOOL-102` (else `not_found`); the version MUST be `private` (else `invalid_state`). For a version whose predecessor is in a group or org scope, `target_scope_id` MUST be that scope (`REQ-WRT-030`, else `invalid_input`, checked after step 2 of `REQ-TOOL-007`). When that predecessor is `superseded` and both the person and the agent may read it, the call MUST fail with `invalid_state`, checked last, and the version stays `private`; the message SHOULD say that the item it corrects has been replaced since and that the newest version is the one to correct. When either may not read the predecessor, the server MUST NOT refuse for this reason and MUST NOT give a sign of it (REQ-AUTHZ-033). The server MUST apply `REQ-WRT-035`.
+**REQ-TOOL-111.** The caller MUST be the writer of the version and the call MUST pass `REQ-TOOL-012` (else `not_found`); `target_scope_id` MUST meet `REQ-TOOL-102` (else `not_found`); the version MUST be `private` (else `invalid_state`). For a version whose predecessor is in a group or org scope, `target_scope_id` MUST be that scope (`REQ-WRT-030`, else `invalid_input`, checked after step 2 of `REQ-TOOL-007`). When that predecessor is `superseded`, `withheld` or `erased`, and both the person and the agent may read the scope it is in, the call MUST fail with `invalid_state`, checked last, and the version stays `private`; the message SHOULD say that the item it corrects has been replaced or removed since and that the newest version is the one to correct. When either may not read that scope, the server MUST NOT refuse for this reason and MUST NOT give a sign of it (REQ-AUTHZ-033). The server MUST apply `REQ-WRT-035`.
 
 **REQ-TOOL-112.** The returned item MUST have the same `id` as `item_id`, status `pending`, and a `target_scope`.
 
@@ -1218,7 +1218,7 @@ Input: `item_id`, `reason` (optional). Output: `{ "item_id", "outcome": "erased"
 3. The number is `earlier_drafts_erased`, which is present with every `outcome: "erased"`, also when it is 0. `shared_version_remains` is `true` when the walk stopped at a version in a group or org scope and both the person and the agent may read it now. In every other case the server MUST leave the field out, and MUST NOT return it as `false`, also when such a version exists that the caller may not read.
 4. All versions of one call share one action ID, and the erasure log holds an entry for each (REQ-CRYPT-054). If the data key of any of them cannot be destroyed now, the server MUST return `unavailable` and complete all of them under `spec/audit-log.md` REQ-AUD-020 item 5.
 
-**REQ-TOOL-902.** (REQ-SEC-040.) For a `published` version, or a `superseded` version in a group or org scope, only a steward of its scope may request deletion, and the call MUST pass `REQ-TOOL-012` (else `not_found`). The server MUST NOT erase it on the tool call; it MUST return `outcome: "confirmation_required"` with a confirmation link that meets `REQ-WRT-025` to `REQ-WRT-028`. The page rules `REQ-WRT-020` to `REQ-WRT-023` apply to the delete confirmation, including the fresh sign-in.
+**REQ-TOOL-902.** (REQ-SEC-040.) For a `published` version, or a `superseded` version in a group or org scope, only a steward of its scope may request deletion, and the call MUST pass `REQ-TOOL-012` (else `not_found`). The server MUST NOT erase it on the tool call; it MUST return `outcome: "confirmation_required"` with a confirmation link that meets `REQ-WRT-025` to `REQ-WRT-028`. `REQ-WRT-020` applies to the delete confirmation, including the fresh sign-in. The page MUST show the version as `REQ-WRT-021` says and name the agent that asked for the link. It offers a way out that changes nothing instead of reject. The checks of REQ-SEC-030 and `REQ-WRT-021` on the writer and on the agent the version was written through MUST NOT stop a delete. At the confirm the server MUST check, in one atomic step with the erase, that the person is a steward of the version's scope now, that the link is theirs, unused and not expired, that the agent that asked for it is not `blocked`, and that the version has not left the state it had when the link was made. If a check fails, nothing changes and the page is the one for a random link.
 
 Request (writer deleting her own pending version):
 
@@ -1315,7 +1315,7 @@ Response:
     "content": [
       {
         "type": "text",
-        "text": "{\"item_id\":\"itm_7t0tk3v9kf56wmq5q5d7d1d4rb\",\"outcome\":\"confirmation_required\",\"confirmation_url\":\"https://brain.example.com/confirm/c_4a48bh275z1289wdrqr3762mx8\",\"expires_at\":\"2026-11-28T11:40:00Z\",\"message\":\"Not yet deleted. Open the link in your browser, sign in and confirm the deletion.\"}"
+        "text": "{\"item_id\":\"itm_7t0tk3v9kf56wmq5q5d7d1d4rb\",\"outcome\":\"confirmation_required\",\"confirmation_url\":\"https://brain.example.com/confirm/c_4a48bh275z1289wdrqr3762mx8\",\"expires_at\":\"2026-11-28T11:40:00Z\",\"message\":\"Nothing is deleted yet. The person must open this link and confirm. It works once, for 1 hour, and only for them.\"}"
       }
     ],
     "structuredContent": {
@@ -1323,7 +1323,7 @@ Response:
       "outcome": "confirmation_required",
       "confirmation_url": "https://brain.example.com/confirm/c_4a48bh275z1289wdrqr3762mx8",
       "expires_at": "2026-11-28T11:40:00Z",
-      "message": "Not yet deleted. Open the link in your browser, sign in and confirm the deletion."
+      "message": "Nothing is deleted yet. The person must open this link and confirm. It works once, for 1 hour, and only for them."
     },
     "isError": false,
     "_meta": {
