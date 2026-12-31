@@ -36,6 +36,9 @@ services:
       POSTGRES_DB: witan
     volumes:
       - witan-db:/var/lib/postgresql
+    # Without it PostgreSQL is process 1: a health check that Docker stops leaves `pg_isready` behind as its child, and PostgreSQL restarts itself when
+    # that ends with an error (#200).
+    init: true
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U witan -d witan"]
       interval: 3s
