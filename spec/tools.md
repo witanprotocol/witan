@@ -81,7 +81,7 @@ The server MUST NOT return `invalid_state`, or any other error or message that d
 2. The server MUST answer a limited call with HTTP status 429 (RFC 6585 section 4) and a `Retry-After` header (RFC 9110 section 10.2.3). It MUST decide that a call is limited after the access token is verified, and before step 1 of `REQ-TOOL-007` and before it looks up any named item or scope.
 3. The answer to a limited call MUST carry no item data and no JSON-RPC result, and MUST be the same whatever the call names, apart from `Retry-After` and other timing values. The `Retry-After` value MUST depend only on the inputs item 1 allows.
 4. The server MUST document its limits, including that a refused call does not count against them. An admin MAY change them.
-5. Deletes. Because an erase cannot be undone, the server MUST keep a limit of its own on `brain_delete`, besides its other limits: by default at most 10 calls an hour for one human through one agent, and at most 20 calls an hour for one human through all agents together. It counts calls, as item 1 states, so a call that returns only a confirmation link counts too. The approval page and the admin page are not bound by it.
+5. Deletes. Because an erase cannot be undone, the server MUST keep a limit of its own on `brain_delete`, besides its other limits: by default at most 10 calls an hour for one human through one agent, and at most 20 calls an hour for one human through all agents together. It counts calls, as item 1 states, so a call that returns only a confirmation link counts too, and a call that erases earlier drafts as well (`REQ-TOOL-901`) counts once. The approval page and the admin page are not bound by it.
 
 ### Error codes
 
@@ -1207,11 +1207,16 @@ Errors: `invalid_input`, `not_found`, `invalid_state`, `unavailable`.
 
 ### brain_delete
 
-Deletes an item version. The writer's own versions in their private scope (`private`, `pending`, or a superseded private draft) are erased at once (T7). A `published` version, or a `superseded` version in a group or org scope, is erased only after a steward of its scope confirms on the approval page (T8). Deleting never restores an earlier version (`REQ-ERA-012`). Erasure semantics are in `spec/erasure.md`.
+Deletes an item version. The writer's own versions in their private scope (`private`, `pending`, or a superseded private draft) are erased at once (T7), together with the writer's own earlier private drafts of the same item. A `published` version, or a `superseded` version in a group or org scope, is erased only after a steward of its scope confirms on the approval page (T8). Deleting never restores an earlier version (`REQ-ERA-012`). Erasure semantics are in `spec/erasure.md`.
 
-Input: `item_id`, `reason` (optional). Output: `{ "item_id", "outcome": "erased" | "confirmation_required", "confirmation_url"?, "expires_at"?, "message"? }`.
+Input: `item_id`, `reason` (optional). Output: `{ "item_id", "outcome": "erased" | "confirmation_required", "earlier_drafts_erased"?, "shared_version_remains"?, "confirmation_url"?, "expires_at"?, "message"? }`.
 
-**REQ-TOOL-901.** For a version in the caller's private scope (`private`, `pending`, or `superseded`), only its writer may delete it, and the call MUST pass `REQ-TOOL-012` (else `not_found`); the server MUST erase it before returning `outcome: "erased"` (T7). Erasing it MUST NOT withhold any other version (`REQ-ERA-011`).
+**REQ-TOOL-901.** For a version in the caller's private scope (`private`, `pending`, or `superseded`), only its writer may delete it, and the call MUST pass `REQ-TOOL-012` (else `not_found`); the server MUST erase it before returning `outcome: "erased"` (T7). The server MUST erase in the same operation every earlier version of the same item that the caller wrote and that is in the caller's private scope, and MUST return their number. It MUST NOT erase a later version or a version in another scope; where such an earlier version exists and the caller may read it, the result says that a shared version remains, without naming it. Erasing these versions MUST NOT withhold any other version (`REQ-ERA-011`). In particular:
+
+1. The versions of an item are those of one chain (`REQ-ERA-003`), and an earlier version is one created before the named one. The server MUST NOT find them by following `supersedes`, because an erased version breaks that link.
+2. The server MUST check, on the state that each version has in the transaction that erases them, that the caller wrote it and that it is in the caller's private scope. A version that an approval published at the same moment stays, as a version in another scope.
+3. The number is `earlier_drafts_erased`, which is present with every `outcome: "erased"`, also when it is 0. `shared_version_remains` is `true` when an earlier version of the item is in a group or org scope and both the person and the agent may read it now. In every other case the server MUST leave the field out, and MUST NOT return it as `false`, also when such a version exists that the caller may not read.
+4. All versions of one call share one action ID, and the erasure log holds an entry for each (REQ-CRYPT-054). If the data key of any of them cannot be destroyed now, the server MUST return `unavailable` and complete all of them under `spec/audit-log.md` REQ-AUD-020 item 5.
 
 **REQ-TOOL-902.** (REQ-SEC-040.) For a `published` version, or a `superseded` version in a group or org scope, only a steward of its scope may request deletion, and the call MUST pass `REQ-TOOL-012` (else `not_found`). The server MUST NOT erase it on the tool call; it MUST return `outcome: "confirmation_required"` with a confirmation link that meets `REQ-WRT-025` to `REQ-WRT-028`. The page rules `REQ-WRT-020` to `REQ-WRT-023` apply to the delete confirmation, including the fresh sign-in.
 
@@ -1253,12 +1258,13 @@ Response:
     "content": [
       {
         "type": "text",
-        "text": "{\"item_id\":\"itm_g9nwp9d0p2ff2qx5msq20w8mas\",\"outcome\":\"erased\"}"
+        "text": "{\"item_id\":\"itm_g9nwp9d0p2ff2qx5msq20w8mas\",\"outcome\":\"erased\",\"earlier_drafts_erased\":0}"
       }
     ],
     "structuredContent": {
       "item_id": "itm_g9nwp9d0p2ff2qx5msq20w8mas",
-      "outcome": "erased"
+      "outcome": "erased",
+      "earlier_drafts_erased": 0
     },
     "isError": false,
     "_meta": {

@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://witanprotocol.dev/schemas/0.1/tools/brain_delete.input.schema.json",
   "title": "brain_delete input",
-  "description": "Delete an item version. The caller's own items in their private scope are erased at once; deleting a shared item returns a confirmation link that a steward must open and confirm in a browser.",
+  "description": "Delete an item version. Use it only when the person asked for this item to be deleted. The caller's own items in their private scope are erased at once and for good, together with the caller's own earlier private drafts of the same item; deleting a shared item returns a confirmation link that a steward must open and confirm in a browser.",
   "type": "object",
   "properties": {
     "item_id": {

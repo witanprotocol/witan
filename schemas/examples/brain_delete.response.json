@@ -6,12 +6,13 @@
     "content": [
       {
         "type": "text",
-        "text": "{\"item_id\":\"itm_g9nwp9d0p2ff2qx5msq20w8mas\",\"outcome\":\"erased\"}"
+        "text": "{\"item_id\":\"itm_g9nwp9d0p2ff2qx5msq20w8mas\",\"outcome\":\"erased\",\"earlier_drafts_erased\":0}"
       }
     ],
     "structuredContent": {
       "item_id": "itm_g9nwp9d0p2ff2qx5msq20w8mas",
-      "outcome": "erased"
+      "outcome": "erased",
+      "earlier_drafts_erased": 0
     },
     "isError": false,
     "_meta": {
