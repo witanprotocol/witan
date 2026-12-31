@@ -54,7 +54,7 @@ Exception: when V is in a private scope (`private`, `pending`, or a superseded p
 1. erase every version in the person's private scope, whatever its status (`private`, `pending`, or a superseded private draft), applying `REQ-ERA-001` to each; by the exception in `REQ-ERA-011`, this withholds nothing, so the person's published versions stay readable;
 2. leave in place every version the person wrote that was already published into a group or org scope, including superseded ones (REQ-SEC-044);
 3. destroy the person record, the person key and the lookup entry as REQ-CRYPT-053 requires, so that the person's handle can no longer be resolved; the server MUST NOT rewrite provenance or history and MUST NOT replace the handle (`REQ-PROV-009`);
-4. add no event to any item; apart from the notices of item 6, the erasure is recorded only in the audit log, without personal data (REQ-SEC-047);
+4. add no event to any item, also none to the versions that item 1 erases; apart from the notices of item 6, the erasure is recorded only in the audit log, without personal data (REQ-SEC-047);
 5. meet REQ-SEC-043 and REQ-SEC-047 (sessions revoked, audit record without personal data), and show the admin the confirmation REQ-CRYPT-057 requires;
 6. tell every admin of the org that an erasure was started, and when, through the channels and with the next-sign-in fallback of REQ-SEC-062 item 4. The notice names the person only by handle. The notice page names the acting admin by handle; a notice sent outside the brain says only "an admin" (REQ-CRYPT-112). The page MUST say before the confirmation that the record of what this person opened is deleted too.
 
