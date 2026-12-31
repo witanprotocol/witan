@@ -96,6 +96,9 @@ export function deriveLocalKek(secret: Uint8Array): { kek: KeyObject; kekId: str
   return { kek, kekId };
 }
 
+/** The key of the tag in every backup file, under its own label and used for nothing else. */
+export const deriveBackupMacKey = (secret: Uint8Array): KeyObject => createSecretKey(hkdf(secret, info("witan/v1/backup-mac")));
+
 export const LOCAL_KEK_VERSION = 1;
 
 export class KekIdMismatch extends Error {

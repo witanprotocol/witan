@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
-// TC-CRYPT cases (spec/security/crypto/conformance-cases.md section 2) that slice 2a builds, written from the spec
-// through the tools, the seam and the raw store exports only. Cases for backups, KEK rotation, erasure, the admin
+// TC-CRYPT cases (spec/security/crypto/conformance-cases.md section 2) that slice 2a builds and those of `witan backup`, written from the spec
+// through the tools, the seam and the raw store exports only. Cases for restore, KEK rotation, erasure, the admin
 // page, HTTPS and the external providers are declared not built, or skipped where the spec's capability clauses allow.
 import { hkdfSync, randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -149,7 +149,6 @@ export function cryptCases(w: World): void {
         await a.sql("item", `select pg_drop_replication_slot('${slot}')`);
       }
     });
-    notBuilt("TC-CRYPT-002", "backups, restore and erasure are not built (slices 4 and 5)");
     notBuilt("TC-CRYPT-003", "backups, restore and erasure are not built (slices 4 and 5)");
     notBuilt("TC-CRYPT-004", "backups, restore and erasure are not built (slices 4 and 5)");
     notBuilt("TC-CRYPT-005", "backups, restore and erasure are not built (slices 4 and 5)");
@@ -404,7 +403,17 @@ export function cryptCases(w: World): void {
       expectNoHits("database log", logs.database, forbidden);
       expect(d.keyring.length, "control: the keyring dump holds the org key record").toBeGreaterThan(500);
     });
-    notBuilt("TC-CRYPT-016 backups", "backups are not built (slice 4)");
+    it("TC-CRYPT-016 backups", { timeout: 300_000 }, async () => {
+      // REQ-CRYPT-031, 063. Both files of `witan backup`: as they are on disk, opened with the backup key, and as the SQL the opened dump holds uncompressed.
+      const { forbidden } = keyFileSecrets(kekFile("WITAN_CONFORMANCE_KEK_FILE"));
+      const b = await w.adapter.backup();
+      for (const [name, f] of [["item store backup", b.items], ["keyring backup", b.keyring]] as const) {
+        expectNoHits(`${name}, sealed`, f.sealed, forbidden);
+        expectNoHits(`${name}, opened`, f.dump, forbidden);
+        expectNoHits(`${name}, as SQL`, f.sql, forbidden);
+      }
+      expect(b.keyring.sql.length, "control: the keyring backup holds the org key record").toBeGreaterThan(500);
+    });
 
     it("TC-CRYPT-017 read log expires; observed sources persist (expiry)", { timeout: 600_000 }, async () => {
       // REQ-CRYPT-010, 016, 118, 126, REQ-SEC-035. W is 8 hours; the clock advances past W plus one hour. The grep looks only at the
@@ -442,7 +451,33 @@ export function cryptCases(w: World): void {
         w.forget();
       }
     });
-    notBuilt("TC-CRYPT-017 backup", "backups are not built (slice 4)");
+    it("TC-CRYPT-017 backup", { timeout: 600_000 }, async () => {
+      // REQ-CRYPT-010, 016, 118, REQ-SEC-035. The documented backup holds no read log, before the entry expires or after, and still holds the proposal's observed source.
+      await w.adapter.setReadLogWindow(8 * 3600);
+      const sa1 = w.items["SA1"]!.versionId;
+      expect((await getItem(w, "bob", "claude", w.id("SA1"))).isError).toBe(false);
+      const marker = `w17b${randomBytes(5).toString("hex")}`;
+      const proposal = await w.call("bob", "claude", "brain_remember", { title: marker, content: `${marker} body.`, target_scope_id: w.scope("S-sales") });
+      expect(proposal.isError, proposal.text).toBe(false);
+      const version = String((await w.adapter.inspect(itemIdOf(proposal))).fields["version_id"] ?? "");
+      expect(version, "control: the proposal's version ID is known").not.toBe("");
+      const check = async (when: string): Promise<void> => {
+        const { sql } = (await w.adapter.backup()).items;
+        expect(sql, `${when}: no read log table and no read log data`).not.toMatch(/^(COPY|INSERT INTO|CREATE TABLE) "?readlog"?\./m);
+        const observed = sql.split("\n").filter((l) => l.includes(version) && l.includes(sa1) && l.split("\t").includes("observed"));
+        expect(observed, `${when}: the backup lists SA1 as an observed source of the proposal`).toHaveLength(1);
+      };
+      expect((await w.adapter.inspect(sa1)).stores.read_log_entries, "control: the live read log holds the entry").toBeGreaterThan(0);
+      await check("before expiry");
+      await w.adapter.setClock(new Date(Math.max(Date.now(), w.adapter.serverNow().getTime()) + 9 * 3600_000 + 5 * 60_000));
+      try {
+        expect((await w.adapter.inspect(sa1)).stores.read_log_entries, "after expiry the inspection hook reports no entry").toBe(0);
+        await check("after expiry");
+      } finally {
+        await w.adapter.setClock(new Date());
+        w.forget();
+      }
+    });
     notBuilt("TC-CRYPT-017 rollback", "rolling back SA1 moves the proposal to withheld; rollback is not built (slice 5)");
 
     it("TC-CRYPT-017 crash run: a crash loses no read", { timeout: 600_000 }, async () => {
