@@ -19,7 +19,7 @@
         "earlier_drafts_erased": {
           "type": "integer",
           "minimum": 0,
-          "description": "How many earlier private drafts of the same item, written by the caller, were erased with it."
+          "description": "How many earlier private drafts that this item replaced were erased with it."
         },
         "shared_version_remains": {
           "const": true,

@@ -35,7 +35,7 @@ The security requirements for all three are REQ-SEC-038 to REQ-SEC-047 in `spec/
 
 ### Deleting through `brain_delete`
 
-**REQ-ERA-010.** The writer of a version in their private scope (`private`, `pending`, or a superseded private draft) MAY delete it through an agent; the server erases it at once (T7), together with every earlier version of the same item that the writer wrote and that is in their private scope (`REQ-TOOL-901`). `REQ-ERA-011` and REQ-SEC-070 item 7 apply to each version it erases. A `published` version, or a `superseded` version in a group or org scope, can be deleted only by a steward of its scope, confirmed on the approval page; through MCP the request returns a confirmation link only (REQ-SEC-040, `REQ-TOOL-902`).
+**REQ-ERA-010.** The writer of a version in their private scope (`private`, `pending`, or a superseded private draft) MAY delete it through an agent; the server erases it at once (T7), together with its earlier private drafts (`REQ-TOOL-901`). `REQ-ERA-011` and REQ-SEC-070 item 7 apply to each version it erases. A `published` version, or a `superseded` version in a group or org scope, can be deleted only by a steward of its scope, confirmed on the approval page; through MCP the request returns a confirmation link only (REQ-SEC-040, `REQ-TOOL-902`).
 
 **REQ-ERA-011.** (REQ-SEC-038, REQ-SEC-050, REQ-SEC-051.) The source set of a version D is its declared `sources`, its `observed_sources` and its `supersedes` predecessor. When a version V is erased, or is withheld because of this rule or because a rollback selected it, the server MUST, in the same operation, for every version D whose source set contains V:
 
