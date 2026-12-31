@@ -42,7 +42,7 @@ interface Counts {
 interface Shown {
   text: string;
   schemes: string[];
-  /** Every sign that a payload ran: a marker on `window`, a request for a payload URL, or one the page's policy stopped. */
+  /** Every sign that a payload ran, or would have: a marker on `window`, a request for a payload URL, or a request or an inline script the page's policy stopped. */
   ran: string[];
   counts: Counts;
   links: { href: string; text: string }[];
@@ -50,19 +50,21 @@ interface Shown {
 
 /**
  * What a page asks of a URL under `prefix`, from its first script on. A request the page's own policy stops raises no request event and never leaves the browser, so it is
- * read from the policy's violation event (#160).
+ * read from the policy's violation event (#160). So is an inline script the policy stops: the server's own pages hold none, so it is a value written as HTML.
  */
 async function asks(page: Page, prefix: string): Promise<string[]> {
   const seen: string[] = [];
   page.on("request", (r) => {
     if (r.url().startsWith(prefix)) seen.push(`request ${r.url()}`);
   });
-  await page.exposeBinding("__witanBlocked", (_source, url: string) => {
-    if (url.startsWith(prefix)) seen.push(`request stopped by the policy ${url}`);
+  await page.exposeBinding("__witanBlocked", (_source, url: string, directive: string) => {
+    // Of a frame the policy stops, the browser names the origin only.
+    if (url.startsWith(prefix) || url === new URL(prefix).origin) seen.push(`request stopped by the policy ${url}`);
+    if (url === "inline" && directive.startsWith("script-src")) seen.push("inline script stopped by the policy");
   });
   await page.addInitScript(() => {
-    const told = (globalThis as unknown as { __witanBlocked: (url: string) => void }).__witanBlocked;
-    document.addEventListener("securitypolicyviolation", (e) => told(e.blockedURI), true);
+    const told = (globalThis as unknown as { __witanBlocked: (url: string, directive: string) => void }).__witanBlocked;
+    document.addEventListener("securitypolicyviolation", (e) => told(e.blockedURI, e.effectiveDirective), true);
   });
   return seen;
 }
@@ -121,6 +123,12 @@ export function scriptSafetyCases(w: World, harness: () => HarnessListener | und
     await page.goto(new URL("/", pub).href);
     await page.evaluate((to) => void fetch(to).catch(() => undefined), `${url}/p/on-a-page`);
     await expect.poll(() => seen.filter((x) => x.endsWith("/p/on-a-page")).length, { ...soon, message: "control: a request from a page of the server is seen, also where its policy stops it" }).toBeGreaterThan(0);
+    await page.evaluate(() => {
+      const s = document.createElement("script");
+      s.textContent = "window.__p_control = 1";
+      document.body.append(s);
+    });
+    await expect.poll(() => seen, { ...soon, message: "control: an inline script on a page of the server is stopped by its policy, and seen" }).toContain("inline script stopped by the policy");
     await page.close();
   };
   const inTurn = atMost(PAGES_AT_ONCE);
@@ -267,6 +275,7 @@ export function scriptSafetyCases(w: World, harness: () => HarnessListener | und
           expect(link, `the queue lists the version written with ${marker}`).toBeDefined();
           return open(ctx, (link as { href: string }).href, csps);
         };
+        expect(queue.schemes.every((x) => x === "https:" || x === "http:"), "no link with another scheme on the queue").toBe(true);
         const plain = made[0] as (typeof made)[number];
         const versionPages = await Promise.all(made.map((m) => pageOf(m.marker)));
         const plainPage = versionPages[0] as Shown;
@@ -376,7 +385,9 @@ export function scriptSafetyCases(w: World, harness: () => HarnessListener | und
         open(ctx, "/declassifications", csps),
       ]);
       for (const p of proposed.filter((x) => x.scope === "S-fin")) expect(queue.text, `the approval queue lists the version ${p.name} (S-fin holds ${leftovers} pending versions from earlier cases)`).toContain(p.marker);
-      expect(queue.text, "each payload is shown as text in the queue").toContain("<script");
+      // After its own marker: the queue also names clients, and an earlier run's client is named after a payload.
+      for (const p of proposed.filter((x) => x.scope === "S-fin")) expect(queue.text, `the queue shows the title with the ${p.name} payload as text`).toContain(`${p.marker} ${scriptPayload(p.name, hit).slice(0, 20)}`);
+      expect([...queue.schemes, ...declass.schemes].every((s) => s === "https:" || s === "http:"), "no link with another scheme on the approval queue and the declassification queue").toBe(true);
       // The control version page gives the element counts; only the case's own versions are opened (the queue holds every leftover proposal of the run).
       const controlLink = queue.links.find((l) => l.text.includes(controlMarker));
       expect(controlLink, "the queue lists the control version").toBeDefined();
