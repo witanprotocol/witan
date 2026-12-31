@@ -401,6 +401,25 @@ export function deleteSharedCases(w: World): void {
       });
     });
 
+    it("TC-POIS-016 fourth run: a deny on the place for the agent that asked ends the link, and it opens again when the deny is removed", { timeout: 240_000 }, async () => {
+      // REQ-TOOL-902, REQ-AUTHZ-042
+      await throughChatgpt(async (chatgpt) => {
+        const f1 = await newF1();
+        const path = await linkFor("carol", f1, "chatgpt");
+        const carol = await session("carol");
+        const page = await openPage(carol, path);
+        const deny = await a.addGrant(chatgpt, { selector: "scope", scopeId: w.scope("S-fin"), actions: ["delete"], effect: "deny" });
+        try {
+          await expectAsRandom(carol, await confirm(carol, page), "the confirm after the deny");
+          await expectAsRandom(carol, await carol.get(path), "the link opened after the deny");
+          expect(await stateOf(w, f1)).toBe("published");
+        } finally {
+          await a.removeGrant(chatgpt, deny);
+        }
+        await openPage(carol, path);
+      });
+    });
+
     it("TC-POIS-028 delete: an agent without the grant gives a steward nothing to delete, also when it may read there", { timeout: 180_000 }, async () => {
       // REQ-AUTHZ-042, 015; REQ-TOOL-701, 902
       const w2 = await propose(w, "alice", "S-fin");

@@ -16,7 +16,7 @@ import type { PersonHandle } from "../directory/types.js";
 import { makeIntegrityReporter } from "../items/integrity.js";
 import { openScopeNames, type ItemBody } from "../items/sealing.js";
 import { loadVersionMeta, type VersionMeta } from "../items/store.js";
-import { affectedBy, agentMayAsk, DELETE_LINK_LIFE, deleteLinkHash, eraseSharedVersion, type Affected } from "../items/withhold.js";
+import { affectedBy, DELETE_LINK_LIFE, deleteLinkHash, eraseSharedVersion, mayDeleteThrough, type Affected } from "../items/withhold.js";
 import { agentRowHtml, TRUST, warningFor, worseLevel, type ApprovalDeps } from "./approval.js";
 import { html, markerNote, showText, titleHtml, written, type Html } from "./html.js";
 import { forbiddenPage, page, sendHtml, steppedLine } from "./layout.js";
@@ -94,10 +94,10 @@ export function registerDeletePage(app: FastifyInstance, deps: ApprovalDeps): vo
   /** What the link asks for, when it works for this person now. Null for every reason it does not. */
   async function askedFor(ctx: PageCtx, link: Buffer): Promise<Asked | null> {
     const row = (await ctx.client.query<{ version_id: string; agent_client_id: string }>("select version_id, agent_client_id from witan_delete_link($1, $2)", [link, clock.now()])).rows[0];
-    if (!row || !(await agentMayAsk(ctx.client, row.agent_client_id))) return null;
-    const ref = (await ctx.versionRefs([row.version_id]))[0];
-    const permit = ref ? await checkDeleteForPage(ctx, ref) : null;
-    return ref && permit ? { ref, permit, agentId: row.agent_client_id } : null;
+    const ref = row && (await ctx.versionRefs([row.version_id]))[0];
+    if (!ref || !(await mayDeleteThrough(ctx, row.agent_client_id, ref))) return null;
+    const permit = await checkDeleteForPage(ctx, ref);
+    return permit && { ref, permit, agentId: row.agent_client_id };
   }
 
   async function show(reply: FastifyReply, session: PageSession, linkRef: string, notice: Html): Promise<FastifyReply> {
@@ -231,7 +231,7 @@ ${content}
       ctx = await establishPageContext(tools.context, session.handle, session.id);
       const asked = await askedFor(ctx, link);
       if (!asked) return refusedPage(reply);
-      const input = { versionId: asked.ref.id, link, seen, session, orgId: ctx.org, privateScopeId: ctx.privateScopeId, readScopes: ctx.readScopes };
+      const input = { versionId: asked.ref.id, link, seen, session, caller: ctx };
       // The page's connection goes back before anything takes one of its own.
       await ctx.abort();
 

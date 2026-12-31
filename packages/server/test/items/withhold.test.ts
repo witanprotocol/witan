@@ -19,6 +19,7 @@ describe("deleting a shared version (T8)", () => {
   let floor = 0;
   beforeAll(async () => {
     a = await startApprovalEnv();
+    for (const selector of ["groups", "org"] as const) await addGrant(pool(), "ag-all", { selector, actions: ["delete"], effect: "allow" });
   });
   afterAll(async () => {
     await a.stop();
@@ -70,7 +71,7 @@ describe("deleting a shared version (T8)", () => {
     const session = await a.sessions.getPageSession(browser.jar.get(SESSION_COOKIE) as string);
     const ctx = await establishPageContext(a.e.depsFor().context, person as PersonHandle, "sess-page");
     await ctx.abort();
-    const input = { versionId: id, link: o.link ?? (await makeLink(id, person)), seen: o.seen ?? (await affected(id, person)).digest, session: session!, orgId: ctx.org, privateScopeId: ctx.privateScopeId, readScopes: ctx.readScopes };
+    const input = { versionId: id, link: o.link ?? (await makeLink(id, person)), seen: o.seen ?? (await affected(id, person)).digest, session: session!, caller: ctx };
     await o.between?.();
     return eraseSharedVersion(deps(o.over), input);
   }
@@ -197,6 +198,7 @@ describe("deleting a shared version (T8)", () => {
     ["the person left the group", "link", "delete from group_members where group_id = md5('G-fin')::uuid and person_id = (select id from persons where person_handle = $1)", "insert into group_members (group_id, person_id) select md5('G-fin')::uuid, id from persons where person_handle = $1"],
     ["the person is no steward any more", "link", "delete from scope_stewards where person_id = (select id from persons where person_handle = $1)", "insert into scope_stewards (scope_id, person_id) select sg.scope_id, p.id from scope_groups sg, persons p where sg.group_id = md5('G-fin')::uuid and p.person_handle = $1"],
     ["the agent that asked is blocked", "link", "update agents set status = 'blocked', return_status = 'approved' where client_id = 'ag-all' and $1 <> ''", "update agents set status = 'approved', return_status = null where client_id = 'ag-all' and $1 <> ''"],
+    ["the agent that asked may not delete there any more", "link", "insert into agent_grants (client_id, selector, scope_id, actions, effect) select 'ag-all', 'scope', sg.scope_id, '{delete}', 'deny' from scope_groups sg where sg.group_id = md5('G-fin')::uuid and $1 <> ''", "delete from agent_grants where client_id = 'ag-all' and effect = 'deny' and $1 <> ''"],
     ["the second factor is not fresh any more", "not_fresh", null, null],
   ] as const)("under the lock: %s, and nothing changes", async (_what, why, change, back) => {
     const v = await shared("Root");

@@ -92,7 +92,7 @@ describe("the delete page", () => {
     expect((await press(carol, path, page.body)).body).toBe(again.body);
   });
 
-  it("a link that does not work gets one page for every reason: random, another person's, expired, ended, or asked for by an agent that is blocked now; nothing is read or used up", async () => {
+  it("a link that does not work gets one page for every reason: random, another person's, expired, ended, or asked for by an agent that may not delete the note any more; nothing is read or used up", async () => {
     const v = await shared("Root");
     const [carol, hana, alice] = [await a.browserFor(w().carol), await a.browserFor(a.hana), await a.browserFor(w().alice)];
     const none = await read(carol, randomLink());
@@ -108,12 +108,36 @@ describe("the delete page", () => {
     };
     for (const b of [hana, alice]) await refused(b, path);
     for (const p of [randomLink(), "/confirm/x", `/confirm/${v}`]) await refused(carol, p);
-    await addAgent(pool(), w().orgId, "ag-later-blocked", "approved");
-    await addGrant(pool(), "ag-later-blocked", { selector: "groups", actions: ["read", "delete"], effect: "allow" });
-    const theirs = await link(v, w().carol, "ag-later-blocked");
-    await pool().query("update agents set status = 'blocked', return_status = 'approved' where client_id = 'ag-later-blocked'");
-    await refused(carol, theirs);
-    expect(await reads(w().carol)).toBe(before);
+    // The agent that asked needs its grants when the link is opened and when it is confirmed (REQ-AUTHZ-042). It works again when they come back.
+    const agent = "ag-asks";
+    const standing: Parameters<typeof addGrant>[2] = { selector: "groups", actions: ["read", "delete"], effect: "allow" };
+    await addAgent(pool(), w().orgId, agent, "approved");
+    await addGrant(pool(), agent, standing);
+    const theirs = await link(v, w().carol, agent);
+    const sql = (q: string) => () => pool().query(q, [agent]);
+    const undeny = sql("delete from agent_grants where client_id = $1 and effect = 'deny'");
+    const allowGone = sql("delete from agent_grants where client_id = $1 and selector = 'groups'");
+    const deny = (action: string) => () => addGrant(pool(), agent, { selector: "scope", scopeId: fin(), actions: [action], effect: "deny" });
+    for (const [what, away, back] of [
+      ["blocked", sql("update agents set status = 'blocked', return_status = 'approved' where client_id = $1"), sql("update agents set status = 'approved', return_status = null where client_id = $1")],
+      ["set back to New", sql("update agents set status = 'new' where client_id = $1"), sql("update agents set status = 'approved' where client_id = $1")],
+      ["a deny on the place", deny("delete"), undeny],
+      ["a deny of reading there", deny("read"), undeny],
+      ["the allow taken away", allowGone, () => addGrant(pool(), agent, standing)],
+    ] as const) {
+      await away();
+      expect(await read(carol, theirs), `${what}, before opening`).toEqual(none);
+      await back();
+      const shown = await read(carol, theirs);
+      expect(shown.status, `${what}, undone`).toBe(200);
+      await away();
+      expect((await press(carol, theirs, shown.body)).body, `${what}, between page and confirm`).toBe(none.body);
+      await back();
+      expect(await status(v)).toBe("published");
+    }
+    expect((await read(carol, theirs)).status, "nothing used the link up").toBe(200);
+    // The six pages that opened are reads; the refused ones are not.
+    expect(await reads(w().carol)).toBe((before ?? 0) + 6);
     expect([await reads(a.hana), await reads(w().alice)]).toEqual([0, 0]);
     // Another steward of the same place, who may delete the note with a link of their own.
     await pool().query("insert into scope_stewards (scope_id, person_id) select $1, id from persons where person_handle = $2", [fin(), a.erin]);

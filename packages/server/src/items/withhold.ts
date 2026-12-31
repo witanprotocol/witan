@@ -11,7 +11,10 @@ import type { PoolClient } from "pg";
 import { actions, markInProgress, pageActor, withAuditRetries, type ActionId, type AppendedHead, type AuditEntry } from "../audit/index.js";
 import type { PageSession } from "../auth/sessions.js";
 import { failureClass, rlsSettingsOf } from "../authz/context.js";
-import { memberOfScope } from "../authz/pdp.js";
+import type { PageCtx } from "../authz/page.js";
+import { createPdp } from "../authz/pdp.js";
+import { checkDelete, checkVersion, type PepContext } from "../authz/pep.js";
+import type { VersionRef } from "../authz/permit.js";
 import { stewardScopesOf } from "../directory/stewards.js";
 import { windowOpen } from "./approve.js";
 import { finishErase, type EraseDeps } from "./erase.js";
@@ -55,10 +58,8 @@ export interface EraseSharedInput {
   /** The digest of the page the person confirmed on. */
   seen: string;
   session: PageSession;
-  orgId: string;
-  privateScopeId: string;
-  /** The group and org scopes the person may read, as the page's own context found them. */
-  readScopes: readonly string[];
+  /** The page's own request. Only who asks is taken from it: its connection is given back by now, and everything is decided again on the locked rows. */
+  caller: PageCtx;
 }
 
 /**
@@ -104,7 +105,7 @@ export async function eraseSharedVersion(deps: EraseDeps, input: EraseSharedInpu
 type Attempt = { refused: "link" | "not_fresh" | "changed" } | { actionId: ActionId; head: AppendedHead; removeOldWraps: (() => Promise<void>) | undefined };
 
 async function eraseAndWithhold(deps: EraseDeps, input: EraseSharedInput, size: CascadeSize): Promise<Attempt> {
-  const { session, versionId, link } = input;
+  const { session, versionId, link, caller } = input;
   const person = session.handle;
   const floorRead = await deps.audit.beginFloor();
   const actionId = deps.audit.newActionId();
@@ -118,7 +119,7 @@ async function eraseAndWithhold(deps: EraseDeps, input: EraseSharedInput, size: 
       {
         versionId,
         rewrap: false,
-        settings: rlsSettingsOf({ person, ownScope: input.privateScopeId, readScopes: [...input.readScopes], privateReadable: false, stewardScopes: await stewardScopesOf(deps.transition.pool, person, input.orgId) }),
+        settings: rlsSettingsOf({ person, ownScope: caller.privateScopeId, readScopes: [...caller.readScopes], privateReadable: false, stewardScopes: await stewardScopesOf(deps.transition.pool, person, caller.org) }),
         lockAndLoad: async (tx) => {
           const r = (await tx.query<LockedRow & { asked_through: string }>("select * from witan_shared_erase_lock($1, $2, $3)", [versionId, link, deps.clock.now()])).rows[0];
           if (!r) return null;
@@ -126,12 +127,11 @@ async function eraseAndWithhold(deps: EraseDeps, input: EraseSharedInput, size: 
           return sealedRow(r);
         },
         decide: async (tx, row) => {
-          if (row.orgId !== input.orgId || row.scopeKind === "private") return null;
-          // The steward and the member of this moment, and the agent that asked. The writer and the agent the note was written through are not asked about: a bad note
-          // of a blocked agent, or of somebody who left, must be deletable (REQ-TOOL-902).
-          if (!(await stewardScopesOf(tx, person, input.orgId)).includes(row.scopeId)) return null;
-          if (!(await memberOfScope(tx, { id: row.scopeId, kind: row.scopeKind as "group" | "org" }, await deps.directory.facts(person, tx)))) return null;
-          if (!(await agentMayAsk(tx, askedThrough))) return null;
+          if (row.orgId !== caller.org || row.scopeKind === "private") return null;
+          // Both principals of this moment: the person as a member and a steward of the scope, and the agent that asked. The writer and the agent the note was written
+          // through are not asked about: a bad note of a blocked agent, or of somebody who left, must be deletable (REQ-TOOL-902).
+          const now = { ...caller, pdp: createPdp({ db: tx, directory: deps.directory, orgId: caller.org }) };
+          if (!(await mayDeleteThrough(now, askedThrough, row))) return null;
           if (!(await windowOpen(tx, session.id, deps.clock.now()))) {
             refused = "not_fresh";
             return null;
@@ -156,10 +156,10 @@ async function eraseAndWithhold(deps: EraseDeps, input: EraseSharedInput, size: 
   }
 }
 
-/** Whether a link that this agent asked for may be used now. An agent that is not registered any more counts as blocked. */
-export async function agentMayAsk(db: Db, clientId: string): Promise<boolean> {
-  const status = (await db.query<{ status: string }>("select status from agents where client_id = $1", [clientId])).rows[0]?.status;
-  return status !== undefined && status !== "blocked";
+/** What `brain_delete` asks (REQ-AUTHZ-042), for a link that this agent asked for: may this person still delete this version through it? No answer is a no. */
+export async function mayDeleteThrough(c: PepContext, agent: string, v: VersionRef): Promise<boolean> {
+  const through = { ...c, agent };
+  return (await checkVersion(through, v)) !== null && (await checkDelete(through, v));
 }
 
 /** How much the last try had to change. `found` is absent when it ended before the list was complete. */

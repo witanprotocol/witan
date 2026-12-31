@@ -672,6 +672,7 @@ TC-LEAK, TC-POIS, TC-CRYPT and TC-AUD: the delete of a shared note TC-LEAK-117 t
 TC-LEAK, TC-POIS, TC-CRYPT and TC-AUD: the delete of a shared note TC-LEAK-119 a preload opens no delete link
 TC-LEAK, TC-POIS, TC-CRYPT and TC-AUD: the delete of a shared note TC-LEAK-119 proposals [not built yet: the page of a proposal and of a declassification request do not refuse a preload yet]
 TC-LEAK, TC-POIS, TC-CRYPT and TC-AUD: the delete of a shared note TC-POIS-016 deleting a shared note through an agent returns a link, and only a steward's confirm with a fresh sign-in deletes
+TC-LEAK, TC-POIS, TC-CRYPT and TC-AUD: the delete of a shared note TC-POIS-016 fourth run: a deny on the place for the agent that asked ends the link, and it opens again when the deny is removed
 TC-LEAK, TC-POIS, TC-CRYPT and TC-AUD: the delete of a shared note TC-POIS-016 second run: a note of a blocked agent and of a writer who left can be deleted, and the page names who asked
 TC-LEAK, TC-POIS, TC-CRYPT and TC-AUD: the delete of a shared note TC-POIS-016 third run: a link whose agent is blocked by now, another person's link and a used one get the page of a random link, and nothing changes
 TC-LEAK, TC-POIS, TC-CRYPT and TC-AUD: the delete of a shared note TC-POIS-028 delete: an agent without the grant gives a steward nothing to delete, also when it may read there
