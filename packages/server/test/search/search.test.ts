@@ -126,6 +126,8 @@ describe("search: filtering before ranking", () => {
     expect(wholeForms("Don't and/or e.g. follow-up: <https://shop.io/>, anna@x.io. AB-1234 (v1.2) brakes/gears")).toEqual(["shop.io", "anna@x.io", "ab-1234", "v1.2"]);
     // Three words or more joined by hyphens alone are ordinary writing too (review R6).
     expect(wholeForms("up-to-date step-by-step a-t-il PO-2026-0042 INV-2026/0042 v1.2.3 disc-brakes.example.com")).toEqual(["po-2026-0042", "inv-2026/0042", "v1.2.3", "disc-brakes.example.com"]);
+    // The same with the curly apostrophe and the other dashes that phones and word processors type.
+    expect(wholeForms("c’est-à-dire don’t-know-how Mon–Tue–Wed up‑to‑date PO‑2026‑0042 anna-maria.smith@x.io")).toEqual(["po‑2026‑0042", "anna-maria.smith@x.io"]);
   });
 
   // Review R5: a planner that expects few rows joined the keyword half again for every version, so the time grew with the square of their number.

@@ -42,17 +42,17 @@ export const wordsIn = (text: string): string[] => text.match(/[\p{L}\p{N}]+/gu)
 
 /**
  * The addresses and codes of a text or a search, as written: a piece of three words or more, one of two or more with a digit ("AB-1234"), or a domain
- * name. So "don't", "and/or" and "e.g." are not among them, nor is a piece of letters and hyphens alone ("up-to-date", "a-t-il"). Signs at its ends and
+ * name. So "don't", "and/or" and "e.g." are not among them, nor is a piece of letters and dashes alone ("up-to-date", "a-t-il"). Signs at its ends and
  * the scheme of an address are left out, so the full stop after a web address does not make it another one (the database's parser keeps that stop).
  */
 export const wholeForms = (text: string): string[] => {
   const forms = text
     .toLowerCase()
-    .split(/[\s<>()[\]{}"'`|,;*]+/u)
+    .split(/[\s<>()[\]{}"'’`|,;*]+/u)
     .map((piece) => (/[\p{L}\p{N}](?:.*[\p{L}\p{N}])?/su.exec(piece)?.[0] ?? "").replace(/^(?:[a-z][a-z0-9+.-]*:\/\/|mailto:)/, ""))
     .filter((form) => {
       const words = wordsIn(form).length;
-      const marked = (words > 2 && /[^\p{L}\p{M}-]/u.test(form)) || (words === 2 && (/\p{N}/u.test(form) || /\p{L}{2}\.\p{L}{2}/u.test(form)));
+      const marked = (words > 2 && /[^\p{L}\p{M}\p{Pd}]/u.test(form)) || (words === 2 && (/\p{N}/u.test(form) || /\p{L}{2}\.\p{L}{2}/u.test(form)));
       // The database refuses a longer word in a tsvector.
       return marked && Buffer.byteLength(form) <= 2000;
     });
