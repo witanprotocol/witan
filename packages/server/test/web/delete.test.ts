@@ -302,6 +302,7 @@ describe("the delete page", () => {
     await pool().query("update item_versions set body = '\\x00' where id = $1", [v]);
     const page = await read(await a.browserFor(w().carol), await link(v));
     expect(page.body).toContain("<h1>This note cannot be deleted here</h1>");
+    expect(title(page.body)).toBe("Note cannot be deleted");
     expect(page.body).toContain("It cannot be shown now. Tell the person who runs Witan.");
     expect(page.body).not.toContain("Delete for good");
     expect(await status(v)).toBe("published");

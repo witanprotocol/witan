@@ -27,7 +27,7 @@ import { shellFor } from "./shell.js";
 import { csrfOk, issueCsrf } from "./signin.js";
 
 /** One for each state, so that a screen reader says first what happened (WCAG 2.4.2). */
-const TITLES = { ask: "Delete a note", done: "Note deleted", refused: "Link does not work", failed: "Not finished" } as const;
+const TITLES = { ask: "Delete a note", damaged: "Note cannot be deleted", done: "Note deleted", refused: "Link does not work", failed: "Not finished" } as const;
 const DIGEST = /^[0-9a-f]{64}$/;
 const BACK = html`<p><a href="/">Back to the start</a></p>`;
 
@@ -122,7 +122,7 @@ export function registerDeletePage(app: FastifyInstance, deps: ApprovalDeps): vo
         // Recorded and committed before the first byte (REQ-SEC-070 item 5).
         await commitPageReads(ctx, [asked.ref], "content");
       }
-      return sendHtml(reply, notice === CHANGED ? 409 : 200, page(TITLES.ask, view, { shell: await shellFor(reply, session.handle, undefined, csrf) }));
+      return sendHtml(reply, notice === CHANGED ? 409 : 200, page(body && meta ? TITLES.ask : TITLES.damaged, view, { shell: await shellFor(reply, session.handle, undefined, csrf) }));
     } catch (e) {
       if (e instanceof ContextRejected) return refusedPage(reply);
       deps.log?.(`delete page unavailable: ${failureClass(e)}`);
