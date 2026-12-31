@@ -167,9 +167,16 @@ function subjectKey(r: AuditRow, configuration: boolean): string[] | null {
   }
 }
 
+/** What the server did to the versions built on the one that an action concerns. */
+const CAUSED = new Set(["version.withhold", "version.system_reject"]);
+
 /** One entry from all the records of one action, in `seq` order. `canRead` is the viewer's readability of versions and scopes, decided for this page. */
-function buildEntry(rows: readonly AuditRow[], canRead: (ref: { type: "version" | "scope"; id: string }) => boolean): ViewEntry {
-  const first = rows[0] as AuditRow;
+function buildEntry(all: readonly AuditRow[], canRead: (ref: { type: "version" | "scope"; id: string }) => boolean): ViewEntry {
+  const first = all[0] as AuditRow;
+  // Next to another action, a caused one of whose versions the viewer may read none is left out, with its marker and the entry's counts: it would tell that
+  // hidden versions were built on this one (REQ-AUD-051, owner ruling #410). The export has every record.
+  const seen = new Set(all.filter((r) => !CAUSED.has(r.action) || safeRefs(r).some(([type, id]) => type === "version" && canRead({ type, id }))).map((r) => r.action));
+  const rows = seen.size === 0 ? all : all.filter((r) => seen.has(r.action));
   const actions = new Map<string, Omit<ViewAction, "attrs" | "refs"> & { attrMap: Map<string, string[]>; refMap: Map<string, ViewRef> }>();
   const lastKey = new Map<string, string>();
   const refs = new Map<string, ViewRef>();
@@ -223,7 +230,7 @@ function buildEntry(rows: readonly AuditRow[], canRead: (ref: { type: "version" 
     refs: [...refs.values()],
     hasHidden,
   };
-  if (!hasHidden && Object.keys(counts).length > 0) out.counts = counts;
+  if (!hasHidden && rows.length === all.length && Object.keys(counts).length > 0) out.counts = counts;
   return out;
 }
 

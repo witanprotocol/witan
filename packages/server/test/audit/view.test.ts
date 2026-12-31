@@ -208,24 +208,44 @@ describe("the audit view data layer (REQ-AUD-051, REQ-AUTHZ-021, 030, 031 except
     const one = await render(1);
     const three = await render(3);
     expect(normal(three)).toEqual(normal(one));
-    expect(one.actions.map((a) => a.action)).toEqual(["version.rollback", "version.system_reject"]); // each action once, in order of first appearance
-    expect(one.hasHidden).toBe(true);
+    expect(one.actions.map((a) => a.action)).toEqual(["version.rollback"]);
+    expect(one.hasHidden).toBe(true); // the scope that the rollback names itself
   });
 
-  it("a delete whose version.withhold records name a version dave cannot read shows the marker and no withheld count", async () => {
+  // Owner ruling #410: the line would tell the admin that notes they may not see were built on the deleted one.
+  it.each([
+    ["version.withhold", "withheld", {}],
+    ["version.system_reject", "returned", { attrs: { cause: "source_removed" } }],
+  ] as const)("a delete whose %s action names only versions dave cannot read looks as if it had none; one that he can read brings the action and the marker", async (action, role, more) => {
     const id = h.audit.newActionId();
     const [shownV] = await versions(1, { scopeId: w.scopes.org, scopeKind: "org", status: "published", writer: w.alice });
     const [dep] = await versions(1, { scopeId: w.scopes.fin, scopeKind: "group", status: "published", writer: w.alice });
+    const caused = (actionId: typeof id, v: string) =>
+      ({ actionId, action, actor: systemActor(), refs: [...refsOf("version", [v], role), ...(action === "version.system_reject" ? refsOf("scope", [w.scopes.org], "target") : [])], ...more }) as AuditEntry;
     await tick();
     await append([
       { actionId: id, action: "version.delete", actor: actor(w.alice), refs: [...refsOf("version", [shownV!], "deleted"), ...refsOf("scope", [w.scopes.org], "")], counts: { withheld: 1 } },
-      { actionId: id, action: "version.withhold", actor: systemActor(), refs: refsOf("version", [dep!], "withheld") },
+      caused(id, dep!),
     ]);
     const e = byId(await viewAll(dave), id);
-    expect(e.hasHidden).toBe(true);
+    expect(e.actions.map((a) => a.action)).toEqual(["version.delete"]);
+    expect(e.hasHidden).toBe(false);
     expect(e.counts).toBeUndefined();
     expect(JSON.stringify(e)).not.toContain(dep!);
     expect(e.refs.map((r) => r.id).sort()).toEqual([shownV, w.scopes.org].sort());
+
+    const [readable] = await versions(1, { scopeId: w.scopes.org, scopeKind: "org", status: "published", writer: w.alice });
+    await append(caused(id, readable!));
+    const both = byId(await viewAll(dave), id);
+    expect(both.actions.map((a) => a.action)).toEqual(["version.delete", action]);
+    expect(both.hasHidden).toBe(true);
+    expect(JSON.stringify(both)).not.toContain(dep!);
+
+    // Without a record of another action the entry stays: it is all there is.
+    const alone = h.audit.newActionId();
+    await tick();
+    await append(caused(alone, dep!));
+    expect(byId(await viewAll(dave), alone)).toMatchObject({ actions: [{ action }], hasHidden: true });
   });
 
   it("an entry whose every reference is readable shows its counts summed per key (without versions_to_delete) and the status of a restore", async () => {
