@@ -16,11 +16,12 @@ describe("removedSourceWalk", () => {
     const rows = [row("a", "s1"), row("b", "s2", "observed"), row("c", "s3", "chain", "a")];
     expect(ids(removedSourceWalk(rows, new Set()))).toEqual(["a", "b"]);
   });
-  it("passes through a removed member to the entries reached through it, and through a removed chain entry to the next", () => {
+  it("a source behind a removed one is asked for only when it is removed too", () => {
     const rows = [row("a", "s1"), row("c", "s3", "chain", "a"), row("d", "s4", "chain", "c"), row("e", "s5", "chain", "d")];
-    expect(ids(removedSourceWalk(rows, new Set(["a"])))).toEqual(["a", "c"]);
-    expect(ids(removedSourceWalk(rows, new Set(["a", "c"])))).toEqual(["a", "c", "d"]);
-    expect(ids(removedSourceWalk(rows, new Set(["a", "c", "d"])))).toEqual(["a", "c", "d", "e"]);
+    expect(ids(removedSourceWalk(rows, new Set(["a"])))).toEqual(["a"]);
+    expect(ids(removedSourceWalk(rows, new Set(["a", "c"])))).toEqual(["a", "c"]);
+    expect(ids(removedSourceWalk(rows, new Set(["a", "d"])))).toEqual(["a"]); // d is behind c, which is still there
+    expect(ids(removedSourceWalk(rows, new Set(["a", "c", "d", "e"])))).toEqual(["a", "c", "d", "e"]);
   });
   it("a version that is still published or superseded stops the walk (it is checked, not looked through)", () => {
     const rows = [row("a", "s1"), row("c", "s3", "chain", "a"), row("d", "s4", "chain", "c")];

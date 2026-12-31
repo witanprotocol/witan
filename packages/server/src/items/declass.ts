@@ -17,10 +17,10 @@ export interface Reached {
 }
 
 /**
- * The versions the check covers (REQ-SEC-059): every member of the effective source set, and, through every removed version, the entries the snapshot
- * recorded as reached through it, recursively. The walk stops at a version that is still `published` or `superseded` (it is checked, not looked through)
- * and passes through a removed one. A removed version is gone, `withheld` or `erased`; `removed` holds those. Cycles end (each version once), and the
- * depth is bounded by the number of rows, which are finite. Pure: the rows are the snapshot of one version.
+ * The versions the check covers (REQ-SEC-059): every member of the effective source set, and, through every removed version, the removed ones among the
+ * entries the snapshot recorded as reached through it, recursively. A source behind a removed one that is itself still `published` or `superseded` is not
+ * checked: it counts only as a member of the effective source set. A removed version is gone, `withheld` or `erased`; `removed` holds those. Cycles end (each
+ * version once), and the depth is bounded by the number of rows, which are finite. Pure: the rows are the snapshot of one version.
  */
 export function removedSourceWalk(rows: readonly SnapshotRow[], removed: ReadonlySet<string>): Reached[] {
   const out = new Map<string, Reached>();
@@ -37,7 +37,7 @@ export function removedSourceWalk(rows: readonly SnapshotRow[], removed: Readonl
     const node = queue.shift() as string;
     if (expanded.has(node) || !removed.has(node)) continue;
     expanded.add(node);
-    for (const r of rows) if (r.kind === "chain" && r.viaVersionId === node) add(r.versionId, r.recordedScopeId);
+    for (const r of rows) if (r.kind === "chain" && r.viaVersionId === node && removed.has(r.versionId)) add(r.versionId, r.recordedScopeId);
   }
   return [...out.values()];
 }
