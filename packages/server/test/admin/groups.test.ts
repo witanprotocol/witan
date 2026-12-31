@@ -6,12 +6,13 @@ import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { keyForm } from "../../src/accounts/name.js";
 import type { AccountServiceDeps } from "../../src/admin/accounts.js";
-import type { AdminActor, FormToken, GroupId } from "../../src/admin/api.js";
+import type { AdminActor, DraftKey, FormToken, GroupId } from "../../src/admin/api.js";
 import { DraftStore } from "../../src/admin/drafts.js";
 import { issueForm } from "../../src/admin/forms.js";
 import { unseenAlerts } from "../../src/admin/alerts.js";
 import { addMembers, createGroup, deleteGroup, groupDetail, listGroups, memberRef, NEW_GROUP_REF, removeMember, renameGroup } from "../../src/admin/groups.js";
 import { alertsFor, type ShellServiceDeps } from "../../src/admin/overview.js";
+import { buildAdminServices, type AdminServiceDeps } from "../../src/admin/services.js";
 import { settleAlerts } from "../../src/alerts/raise.js";
 import type { PersonHandle } from "../../src/directory/types.js";
 import { NO_WAIT, startFactorWorld, type FactorWorld } from "../helpers/factors.js";
@@ -164,6 +165,12 @@ describe("the groups section", () => {
     const stepped = await addMembers(kept, notFresh, await detailForm(notFresh, id, "group.member_add"), id, { handles: [x], term: "ann" });
     expect(stepped.kind).toBe("stepup");
     expect(kept.drafts.get(notFresh.pageSessionId, stepped.kind === "stepup" ? stepped.draftKey : "", { kind: "group.member_add", objectRef: id })?.input).toEqual({ term: "ann", members: [x] });
+    // #110: they come back while the group is as it was, and not once another admin added someone during the step-up.
+    const refill = async () =>
+      buildAdminServices(kept as unknown as AdminServiceDeps).draft(notFresh, stepped.kind === "stepup" ? stepped.draftKey : ("" as DraftKey), { kind: "group.member_add", objectRef: id, token: await detailForm(notFresh, id, "group.member_add") });
+    expect(await refill()).toEqual({ term: "ann", members: [x] });
+    await addMembers(d, fresh, await detailForm(fresh, id, "group.member_add"), id, { handles: [await w.mkUser(uniq("y"))] });
+    expect(await refill()).toBe("changed");
     expect((await deleteGroup(d, notFresh, await detailForm(notFresh, id, "group.delete"), id)).kind).toBe("stepup");
     const remove = await issueForm(w.k.db.app, notFresh.pageSessionId, "group.member_remove", memberRef(id, m as PersonHandle), {});
     expect(await removeMember(d, notFresh, remove, id, m)).toEqual({ kind: "done", line: "member_removed" });

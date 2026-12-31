@@ -94,6 +94,17 @@ export interface Fault {
 }
 
 /** The raw exports of the stores, for grep checks (crypto cases section 1, Storage access). All are bytes. */
+/** One backup set of `witan backup` (TC-CRYPT-002, 016, 017): each file as it is on disk, and, opened with the backup key, the dump in it and that dump as SQL. */
+export interface BackupSet {
+  items: BackupFile;
+  keyring: BackupFile;
+}
+export interface BackupFile {
+  sealed: Buffer;
+  dump: Buffer;
+  sql: string;
+}
+
 export interface StoreDumps {
   /** `pg_dump` of the item store with `--exclude-schema=search --exclude-schema=readlog` (the documented dump). */
   itemStore: Buffer;
@@ -423,6 +434,8 @@ export interface ServerAdapter {
    * its definition, so the planner statistics of every table, the projection's included, are in the dump.
    */
   dumps(opts?: { physical?: boolean; extraKeyrings?: boolean; statistics?: boolean }): Promise<StoreDumps>;
+  /** Runs the documented backup command (`witan backup`) in the server container, with a key pair of its own, and opens the two files with the image's own tools. */
+  backup(): Promise<BackupSet>;
   /**
    * Storage access to the write-ahead log of the item store's cluster (TC-CRYPT-039): every segment file in `pg_wal` whose name sorts from `from` (a name
    * `pg_walfile_name` printed earlier) to the segment written now, read with `cat` in the database container. A segment the database has removed is not returned.
@@ -462,6 +475,11 @@ export interface ServerAdapter {
   serverNow(): Date;
   /** `GET /__test/limits`: N, M, L, the waits and the lifetimes the throttle was configured with for this run. */
   limits(): Promise<Limits>;
+  /**
+   * `POST /__test/tool-limits` (204): sets the calls one person may make through one agent in the 60 second window of REQ-TOOL-014, or puts the test
+   * build's own high limit back (null). A window begins with its first call.
+   */
+  setToolCallLimit(calls: number | null): Promise<void>;
   /** `GET /__test/agent-texts`: the declared text of each fact about an agent, for each kind of page (TC-AUTH-016, 059). */
   agentTexts(): Promise<AgentTexts>;
   /** `POST /__test/sweep` (204): runs one `guardedSweep` pass with its three guards. */
@@ -1051,6 +1069,30 @@ export class HttpAdapter implements ServerAdapter {
     if (opts.physical) out.physical = await exec(["pg_basebackup", "-U", "witan", "-D", "-", "-Ft", "-X", "fetch", "-c", "fast"]);
     return out;
   }
+  async backup(): Promise<BackupSet> {
+    const app = this.container("WITAN_CONFORMANCE_APP_CONTAINER");
+    const exec = async (args: string[], env: Record<string, string> = {}): Promise<Buffer> =>
+      (await run("docker", ["exec", ...Object.entries(env).flatMap(([k, v]) => ["-e", `${k}=${v}`]), app, ...args], { maxBuffer: 1024 * 1024 * 1024, encoding: "buffer" })).stdout;
+    const dir = (await exec(["mktemp", "-d"])).toString().trim();
+    try {
+      // The key pair is this call's own and only ever opens test data, so it may stay in the test container until the folder goes.
+      const age = `import { readFileSync, writeFileSync } from "node:fs"; const age = await import("/app/node_modules/age-encryption/dist/index.js"); const dir = process.argv[1];`;
+      const recipient = (await exec(["node", "--input-type=module", "-e", `${age} const id = await age.generateIdentity(); writeFileSync(dir + "/key", id); console.log(await age.identityToRecipient(id));`, dir])).toString().trim();
+      await exec(["mkdir", `${dir}/out`]);
+      await exec(["witan", "backup"], { WITAN_BACKUP_DIR: `${dir}/out`, WITAN_BACKUP_RECIPIENT: recipient });
+      const open = async (kind: "items" | "keyring"): Promise<BackupFile> => {
+        const names = (await exec(["ls", `${dir}/out`])).toString().split("\n").filter((n) => n.startsWith(`witan-${kind}-`));
+        if (names.length !== 1) throw new Error(`expected one ${kind} file, found ${names.join(", ")}`);
+        const file = `${dir}/out/${String(names[0])}`;
+        // The first line of the opened file is its header and the last 32 bytes are its tag; the dump is between them.
+        await exec(["node", "--input-type=module", "-e", `${age} const d = new age.Decrypter(); d.addIdentity(readFileSync(dir + "/key", "utf8")); const b = await d.decrypt(readFileSync(process.argv[2])); writeFileSync(dir + "/${kind}.dump", b.subarray(b.indexOf(10) + 1, -32));`, dir, file]);
+        return { sealed: await exec(["cat", file]), dump: await exec(["cat", `${dir}/${kind}.dump`]), sql: (await exec(["pg_restore", "-f", "-", `${dir}/${kind}.dump`])).toString("utf8") };
+      };
+      return { items: await open("items"), keyring: await open("keyring") };
+    } finally {
+      await exec(["rm", "-r", dir]);
+    }
+  }
   async walFilesSince(from: string): Promise<{ name: string; data: Buffer }[]> {
     const db = this.container("WITAN_CONFORMANCE_DB_CONTAINER");
     const segment = /^[0-9A-F]{24}$/;
@@ -1157,6 +1199,9 @@ export class HttpAdapter implements ServerAdapter {
 
   limits(): Promise<Limits> {
     return this.json<Limits>("/__test/limits", "GET");
+  }
+  setToolCallLimit(calls: number | null): Promise<void> {
+    return this.json("/__test/tool-limits", "POST", calls === null ? {} : { callsPerMinute: calls }, 204);
   }
   agentTexts(): Promise<AgentTexts> {
     return this.json<AgentTexts>("/__test/agent-texts", "GET");

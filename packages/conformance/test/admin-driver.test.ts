@@ -27,7 +27,7 @@ describe("admin driver", () => {
     expect(outcomeOf(page("<h1>Use a recovery code</h1>", { path: "/recover", chain: ["/admin", "/recover?notice=admin"] }))).toBe("elsewhere");
     expect(outcomeOf(page("<h1>Your factors</h1>", { path: "/account/factors", chain: ["/admin", "/account/factors?notice=admin"] }))).toBe("elsewhere");
     // REQ-ADM-042: a widening for a weak entry is answered by the warning step, a 200 that saved nothing; the level warning alone is no such step.
-    expect(outcomeOf(page("<h1>Give claude access to every shared scope?</h1><div class=\"warning\"><strong>Warning:</strong> Anything it reads there</div>"))).toBe("confirm");
+    expect(outcomeOf(page("<h1>Give claude access to shared scopes?</h1><div class=\"warning\"><strong>Warning:</strong> another program</div>"))).toBe("confirm");
     expect(outcomeOf(page("<h1>No administrator would have a working second factor</h1>"))).toBe("confirm");
     expect(outcomeOf(page("<div class=\"warning\"><strong>Warning:</strong> this agent sends people back to x</div><p>Access saved.</p>"))).toBe("ok");
   });

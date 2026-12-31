@@ -42,7 +42,8 @@ export function crypt035Cases(a: ServerAdapter, w: World): void {
   const markerCount = (): Promise<number> => count("keyring", "select count(*) from sealed_directory_marker");
   const state = async (): Promise<{ item: string; keyring: string }> => {
     const d = await a.dumps();
-    return { item: d.itemStore.toString("latin1"), keyring: d.keyring.toString("latin1") };
+    // Without the counts of tool calls, which the server saves every few seconds and at shutdown (REQ-TOOL-014).
+    return { item: withoutTable(d.itemStore, "tool_call_counts").toString("latin1"), keyring: d.keyring.toString("latin1") };
   };
   /** The dumps without the data rows of the audit records, the integrity alerts and the keyring's chain floor and key log: the one alert of a refused upgrade may append to them, and every start logs the unwrap of its keys (a start-up entry, not a change of the upgrade). */
   /** A refused start or restore writes no key log entry of the upgrade: the log is compared without the unwraps every start logs, so this is the check for the entries the refused upgrade itself would write. */

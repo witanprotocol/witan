@@ -97,6 +97,7 @@ export const FIELD_ERROR_KEYS = [
   "name_too_long",
   "name_taken",
   "group_name_taken",
+  "group_gone",
   "scope_name_taken",
   "name_reserved",
   "window_range",
@@ -111,6 +112,13 @@ export type FieldErrorKey = (typeof FIELD_ERROR_KEYS)[number];
 /** A warning step before a save (REQ-ADM-042 for `a3_a4_widening`, REQ-PRIN-031 item 4 for `no_admin_factor`). */
 export const WARNING_KEYS = ["a3_a4_widening", "no_admin_factor"] as const;
 export type WarningKey = (typeof WARNING_KEYS)[number];
+/** What a save opens on shared scopes, from the stored access and the result of the save: every new allow, and every deny it removes. */
+export interface SharedWidening {
+  allowed: GrantCell[];
+  noLongerDenied: GrantCell[];
+}
+/** A warning with what its page must list. */
+export type Warned = { warning: "no_admin_factor" } | { warning: "a3_a4_widening"; shared: SharedWidening };
 
 /** The fields a field error can name. */
 export const FIELD_NAMES = ["name", "group_name", "description", "reason", "reset_tick", "window_hours", "heads", "term", "people"] as const;
@@ -129,8 +137,6 @@ export interface KeptChoices {
   readonly access?: AccessOption;
   readonly cells?: readonly GrantSetting[];
   readonly giveAgain?: readonly GrantCell[];
-  /** What the approval form's starting values came from when its draft was kept (`startBasis`); the draft is shown again only while it is unchanged. */
-  readonly basis?: readonly string[];
 }
 
 /** The admin's own entries, given back to the page after a field error or a step-up so it can show them again. Never a secret (REQ-ADM-005 item 2). */
@@ -192,8 +198,8 @@ export type AdminResult<T = undefined> =
   | { kind: "held"; until: string }
   /** No active second factor: the fixed "Add a second factor first" page. */
   | { kind: "no_factor" }
-  /** A warning step; the second POST uses the new single-use token and everything is computed again at commit (Kai M9). */
-  | { kind: "confirm"; warning: WarningKey; token: FormToken }
+  /** A warning step; the second POST uses the new single-use token and everything is computed again at commit (Kai M9). `draftKey` keeps the input for the way back to the form. */
+  | ({ kind: "confirm"; token: FormToken; draftKey: DraftKey } & Warned)
   | { kind: "invalid"; fields: Partial<Record<FieldName, FieldErrorKey>>; input: KeptInput }
   /** The object changed since the form was shown, or the form was already sent (REQ-SEC-049). The page shows the object's current state. */
   | { kind: "stale"; why: "changed" | "used"; current?: unknown }
@@ -674,8 +680,16 @@ export interface AdminServices {
     rotate(actor: AdminActor, token: FormToken, input: { reason: SigningKeyReason | null }): Promise<AdminResult>;
     revoke(actor: AdminActor, token: FormToken, keyId: SigningKeyId, input: { reason: SigningKeyReason | null }): Promise<AdminResult>;
   };
-  /** The values a step-up kept for this form (its kind and object), or null when none, expired or kept for another form (REQ-ADM-005, Task 3). */
-  draft(actor: AdminActor, key: DraftKey, form: { kind: FormKind; objectRef: string }): Promise<KeptInput | null>;
+  /**
+   * The values a step-up kept for this form (its kind and object), or null when none, expired or kept for another form (REQ-ADM-005, Task 3). `changed`: the
+   * object is no longer in the state they were submitted in, by what `token`, the form token the page is about to show, is bound to (item 6).
+   */
+  draft(actor: AdminActor, key: DraftKey, form: { kind: FormKind; objectRef: string; token: FormToken | undefined }): Promise<KeptInput | "changed" | null>;
+  /**
+   * Whether the object of a form shown again with a field error changed since `posted`, the token it was submitted with, was issued: by what that one and
+   * `token`, the one the page would show, are bound to; the submission is then stale (REQ-SEC-049). True too when `posted` is no token of this form, unless the form is bound to nothing.
+   */
+  moved(actor: AdminActor, form: { kind: FormKind; objectRef: string; token: FormToken; posted: FormToken }): Promise<boolean>;
 }
 
 // ---- The setup page service (Task 7; the page is track B) ---------------------------------------------------------------------------------------
@@ -760,6 +774,7 @@ export const ADMIN_METHODS = [
   "keys.rotate",
   "keys.revoke",
   "draft",
+  "moved",
 ] as const;
 
 /** The dotted method paths of `AdminServices`, computed from the type, so `ADMIN_METHODS` cannot drift from it. */

@@ -27,7 +27,7 @@ export function act<T = undefined>(d: AccountAdminDeps, actor: AdminActor, token
   const draft = o.draft;
   const store = d.drafts;
   // A draft the store cannot keep (too large, too many) comes back as a key that names none, so the form after the step-up says its entries were not kept.
-  const keep = store && draft ? { draft: () => store.keep(actor.pageSessionId, kind, objectRef, draft) ?? LOST_DRAFT_KEY } : {};
+  const keep = store && draft ? { draft: (bound: Bound) => store.keep(actor.pageSessionId, kind, objectRef, draft, bound) ?? LOST_DRAFT_KEY } : {};
   return runAdminAction<T>(d, actor, token, kind, objectRef, { locks: { org: o.org, ...(o.names ? { names: true as const } : {}) }, ...(o.target ? { target: o.target } : {}), ...(o.check ? { check: o.check } : {}), ...(o.widens ? { widens: o.widens } : {}), ...keep }, body);
 }
 

@@ -100,6 +100,63 @@ describe("brain_withdraw", () => {
     expect((await a.stateOf(id)).status).toBe("pending");
   });
 
+  it("an item store that fails after the checks is unavailable and logged, never not_found: the note is still pending", async () => {
+    const id = await a.proposal();
+    await pool().query("revoke select on version_citations from witan_app");
+    const from = a.e.logs.length;
+    try {
+      expect(await withdraw({ item_id: id })).toEqual(UNAVAILABLE);
+    } finally {
+      await pool().query("grant select on version_citations to witan_app");
+    }
+    expect(a.e.logs.slice(from)).toContain("brain_withdraw unavailable before the transition: db_42501");
+    expect((await a.stateOf(id)).status).toBe("pending");
+  });
+
+  // Another agent of the writer acts between the checks of the first call and its change: that call takes back only the proposal it checked.
+  describe("when the writer's other agent gets there first", () => {
+    const meanwhile = async (id: string) => itemOf(await withdraw({ item_id: id }, a.e.w.alice, "ag-brand-new"));
+    const proposeToOrg = async (id: string) => expect((await a.e.call("brain_propose", { item_id: id, target_scope_id: a.e.w.scopes.org }, { person: a.e.w.alice })).isError).toBe(false);
+    /** A call whose `method` of `part` runs `other` once before it goes on. */
+    const interrupted = (part: "audit" | "ring", method: "beginFloor" | "getDataKey", other: () => Promise<unknown>, id: string) => {
+      const d = a.e.depsFor();
+      let done = false;
+      const proxy = new Proxy(d[part] as object, {
+        get: (t, p) => {
+          const member: unknown = Reflect.get(t, p);
+          if (typeof member !== "function") return member;
+          return async (...args: unknown[]) => {
+            if (p === method && !done) {
+              done = true;
+              await other();
+            }
+            return (member as (...x: unknown[]) => unknown).apply(t, args);
+          };
+        },
+      });
+      return brainWithdraw({ ...d, [part]: proxy }, a.e.token(a.e.w.alice), { item_id: id });
+    };
+
+    it.each([
+      ["between the checks and the change", "audit", "beginFloor"],
+      ["before the content is opened", "ring", "getDataKey"],
+    ] as const)("withdrawn and proposed again %s: invalid_state, and the new proposal stays pending", async (_when, part, method) => {
+      const id = await a.proposal();
+      const out = await interrupted(part, method, async () => {
+        await meanwhile(id);
+        await proposeToOrg(id);
+      }, id);
+      expect(out).toEqual(INVALID_STATE);
+      expect(await a.stateOf(id)).toMatchObject({ status: "pending", target_scope_id: a.e.w.scopes.org });
+    });
+
+    it("only withdrawn before the content is opened: invalid_state, not not_found", async () => {
+      const id = await a.proposal();
+      expect(await interrupted("ring", "getDataKey", () => meanwhile(id), id)).toEqual(INVALID_STATE);
+      expect((await a.stateOf(id)).status).toBe("private");
+    });
+  });
+
   describe("a version that does not open (REQ-WRT-029 item 2, REQ-TOOL-121)", () => {
     const damageContent = (id: string) => pool().query("update item_versions set body = set_byte(body, length(body) - 1, get_byte(body, length(body) - 1) # 1) where id = $1", [id]);
     const reads = async (id: string) => (await pool().query("select 1 from readlog.entries where version_id = $1", [id])).rows.length;

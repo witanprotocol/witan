@@ -34,12 +34,12 @@ export interface AccountAdminDeps extends RunDeps {
   ring: KeyringStore;
   keys: KeyService;
   /** Keeps the request's input across a step-up (REQ-ADM-005); absent: the step-up keeps nothing. */
-  drafts?: { keep(sessionId: string, kind: FormKind, objectRef: string, input: DraftInput): DraftKey | null };
+  drafts?: { keep(sessionId: string, kind: FormKind, objectRef: string, input: DraftInput, bound: Bound): DraftKey | null };
 }
 
 const who = (actor: AdminActor) => pageActor({ handle: actor.handle, kind: "full" });
 const draftOf = (d: AccountAdminDeps, actor: AdminActor, kind: FormKind, ref: string, input: DraftInput) =>
-  d.drafts ? { draft: () => d.drafts?.keep(actor.pageSessionId, kind, ref, input) ?? LOST_DRAFT_KEY } : {};
+  d.drafts ? { draft: (bound: Bound) => d.drafts?.keep(actor.pageSessionId, kind, ref, input, bound) ?? LOST_DRAFT_KEY } : {};
 
 /** Creates a member account with no password and a setup code (REQ-PRIN-029 items 1 and 2). */
 export async function createAccount(d: AccountAdminDeps, actor: AdminActor, token: FormToken, input: { name: string; groups: GroupId[] }): Promise<AdminResult<SetupCodeIssued>> {

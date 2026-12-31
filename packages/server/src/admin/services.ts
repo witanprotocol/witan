@@ -24,6 +24,7 @@ import type { Sessions } from "../auth/sessions.js";
 import { resolveAdminAccess } from "./actor.js";
 import { markAlertSeen } from "./alerts.js";
 import type { DraftStore } from "./drafts.js";
+import { sameState } from "./commit.js";
 import { formTarget } from "./forms.js";
 import { alertsFor, banners, changeStatus, overview, type ShellServiceDeps } from "./overview.js";
 import { cancelAccountSetupCode, createAccount, CREATE_FORM_REF, reissueSetupCode } from "./accounts-create.js";
@@ -61,7 +62,18 @@ export function buildAdminServices(d: AdminServiceDeps): AdminServices {
   s.alerts.list = (actor) => alertsFor(d, actor);
   s.alerts.markSeen = async (actor, id: AlertId) =>
     (await markAlertSeen(d.pool, actor.handle, id)) ? { kind: "done", line: "alert_seen" } : { kind: "stale", why: "changed" };
-  s.draft = async (actor, key, form): Promise<KeptInput | null> => d.drafts?.get(actor.pageSessionId, key, form)?.input ?? null;
+  // REQ-ADM-005 item 6, for every form: the page's new token is bound to the object as the page shows it, so a draft submitted in another state is not given back.
+  s.draft = async (actor, key, form): Promise<KeptInput | "changed" | null> => {
+    const kept = d.drafts?.get(actor.pageSessionId, key, form);
+    if (!kept) return null;
+    const shown = form.token === undefined ? null : await formTarget(d.pool, actor.pageSessionId, form.token);
+    return shown?.kind === form.kind && shown.objectRef === form.objectRef && sameState(form.kind, kept.bound, shown.bound) ? kept.input : "changed";
+  };
+  s.moved = async (actor, form) => {
+    const [shown, posted] = await Promise.all([formTarget(d.pool, actor.pageSessionId, form.token), formTarget(d.pool, actor.pageSessionId, form.posted)]);
+    const own = posted?.kind === form.kind && posted.objectRef === form.objectRef ? posted.bound : {};
+    return !sameState(form.kind, own, shown?.bound ?? {});
+  };
   /**
    * REQ-ADM-005 item 1: the submit of a form that keeps a draft discards that form's drafts first, whatever the outcome, but only when the token is this
    * page session's token for that same form (kind and object): a refused submit carrying another form's token drops nothing (Rex).

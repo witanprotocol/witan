@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { settleAlerts } from "../src/alerts/raise.js";
 import { takeRestoreLock } from "../src/audit/serving-lock.js";
 import { createServer } from "../src/bootstrap.js";
 import { OffsetClock } from "../src/clock.js";
@@ -74,6 +75,19 @@ describe("createServer startup", () => {
       await srv.app.close();
       await srv.pool.end();
     }
+  });
+
+  it("a restart keeps the counts of the limit on tool calls (REQ-TOOL-014)", async () => {
+    const e = { ...env(container.getConnectionUri()), WITAN_TOOL_CALLS_PER_MINUTE: "2" };
+    const who = { handle: "ph_restart", clientId: "c" };
+    const one = await createServer(e, new OffsetClock(), { log: () => undefined });
+    expect(one.toolLimiter.take(who, ["brain_get", "brain_get"])).toBeNull();
+    await one.app.close();
+    await one.pool.end();
+    const two = await createServer(e, new OffsetClock(), { log: () => undefined });
+    expect(two.toolLimiter.take(who, ["brain_get"])).toBeGreaterThan(0);
+    await two.app.close();
+    await two.pool.end();
   });
 
   it("warns at startup when no trusted proxy is set, and says nothing when one is (fix round 1, item 10, Sol 1)", async () => {
@@ -168,7 +182,9 @@ describe("createServer startup", () => {
     await runSetup(owner, { admin: "ana", password: "a long enough passphrase" }, { cfg: srv.cfg, clock, log: () => undefined });
     await owner.end();
     // No tick is called here: the server's own timer finds the key within a few seconds, not at the 30 second tick (final review Q1).
-    await vi.waitFor(() => expect(srv.keys.setupPending()).toBe(false), { timeout: 8000, interval: 250 });
+    // The signer is made a moment after setup is no longer pending, so the test waits for the key itself.
+    await vi.waitFor(() => expect(() => srv.signer.currentKid()).not.toThrow(), { timeout: 8000, interval: 250 });
+    expect(srv.keys.setupPending()).toBe(false);
     expect(srv.keys.serving()).toBe(true);
     expect((await srv.app.inject({ method: "GET", url: "/signin" })).body).not.toContain("Setup is pending");
     const jws = await srv.signer.sign({}, { sub: "x" });
@@ -221,6 +237,7 @@ describe("createServer startup", () => {
       const again = await createServer(env(container.getConnectionUri()), new OffsetClock(), { log: (m) => lines.push(m) });
       await again.verifier.idle();
       expect(again.verifier.last()?.result).toMatchObject({ result: "broken", first_failure: { seq: 1, reason: "mac_mismatch" } });
+      await settleAlerts(again.pool); // The alert is written in the background.
       const alerts = await owner.query<{ seq: string }>("select subject as seq from integrity_alerts where kind = 'audit_chain' and subject_type = 'audit_seq'");
       expect(alerts.rows.map((r) => r.seq)).toContain("1");
       await again.app.close();

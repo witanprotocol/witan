@@ -31,7 +31,14 @@ export const POSTGRES_SAFE_FLAGS = [
  * read the container log and prove that no entry value or row is ever printed by an error message (REQ-CRYPT-111 item 2, Cass N4 and N10).
  */
 export async function startPostgres(hostPort?: number, opts: { verboseLog?: boolean; image?: string } = {}): Promise<StartedPostgreSqlContainer> {
-  const base = new PostgreSqlContainer(opts.image ?? PGVECTOR_IMAGE);
+  // Testcontainers stops its own check after 1 second and leaves `pg_isready` (which waits up to 3) behind as a child of PostgreSQL, which then takes its
+  // error exit for a crash and restarts (#200). So the check gets more time than `pg_isready` can take.
+  const base = new PostgreSqlContainer(opts.image ?? PGVECTOR_IMAGE).withHealthCheck({
+    test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U test -d test"],
+    interval: 250,
+    timeout: 10_000,
+    retries: 1000,
+  });
   const c = opts.verboseLog ? base : base.withCommand(["postgres", ...POSTGRES_SAFE_FLAGS.flatMap((f) => ["-c", f])]);
   // A fixed host port survives `docker kill` and `docker start`, so a crash test can reconnect to the same address.
   return (hostPort === undefined ? c : c.withExposedPorts({ container: 5432, host: hostPort })).start();
