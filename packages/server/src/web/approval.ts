@@ -99,29 +99,32 @@ const SELF_TEXT = "You wrote this. No one else will review it.";
 const SOURCE_KINDS: Record<string, string> = { observed: "Read by the agent before writing", cited: "Cited by the writer" };
 
 /**
- * An agent as a person sees it on the queue line, the agent filter and the version page (REQ-PRIN-013, REQ-WRT-021). For a metadata document client, what
+ * An agent as a person sees it on the queue line, the agent filter and the version page (REQ-PRIN-013, REQ-WRT-021). The registry's `registration` decides
+ * whose name it is, never the shape of the client ID: only a pre-registered client's name was given by an administrator; any other value, or none (a client
+ * the registry does not hold), makes it the agent's own choice (#128). For a metadata document client, what
  * the server knows comes first: the host of its client ID (taken from the version, so not self-asserted) and the return hosts its registry entry holds. The
  * name it chose follows, quoted, so it cannot pass for the server's own notes (Kai R1); with no name, its client ID follows instead, never "unnamed" and
- * never its host alone as a name (Uma M1). A pre-registered client's name was given by an administrator and stays first: "Name (registered with this server)".
+ * never its host alone as a name (Uma M1). Any other client whose name is its own choice is known by its client ID in place of the host. A pre-registered client's name was given by an administrator and stays first: "Name (registered with this server)".
  * At A3 and A4 the server's part also carries `warning` (REQ-PRIN-013), before the chosen name; the name is always last, with only the closing quote after it.
  * The queue passes none: it shows the warning as a block of its own. `known` is the server's part, `chosen` the name the agent chose or null.
  */
-function agentParts(clientId: string, name: string | null, redirectHosts: readonly string[], warning: string | null): { known: string; chosen: string | null } {
+function agentParts(clientId: string, registration: string | null, name: string | null, redirectHosts: readonly string[], warning: string | null): { known: string; chosen: string | null } {
   const warned = (s: string): string => (warning === null ? s : `${s}, ${warning}`);
   // An https return host is shown without its scheme, with its port where not the default; another scheme stays visible (as on the admin page).
   const returns = redirectHosts.length > 0 ? `returns to ${redirectHosts.map((h) => h.replace(/^https:\/\//, "")).join(", ")}` : null;
-  if (!clientId.startsWith("https://")) {
+  if (registration === "pre_registered") {
     const notes = [name === null ? "gave no name" : null, "registered with this server", returns].filter((n) => n !== null);
     return { known: warned(`${name ?? clientId} (${notes.join("; ")})`), chosen: null };
   }
-  let host = clientId;
+  let host: string | null = null;
   try {
-    host = new URL(clientId).host;
+    if (clientId.startsWith("https://")) host = new URL(clientId).host;
   } catch {
     // shown as the whole client ID
   }
-  const known = warned(returns === null ? host : `${host} (${returns})`);
-  return name === null ? { known: `${known}, gave no name; client ID ${clientId}`, chosen: null } : { known, chosen: name };
+  const identity = host ?? `client ID ${clientId}`;
+  const known = warned(returns === null ? identity : `${identity} (${returns})`);
+  return name === null ? { known: `${known}, gave no name${host === null ? "" : `; client ID ${clientId}`}`, chosen: null } : { known, chosen: name };
 }
 
 /**
@@ -130,8 +133,8 @@ function agentParts(clientId: string, name: string | null, redirectHosts: readon
  * boundary, with or without the stylesheet. The field keeps the host (REQ-PRIN-013 item 1). The queue passes no warning: it shows the warning as a block of
  * its own, at the head of the entry.
  */
-function agentRowHtml(show: (s: string) => Html, clientId: string, name: string | null, redirectHosts: readonly string[], warning: string | null): Html {
-  const parts = agentParts(clientId, name, redirectHosts, warning);
+function agentRowHtml(show: (s: string) => Html, clientId: string, registration: string | null, name: string | null, redirectHosts: readonly string[], warning: string | null): Html {
+  const parts = agentParts(clientId, registration, name, redirectHosts, warning);
   return parts.chosen === null ? show(parts.known) : html`${show(parts.known)}${nameBlock(show(parts.chosen))}`;
 }
 
@@ -139,8 +142,8 @@ function agentRowHtml(show: (s: string) => Html, clientId: string, name: string 
 const levelChip = (show: (s: string) => Html, level: string): Html => html`<strong class="level${/^A[1-4]$/.test(level) ? ` ${level.toLowerCase()}` : ""}">${show(level)}</strong>`;
 
 /** The agent in a filter option, which holds text only: the chosen name quoted. */
-function agentOption(clientId: string, name: string | null, redirectHosts: readonly string[], level: string | null): string {
-  const { known, chosen } = agentParts(clientId, name, redirectHosts, warningFor(level));
+function agentOption(clientId: string, registration: string, name: string | null, redirectHosts: readonly string[], level: string | null): string {
+  const { known, chosen } = agentParts(clientId, registration, name, redirectHosts, warningFor(level));
   return chosen === null ? known : `${known}, calls itself "${chosen}"`;
 }
 
@@ -175,7 +178,7 @@ export function registerApprovals(app: FastifyInstance, deps: ApprovalDeps): voi
   // a total from the permitted set without opening anything; filters by scope, agent and order drawn only from the permitted set; a sealed cursor bound to
   // the page session and the filters.
 
-  type QueueRow = { id: string; scope_id: string; status: string; writer_handle: string; target_scope_id: string; agent_client_id: string | null; agent_name: string | null; agent_level: string | null; current_level: string | null; redirect_hosts: string[] | null; t: string; created_at: Date };
+  type QueueRow = { id: string; scope_id: string; status: string; writer_handle: string; target_scope_id: string; agent_client_id: string | null; agent_name: string | null; agent_level: string | null; current_level: string | null; registration: string | null; redirect_hosts: string[] | null; t: string; created_at: Date };
   type Filters = { scope: string | null; agent: string | null; order: "oldest" | "newest" };
 
   /** The permitted set as SQL, with its parameters from $1: proposals ready for review in a scope the person stewards effectively, then the filters. */
@@ -226,9 +229,9 @@ export function registerApprovals(app: FastifyInstance, deps: ApprovalDeps): voi
       const all = permitted(ctx, f, false);
       if (f.scope !== null && !ctx.stewardScopes.includes(f.scope)) return notFoundPage(reply);
       const agents = (
-        await ctx.client.query<{ ref: string; client_id: string; redirect_hosts: string[]; name: string | null; level: string }>(
-          `select a.ref, a.client_id, a.redirect_hosts, min(v.agent_name) as name, a.level from item_versions v join agents a on a.client_id = v.agent_client_id
-            where ${all.where} group by a.ref, a.client_id, a.redirect_hosts, a.level order by 4, 1`,
+        await ctx.client.query<{ ref: string; client_id: string; redirect_hosts: string[]; name: string | null; level: string; registration: string }>(
+          `select a.ref, a.client_id, a.redirect_hosts, min(v.agent_name) as name, a.level, a.registration from item_versions v join agents a on a.client_id = v.agent_client_id
+            where ${all.where} group by a.ref, a.client_id, a.redirect_hosts, a.level, a.registration order by 4, 1`,
           all.params,
         )
       ).rows;
@@ -272,6 +275,7 @@ export function registerApprovals(app: FastifyInstance, deps: ApprovalDeps): voi
               `select v.id, v.scope_id, v.status, v.writer_handle, v.target_scope_id, v.agent_client_id, v.agent_name, v.agent_level, v.created_at,
                       (select a.redirect_hosts from agents a where a.client_id = v.agent_client_id) as redirect_hosts,
                       (select a.level from agents a where a.client_id = v.agent_client_id) as current_level,
+                      (select a.registration from agents a where a.client_id = v.agent_client_id) as registration,
                       to_char(v.created_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US') as t
                  from item_versions v where ${where} order by v.created_at ${dirSql}, v.id ${dirSql} limit $${params.length}`,
               params,
@@ -316,7 +320,7 @@ export function registerApprovals(app: FastifyInstance, deps: ApprovalDeps): voi
         // Heading navigation skips the block above the heading, so the heading carries the signal too: a hidden prefix, outside the link, so the link name stays the title.
         const key = r.agent_client_id !== null ? warnKey(level) : null;
         // The server's part (a level chip, "through", the host and where it returns to), then the name the agent chose in a block of its own, last.
-        const parts = r.agent_client_id !== null ? agentParts(r.agent_client_id, r.agent_name, r.redirect_hosts ?? [], null) : null;
+        const parts = r.agent_client_id !== null ? agentParts(r.agent_client_id, r.registration, r.agent_name, r.redirect_hosts ?? [], null) : null;
         const agent =
           parts === null
             ? ""
@@ -326,7 +330,7 @@ export function registerApprovals(app: FastifyInstance, deps: ApprovalDeps): voi
       const option = (value: string, label: Html | string, current: string | null) => html`<option value="${value}"${value === (current ?? "") ? html` selected` : ""}>${label}</option>`;
       const filterForm = html`<form method="get" action="/approvals" class="filters">
 <div class="field"><label for="f-scope">Scope</label> <select id="f-scope" name="scope">${option("", "All my scopes", f.scope)}${ctx.stewardScopes.map((s) => option(s, show(names.get(s) ?? "a scope"), f.scope))}</select></div>
-<div class="field"><label for="f-agent">Agent</label> <select id="f-agent" name="agent">${option("", "All agents", f.agent)}${agents.map((x) => option(x.ref, show(agentOption(x.client_id, x.name, x.redirect_hosts, x.level)), f.agent))}</select></div>
+<div class="field"><label for="f-agent">Agent</label> <select id="f-agent" name="agent">${option("", "All agents", f.agent)}${agents.map((x) => option(x.ref, show(agentOption(x.client_id, x.registration, x.name, x.redirect_hosts, x.level)), f.agent))}</select></div>
 <div class="field"><label for="f-order">Order</label> <select id="f-order" name="order">${option("oldest", "Oldest first", f.order)}${option("newest", "Newest first", f.order)}</select></div>
 <button type="submit" class="secondary">Show</button>
 </form>`;
@@ -410,7 +414,7 @@ ${requests.map((r) => html`<li><a href="${declassPath(r.id)}">Content of <bdi>${
     // By display name where the record holds one, always with the account name, labelled as the sign-in name (REQ-WRT-021, decision #386).
     const writer = opened.kind === "ok" ? opened.record : undefined;
     const entry = meta.agentClientId
-      ? (await q<{ status: string; redirect_hosts: string[]; level: string }>("select status, redirect_hosts, level from agents where client_id = $1", [meta.agentClientId])).rows[0]
+      ? (await q<{ status: string; registration: string; redirect_hosts: string[]; level: string }>("select status, registration, redirect_hosts, level from agents where client_id = $1", [meta.agentClientId])).rows[0]
       : undefined;
     const agent = entry?.status;
     const names = await openScopeNames(tools.keys, ctx.client, meta.targetScopeId ? [meta.targetScopeId] : []);
@@ -441,7 +445,7 @@ ${requests.map((r) => html`<li><a href="${declassPath(r.id)}">Content of <bdi>${
     const agentLine =
       meta.agentClientId === null
         ? html`<dd>None: written by a person.</dd>`
-        : html`<dd>${agentRowHtml(show, meta.agentClientId, meta.agentName, entry?.redirect_hosts ?? [], warningFor(worseLevel(meta.agentLevel, entry?.level), meta.agentLevel))}</dd>`;
+        : html`<dd>${agentRowHtml(show, meta.agentClientId, entry?.registration ?? null, meta.agentName, entry?.redirect_hosts ?? [], warningFor(worseLevel(meta.agentLevel, entry?.level), meta.agentLevel))}</dd>`;
     // The level and the status are rows of their own and come before the Agent field, and the Agent field is the last fact, so no level or status in a name the agent chose sits above or beside the true ones (REQ-PRIN-013).
     // The level is a chip, then the server's words for it; at A3 and A4 the row wears the warning colour.
     const levelText = (l: string | null): Html => {
