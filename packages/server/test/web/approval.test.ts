@@ -158,11 +158,11 @@ describe("the approval page", () => {
     });
 
     it("names an agent by what the server knows first (hosts, a warning at A3 and A4), and a metadata document client's chosen name last, quoted and in its own element, on the queue line, the agent filter and the version page (REQ-PRIN-013, REQ-WRT-021)", async () => {
-      const add = (clientId: string, name: string | null, hosts: string[], level: string, status = "approved") =>
+      const add = (clientId: string, name: string | null, hosts: string[], level: string, status = "approved", registration = clientId.startsWith("https://") ? "client_id_metadata" : "pre_registered") =>
         pool().query(
-          `insert into agents (client_id, org_id, registration, auth_method, redirect_hosts, level, status, client_name) values ($1, $2, case when $1 like 'https://%' then 'client_id_metadata' else 'pre_registered' end, 'none', $3, $5, $6, $4)
+          `insert into agents (client_id, org_id, registration, auth_method, redirect_hosts, level, status, client_name) values ($1, $2, $7, 'none', $3, $5, $6, $4)
            on conflict (client_id) do update set redirect_hosts = excluded.redirect_hosts, client_name = excluded.client_name, level = excluded.level, status = excluded.status`,
-          [clientId, a.e.w.orgId, hosts, name, level, status],
+          [clientId, a.e.w.orgId, hosts, name, level, status, registration],
         );
       const mimic = "Claude (registered with this server)";
       const forged = 'Claude" (A1: proved its identity with a key or secret; status now: approved)';
@@ -187,7 +187,7 @@ describe("the approval page", () => {
       };
       const worse = (x: string, y: string) => (["A4", "A3", "A2", "A1"].find((l) => l === x || l === y) ?? x);
       // key: [client ID, chosen name or null, return hosts, level on the version, level in the registry now, the text a person reads for a given level]
-      type Case = { id: string; name: string | null; hosts: string[]; written: string; now: string; status?: string; text: (w: string) => string };
+      type Case = { id: string; name: string | null; hosts: string[]; written: string; now: string; status?: string; registration?: string; text: (w: string) => string };
       const cases: Record<string, Case> = {
         named: { id: "https://evil.example/m.json", name: "Claude", hosts: ["https://app.evil.example", "http://127.0.0.1:4000"], written: "A2", now: "A2", text: (w) => `evil.example (returns to app.evil.example, http://127.0.0.1:4000)${w}, calls itself "Claude"` },
         nameless: { id: "https://bare.example:8443/c.json", name: null, hosts: ["https://bare.example:8443"], written: "A2", now: "A2", text: (w) => `bare.example:8443 (returns to bare.example:8443)${w}, gave no name; client ID https://bare.example:8443/c.json` },
@@ -204,9 +204,12 @@ describe("the approval page", () => {
       // public client with an https redirect is A4 too and gets the same words as every other A4 route.
       cases.driftUp = { id: "https://driftup.example/m.json", name: "Claude", hosts: ["https://driftup.example"], written: "A2", now: "A4", status: "new", text: (w) => `driftup.example (returns to driftup.example)${w}, calls itself "Claude"` };
       cases.regA4 = { id: "reg-a4-client", name: "Reg Agent", hosts: ["https://app.reg.example"], written: "A4", now: "A4", text: (w) => `Reg Agent (registered with this server; returns to app.reg.example)${w}` };
+      // #128: the registration decides whose name it is, not the shape of the client ID. A client that registered itself has a server-issued ID that is no URL.
+      cases.dynamic = { id: "dyn-7f3a", name: mimic, hosts: ["https://app.dyn.example"], written: "A4", now: "A4", registration: "dynamic", text: (w) => `client ID dyn-7f3a (returns to app.dyn.example)${w}, calls itself "${mimic}"` };
+      cases.dynamicNameless = { id: "dyn-91bc", name: null, hosts: ["https://app.dyn.example"], written: "A4", now: "A4", registration: "dynamic", text: (w) => `client ID dyn-91bc (returns to app.dyn.example)${w}, gave no name` };
       const ids: Record<string, string> = {};
       for (const [k, c] of Object.entries(cases)) {
-        await add(c.id, c.name, c.hosts, c.now, c.status);
+        await add(c.id, c.name, c.hosts, c.now, c.status, c.registration);
         ids[k] = await a.proposal({ agent: c.id, agentName: c.name, agentLevel: c.written, title: `Q-${k}` });
       }
       // A pre-registered client (an administrator gave its name, level A3): no chosen name, and the warning ends the line.
@@ -237,7 +240,7 @@ describe("the approval page", () => {
       };
       for (const [k, c] of Object.entries(cases)) {
         const li = lines.find((l) => l.includes(`Q-${k}`)) ?? "";
-        const chosenName = c.id.startsWith("https://") ? c.name : null; // the name of a pre-registered client was given by the deployment
+        const chosenName = k === "regA4" ? null : c.name; // the name of a pre-registered client was given by the deployment
         const shownLevel = worse(c.written, c.now);
         // #94: the p.warning opens the entry, before the title and before the name; no warning text is left in the sentence; A1 and A2 get none.
         // A hidden prefix in the heading, outside the link, carries the same signal to heading navigation (Uma S2).
@@ -294,6 +297,13 @@ describe("the approval page", () => {
       const goneLi = ([...(await carol.req("GET", "/approvals")).body.matchAll(/<li class="item[^"]*">(.*?)<\/li>/gs)].map((m) => m[1] ?? "")).find((l) => l.includes("Q-gone")) ?? "";
       expect(goneLi.startsWith(WP.A4 ?? "")).toBe(true);
       expect((await carol.req("GET", `/approvals/${gone}`)).body).toContain(`<section class="body">\n${WP.A4}\n<h2>Content</h2>`);
+      // A client the registry does not hold has no known registration, so its name is shown as its own choice, whatever its client ID looks like (#128).
+      const lost = await a.proposal({ agent: "lost-client", agentName: mimic, agentLevel: "A4", title: "Q-lost" });
+      const lostLi = ([...(await carol.req("GET", "/approvals")).body.matchAll(/<li class="item[^"]*">(.*?)<\/li>/gs)].map((m) => m[1] ?? "")).find((l) => l.includes("Q-lost")) ?? "";
+      check("unregistered queue line", lostLi, "A4", "client ID lost-client", mimic);
+      const lostDd = agentDd((await carol.req("GET", `/approvals/${lost}`)).body);
+      expect(plain(lostDd.replace(/<dl class="agent-name">.*$/s, ""))).toBe(`client ID lost-client, ${W4}`);
+      expect(lostDd).toContain(`<dt>Name chosen by the agent</dt><dd><bdi class="chosen">${mimic}</bdi></dd>`);
       const preLi = lines.find((l) => l.includes("Q-pre")) ?? "";
       expect(preLi.startsWith(WP.A3 ?? "")).toBe(true);
       check("pre-registered queue line", preLi, "A3", pre, null);
