@@ -2,6 +2,7 @@
 // Copyright 2026 The Witan Authors
 import pg from "pg";
 import type { Config } from "../config.js";
+import { surviveLostConnections } from "./lost-connection.js";
 
 export type Pool = pg.Pool;
 
@@ -29,8 +30,7 @@ export function createPool(cfg: Config, opts: PoolOptions = {}): pg.Pool {
     // query and pool.query then releases the client with an error, which destroys the connection.
     query_timeout: opts.queryTimeoutMs ?? 12_000,
   });
-  // An idle client dying (database restart) must not crash the process.
-  pool.on("error", () => undefined);
+  surviveLostConnections(pool);
   return pool;
 }
 
@@ -68,6 +68,6 @@ export function createTransitionPool(cfg: Config, opts: { serverTimeout?: boolea
     // startup check says so in the log, and only the elapsed-time check of the transition then bounds it.
     ...(serverTimeout ? { options: `-c transaction_timeout=${cfg.transition.transactionTimeoutSeconds * 1000}` } : {}),
   });
-  pool.on("error", () => undefined);
+  surviveLostConnections(pool);
   return pool;
 }
