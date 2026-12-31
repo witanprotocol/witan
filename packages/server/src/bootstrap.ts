@@ -347,10 +347,10 @@ export async function createServer(
   }, SWEEP_INTERVAL_MS);
   sweepTimer.unref();
   const maintenance = startReadLogMaintenance(pool, extra.log ?? (() => undefined));
-  // First rebuild in the background as soon as the server is up; `healthy()` starts another whenever a search finds the index not ready.
+  // An index that is ready and agrees with the item store is kept (#192); any other is rebuilt in the background, now and whenever a search finds it not ready.
   // The model is loaded first, so the projection is compared with the model ID the embedder will really report.
   if (!(await Promise.resolve(embedder.healthy?.() ?? true))) log("search: the embedding provider is not ready; search and writes are unavailable until it is");
-  projection?.ensure();
+  await projection?.start();
   app.addHook("onClose", async () => {
     stopLimiter();
     await toolLimiter.flush();

@@ -324,6 +324,13 @@ describe("witan restore (REQ-AUD-063, 062, 032, 043; REQ-CRYPT-062; REQ-SEC-071 
       expect(await writesPausedUntil(k.db.app, k.clock)).not.toBeNull();
     });
 
+    it("marks the search index not ready, so the next start builds it from the restored items (REQ-CRYPT-062)", async () => {
+      await q("insert into search.state (built_at, model_id, row_count) values (now(), 'any', 0) on conflict do nothing");
+      const r = await run();
+      expect((await q("select 1 from search.state")).rowCount).toBe(0);
+      expect(r.out).toMatch(/search index: .*next start/);
+    });
+
     it("the next start keeps the pause, and writes stay paused", async () => {
       await run();
       const until = (await rl()).state.resume_at;

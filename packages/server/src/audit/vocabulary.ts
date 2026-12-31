@@ -177,7 +177,7 @@ export const ACTIONS: Readonly<Record<string, ActionDef>> = {
     actors: ["system"],
     sessions: [],
     refs: [rd("version", "returned"), rd("scope", "target")],
-    attrs: { cause: all(["source_removed", "rollback"]) },
+    attrs: { cause: all(["source_removed", "source_withdrawn", "rollback"]) },
     counts: {},
     detail: [],
     enabledInThisBuild: true,
