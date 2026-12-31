@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
+import type { Pool } from "pg";
 import { settleAllAlerts } from "../../src/alerts/raise.js";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { search, SearchUnavailable } from "../../src/search/query.js";
 import { createProjection, type Projection } from "../../src/search/projection.js";
 import { createServer } from "../../src/bootstrap.js";
-import type { KeyringStore } from "../../src/keyring/store.js";
 import { FakeEmbedder, startSearchEnv, type SearchEnv } from "../helpers/search.js";
 import { APP_TEST_PASSWORD, INDEXER_TEST_PASSWORD } from "../helpers/testdb.js";
 
@@ -181,9 +181,9 @@ describe("projection rebuild", () => {
   // #192: a start keeps an index that is ready. What the rebuild at every start used to repair is found by a comparison of IDs that opens no note.
   describe("a start of the server", () => {
     /** A server that starts on this database: its own projection and embedder, so that what reaches the provider is counted from zero. */
-    const server = (ring: KeyringStore = e.idxRing): { p: Projection; embedder: FakeEmbedder } => {
+    const server = (indexer: Pool = e.k.db.indexer): { p: Projection; embedder: FakeEmbedder } => {
       const embedder = new FakeEmbedder();
-      return { p: createProjection({ indexer: e.k.db.indexer, app: e.k.db.app, keys: e.k.keys, ring, embedder, clock: e.k.clock }), embedder };
+      return { p: createProjection({ indexer, app: e.k.db.app, keys: e.k.keys, ring: e.idxRing, embedder, clock: e.k.clock }), embedder };
     };
     const indexed = async () => (await e.k.db.pool.query<{ version_id: string }>("select version_id from search.entries order by 1")).rows.map((r) => r.version_id);
     const builtAt = async () => (await e.k.db.pool.query<{ t: string }>("select built_at::text as t from search.state")).rows[0]?.t;
@@ -342,6 +342,25 @@ describe("projection rebuild", () => {
       await p.idle();
       expect(await builtAt()).toBe(before);
       expect(await indexed()).toHaveLength(3);
+      // Nor does a rebuild that is asked for empty it.
+      await expect(p.rebuild()).rejects.toThrow("the embedder is not ready");
+      expect(await builtAt()).toBe(before);
+    });
+
+    it("a start whose model is not loaded has checked nothing: once the model runs, the check is made before a search is answered", async () => {
+      const ids = await seed();
+      await e.projection.rebuild();
+      await e.k.db.pool.query("delete from search.entries where version_id = $1", [ids.fin]);
+      const { p, embedder } = server();
+      const { modelId } = embedder;
+      embedder.modelId = "not-loaded";
+      embedder.down = true;
+      await p.start();
+      embedder.modelId = modelId;
+      embedder.down = false;
+      expect(await p.healthy()).toBe(false);
+      await p.idle();
+      expect(await indexed()).toEqual(Object.values(ids).sort());
     });
 
     it("two servers that start on an index that is not ready build it once between them", async () => {
@@ -354,6 +373,42 @@ describe("projection rebuild", () => {
       expect(await a.p.healthy()).toBe(true);
       expect(await b.p.healthy()).toBe(true);
       expect(await indexed()).toEqual(Object.values(ids).sort());
+    });
+
+    it("a server that gets its turn just after another one finished keeps the new index and sends no text", async () => {
+      await seed();
+      const first = server();
+      const real = e.k.db.indexer;
+      // Found not ready, and then the other server builds the whole index before this one asks for the lock.
+      const late = server({
+        query: real.query.bind(real),
+        connect: async () => {
+          await first.p.rebuild();
+          return real.connect();
+        },
+      } as unknown as Pool);
+      await late.p.start();
+      await late.p.idle();
+      expect(first.embedder.calls).toBe(1);
+      expect(late.embedder.calls).toBe(0);
+      expect(await keyLog("rebuild_start")).toHaveLength(1);
+      expect(await isReady()).toBe(true);
+    });
+
+    it("a build that loses the lock on its way is not marked ready", async () => {
+      await seed();
+      const { p, embedder } = server();
+      const embed = embedder.embed.bind(embedder);
+      let ended = 0;
+      embedder.embed = async (texts) => {
+        ended = (await e.k.db.pool.query("select pg_terminate_backend(pid) from pg_locks where locktype = 'advisory' and objid = 7340203 and granted")).rowCount ?? 0;
+        return embed(texts);
+      };
+      await expect(p.rebuild()).rejects.toThrow();
+      expect(ended).toBe(1);
+      expect(await isReady()).toBe(false);
+      embedder.embed = embed;
+      expect((await p.rebuild()).ready).toBe(true);
     });
   });
 
