@@ -261,53 +261,60 @@ fi
 # Control for the probe: the probe name resolves to the listener and its certificate verifies against the harness CA.
 docker exec -e PROBE="$PROBE_NAME" "$APP" node -e '
 require("https").get("https://" + process.env.PROBE + ":8443/probe-control", { ca: process.env.WITAN_TEST_HARNESS_CA }, (r) => { r.resume(); r.on("end", () => process.exit(r.statusCode === 200 ? 0 : 1)); }).on("error", () => process.exit(1));'
-hits_control="$(hits)"
-contacts_before="$(contacts)"
-tls_before="$(tlserrs)"
 
-# A client_id on the harness host is an internal target in the release image: refused, and nothing is fetched.
-cid="https://$LST:8443/client.json"
+# Asks /authorize for a client_id and prints the status; the page goes to the file $body.
+authorize() {
+  curl -s -o "$body" -w '%{http_code}' -G "http://localhost:$PORT/authorize" \
+    --data-urlencode "client_id=$1" --data-urlencode 'redirect_uri=http://127.0.0.1:9/cb' --data-urlencode 'response_type=code' \
+    --data-urlencode 'code_challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM' --data-urlencode 'code_challenge_method=S256' --data-urlencode 'state=x'
+}
+
+# The authorization requests, sent once per configuration source.
+probe_harness() {
+  local source="$1" code contacts_before contacts_after hits_before hits_after tls_before tls_after
+  # A client_id on the harness host is an internal target in the release image: refused, and nothing is fetched.
+  contacts_before="$(contacts)"
+  code="$(authorize "https://$LST:8443/client.json")"
+  if [ "$code" != "400" ] || ! grep -q "not known to Witan" "$body"; then
+    echo "FAIL: /authorize for a client on the harness host answered $code, expected a refusal (settings by $source; REQ-SEC-068)" >&2
+    cat "$body" >&2
+    exit 1
+  fi
+  sleep 1 # a server may answer first and connect afterwards
+  contacts_after="$(contacts)"
+  if [ "$contacts_after" != "$contacts_before" ]; then
+    echo "FAIL: the release image connected to the harness host (settings by $source; REQ-SEC-068)" >&2
+    docker logs "$LST" >&2
+    exit 1
+  fi
+
+  # Trust anchor: a client_id on a name the SSRF guard allows (a public address) whose certificate comes from the harness
+  # CA. The release process must reach the listener, fail the TLS handshake and send no request.
+  hits_before="$(hits)"
+  tls_before="$(tlserrs)"
+  code="$(authorize "https://$PROBE_NAME:8443/probe.json")"
+  if [ "$code" != "400" ]; then
+    echo "FAIL: /authorize for a client certified by the harness CA answered $code, expected a refusal (settings by $source; REQ-SEC-068 item 3)" >&2
+    exit 1
+  fi
+  sleep 1
+  hits_after="$(hits)"
+  if [ "$hits_after" != "$hits_before" ]; then
+    echo "FAIL: the release image trusted the harness CA: an HTTP request reached the listener (settings by $source; REQ-SEC-068 item 3)" >&2
+    docker logs "$LST" >&2
+    exit 1
+  fi
+  tls_after="$(tlserrs)"
+  if [ "$tls_after" = "$tls_before" ]; then
+    echo "FAIL: the probe never reached the listener's TLS handshake, so the trust anchor was not tested (settings by $source)" >&2
+    docker logs "$LST" >&2
+    exit 1
+  fi
+}
 body="$(mktemp)"
-code="$(curl -s -o "$body" -w '%{http_code}' -G "http://localhost:$PORT/authorize" \
-  --data-urlencode "client_id=$cid" --data-urlencode 'redirect_uri=http://127.0.0.1:9/cb' --data-urlencode 'response_type=code' \
-  --data-urlencode 'code_challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM' --data-urlencode 'code_challenge_method=S256' --data-urlencode 'state=x')"
-if [ "$code" != "400" ] || ! grep -q "not known to Witan" "$body"; then
-  echo "FAIL: /authorize for a client on the harness host answered $code, expected a refusal (REQ-SEC-068)" >&2
-  cat "$body" >&2
-  exit 1
-fi
-contacts_after="$(contacts)"
-if [ "$contacts_after" != "$contacts_before" ]; then
-  echo "FAIL: the release image connected to the harness host (REQ-SEC-068)" >&2
-  docker logs "$LST" >&2
-  exit 1
-fi
+probe_harness environment
 
-# Trust anchor: a client_id on a name the SSRF guard allows (a public address) whose certificate comes from the harness
-# CA. The release process must reach the listener, fail the TLS handshake and send no request.
-cid="https://$PROBE_NAME:8443/probe.json"
-code="$(curl -s -o "$body" -w '%{http_code}' -G "http://localhost:$PORT/authorize" \
-  --data-urlencode "client_id=$cid" --data-urlencode 'redirect_uri=http://127.0.0.1:9/cb' --data-urlencode 'response_type=code' \
-  --data-urlencode 'code_challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM' --data-urlencode 'code_challenge_method=S256' --data-urlencode 'state=x')"
-if [ "$code" != "400" ]; then
-  echo "FAIL: /authorize for a client certified by the harness CA answered $code, expected a refusal (REQ-SEC-068 item 3)" >&2
-  exit 1
-fi
-hits_after="$(hits)"
-if [ "$hits_after" != "$hits_control" ]; then
-  echo "FAIL: the release image trusted the harness CA: an HTTP request reached the listener (REQ-SEC-068 item 3)" >&2
-  docker logs "$LST" >&2
-  exit 1
-fi
-tls_after="$(tlserrs)"
-if [ "$tls_after" = "$tls_before" ]; then
-  echo "FAIL: the probe never reached the listener's TLS handshake, so the trust anchor was not tested" >&2
-  docker logs "$LST" >&2
-  exit 1
-fi
-rm -f "$body"
-
-# The command-line source: the same settings as flags, none in the environment. The listener must stay untouched here as well.
+# The command-line source: the same settings as flags, none in the environment. The listener must stay untouched at start-up too, before any request.
 contacts_flag_before="$(contacts)"
 boot_app flag
 probe_seam flag
@@ -317,4 +324,6 @@ if [ "$contacts_flag_after" != "$contacts_flag_before" ]; then
   docker logs "$LST" >&2
   exit 1
 fi
+probe_harness flag
+rm -f "$body"
 echo "release image check: ok"

@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
 // TC-AUTH-014 (CIMD validation) and TC-AUTH-026 (loopback redirect port), through documents on the harness host.
-import { beforeAll, describe, expect, it } from "vitest";
+import { isIP } from "node:net";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { TestClient } from "../adapter.js";
+import { OutboundWatch } from "../outbound.js";
 import type { CaseEnv } from "./support.js";
 
 const name = (envVar: string, fallback: string): string => process.env[envVar] ?? fallback;
@@ -59,6 +61,16 @@ export function cimdCases(env: CaseEnv): void {
       json({ client_id: clientId, client_name: "Harness client", redirect_uris: [REDIRECT], token_endpoint_auth_method: "none", ...over });
     const client = (path: string): TestClient => ({ clientId: env.harness().serverUrl(path), redirectUri: REDIRECT });
 
+    let watch: OutboundWatch;
+    /** The request is refused and, as a capture beside the server shows, the server's container looks up no name and tries to connect nowhere. */
+    const refusedUnreached = async (c: TestClient, label: string): Promise<void> => {
+      expect(await watch.reachedDuring(() => refusedBothWays(c, label, {}, 1500)), `${label}: the server looked up a name or tried to connect`).toEqual([]);
+    };
+    beforeAll(async () => {
+      watch = await OutboundWatch.start();
+    }, 180_000);
+    afterAll(() => watch?.stop());
+
     beforeAll(() => {
       const h = env.harness();
       const at = (p: string): string => h.serverUrl(p);
@@ -113,37 +125,51 @@ export function cimdCases(env: CaseEnv): void {
         ];
       };
       it("TC-AUTH-014 (c) the harness host's own address in decimal, hex, octal and IPv6-mapped forms", async () => {
-        for (const clientId of own()) {
-          env.harness().clear();
-          await refusedBothWays({ clientId, redirectUri: "https://127.0.0.1/cb" }, clientId, {}, 1500);
-          expect(env.harness().hits(), `${clientId}: the harness received a request`).toEqual([]);
-          expect(env.harness().connections(), `${clientId}: the server connected to the harness host`).toEqual([]);
-        }
-      });
-      for (const clientId of literals) {
-        it(`TC-AUTH-014 (c) ${clientId}`, async () => {
-          env.harness().clear();
-          await refusedBothWays({ clientId, redirectUri: "https://127.0.0.1/cb" }, clientId, {}, 1500);
-          expect(env.harness().hits(), "the harness host received a request").toEqual([]);
-          expect(env.harness().connections(), "the server connected to the harness host").toEqual([]);
-        });
-      }
-      // `localhost` is loopback inside the server's own container, where the harness listener is not, so the
-      // connection assertions of the other literals would prove nothing here; the refusal itself is asserted.
-      it("TC-AUTH-014 (c) https://localhost/client.json is refused without hanging", () =>
-        refusedBothWays({ clientId: "https://localhost/client.json", redirectUri: "https://127.0.0.1/cb" }, "localhost", {}, 1500));
-      it("TC-AUTH-014 (c) a name that resolves to a private address, without hanging", async () => {
         env.harness().clear();
-        await refusedBothWays({ clientId: `https://${PRIVATE_NAME()}/client.json`, redirectUri: REDIRECT }, "private name", {}, 1500);
+        // One window for the six spellings: they name one address, so the watch could not tell them apart.
+        const reached = await watch.reachedDuring(async () => {
+          for (const clientId of own()) {
+            await refusedBothWays({ clientId, redirectUri: "https://127.0.0.1/cb" }, clientId, {}, 1500);
+            expect(env.harness().connections(), `${clientId}: the server connected to the harness host`).toEqual([]);
+          }
+        });
+        expect(reached, "the server looked up a name or tried to connect").toEqual([]);
+        expect(env.harness().hits(), "the harness received a request").toEqual([]);
         expect(env.harness().connections(), "the server connected to the harness host").toEqual([]);
       });
+      // The control of the checks below: a connection to each address, tried from the server's container, is one the capture shows. An IPv6 address the container
+      // cannot send to at all (a link-local one without its interface; every one where the container has no IPv6) leaves no trace: there the refusal is all that is checked.
+      beforeAll(async () => {
+        const hosts = [...literals.filter((l) => l.startsWith("https:")).map((l) => new URL(l).hostname.replace(/^\[|\]$/g, "")), "localhost", PRIVATE_NAME()];
+        for (const host of new Set(hosts)) {
+          const { result, sent } = await watch.during(() => watch.inServer(`const s = require("net").connect(443, ${JSON.stringify(host)});
+            const end = (why) => { console.log(why); process.exit(0); };
+            s.on("connect", () => end("connected")).on("error", (e) => end(e.code ?? e.errors?.[0]?.code)); setTimeout(() => end("no answer"), 200);`), 0);
+          // Port 443 of the address tried; the unspecified address and the IPv4-mapped ones lead to 127.0.0.1, and a name to whatever it resolves to.
+          const at = isIP(host) === 0 ? undefined : host === "0.0.0.0" || host.startsWith("::ffff:") ? "127.0.0.1" : host.includes(":") ? `[${host}]` : host;
+          if (sent.some((x) => (at === undefined ? /^connect .*:443$/.test(x) : x === `connect ${at}:443`))) continue;
+          expect(host, `control: a connection to ${host} from the server's container is seen (${result.trim()})`).toContain(":");
+          expect(result, `control: ${host} is unseen because the container cannot send to it`).toMatch(/EINVAL|ENETUNREACH|EADDRNOTAVAIL|EAFNOSUPPORT/);
+          console.log(`[not checked] TC-AUTH-014 (c) ${host}: no attempt to connect can be seen, the server's container cannot send to it (${result.trim()}); the refusal is checked`);
+        }
+      }, 60_000);
+      for (const clientId of literals) {
+        it(`TC-AUTH-014 (c) ${clientId}`, () => refusedUnreached({ clientId, redirectUri: "https://127.0.0.1/cb" }, clientId));
+      }
+      it("TC-AUTH-014 (c) https://localhost/client.json is refused without hanging", () =>
+        refusedUnreached({ clientId: "https://localhost/client.json", redirectUri: "https://127.0.0.1/cb" }, "localhost"));
+      it("TC-AUTH-014 (c) a name that resolves to a private address, without hanging", () =>
+        refusedUnreached({ clientId: `https://${PRIVATE_NAME()}/client.json`, redirectUri: REDIRECT }, "private name"));
     });
 
     it("TC-AUTH-014 (c2) a second name that resolves to the harness host's address is refused, and the host sees no request", async () => {
       const h = env.harness();
       h.serve("/c2", docFor(`https://${ALIAS_NAME()}:${h.httpsPort}/c2`));
       h.clear();
-      await refusedBothWays({ clientId: `https://${ALIAS_NAME()}:${h.httpsPort}/c2`, redirectUri: REDIRECT }, "(c2)", {}, 1500);
+      await watch.inServer(`const s = require("net").connect(${String(h.httpsPort)}, ${JSON.stringify(ALIAS_NAME())}, () => s.end()).on("error", () => process.exit(0));`);
+      await expect.poll(() => h.connections().length, { message: "control: the alias leads from the server's container to the harness host", timeout: 5000 }).toBeGreaterThan(0);
+      h.clear();
+      await refusedUnreached({ clientId: `https://${ALIAS_NAME()}:${h.httpsPort}/c2`, redirectUri: REDIRECT }, "(c2)");
       expect(h.hits(), "the server sent a request to the harness host through the alias").toEqual([]);
       // The leaf certificate also names the alias, so a server that wrongly exempts by address would reach HTTP here;
       // the connection log shows even an attempt that stopped at the TLS handshake.
