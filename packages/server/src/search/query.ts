@@ -67,15 +67,21 @@ function tsqueryOf(query: string): string | null {
 }
 
 /**
- * The addresses and codes of the query that decide the order: an e-mail or web address, a file name, or a form with four digits or more (five without a letter:
- * "50/50" is no code). Any other whole form is ordinary writing ("Next.js", "24/7", "yes/no/maybe", "v1.2"): in a question its words count like the other words and no more (#198), and it decides only
- * when it is all that was typed. A name that ends in ".js" is taken for a product, so a script's file name in a question does not decide either.
+ * The addresses and codes of the query that decide the order: an e-mail or web address, a file name, a number such as "DIT-531", or a form with four digits or
+ * more (five without a letter: "50/50" is no code). Any other whole form is ordinary writing ("Next.js", "24/7", "yes/no/maybe", "v1.2", "covid-19"): in a
+ * question its words count like the other words and no more (#198), and it decides only when nothing but such forms was typed. A name that ends in ".js" is
+ * taken for a product, so a script's file name in a question does not decide either.
  */
 export function decidingForms(query: string): string[] {
   const text = keywordText(query);
-  const alone = !/\s/u.test(text.trim());
+  const alone = text.split(/\s+/u).every((piece) => wordsIn(piece).length === 0 || wholeForms(piece).length > 0);
   const decides = (form: string): boolean =>
-    alone || form.includes("@") || (form.match(/\p{N}/gu)?.length ?? 0) >= (/\p{L}/u.test(form) ? 4 : 5) || /\p{L}{2}\.\p{L}{2}/u.test(form.replace(/[^./]+\.js(?![^/])/gu, ""));
+    alone ||
+    form.includes("@") ||
+    (form.match(/\p{N}/gu)?.length ?? 0) >= (/\p{L}/u.test(form) ? 4 : 5) ||
+    /\p{L}{2}[-/]\p{N}{3}/u.test(form) ||
+    // A letter somewhere before the dot: "scan001.pdf" is a file, "16.dezember" is a day.
+    /\p{L}[^./]+\.\p{L}{2}/u.test(form.replace(/[^./]+\.js(?![^/-])/gu, ""));
   return wholeForms(text).filter(decides).slice(0, 32);
 }
 

@@ -134,13 +134,15 @@ describe("search: filtering before ranking", () => {
   });
 
   it("lets addresses, codes, numbers and file names decide the order, and a short form only when nothing else is typed", () => {
-    const codes = ["anna.smith@example.com", "a@365.com", "shop.example.com/bikes/orders", "velo.io", "cdn.example.com/app.js", "inv-2026/0042", "ab-1234", "0470/12.34.56", "be0123.456.789", "budget-2026-final.xlsx", "logo.svg"];
+    const codes = ["anna.smith@example.com", "a@365.com", "shop.example.com/bikes/orders", "velo.io", "cdn.example.com/app.js", "inv-2026/0042", "ab-1234", "0470/12.34.56", "be0123.456.789", "budget-2026-final.xlsx", "logo.svg",
+      "budget-v2.xlsx", "offerte-2.pdf", "scan001.pdf", "re\u0301sume\u0301.pdf", "office365.com", "shop.js.org", "12-345", "dit-531", "inv/117"];
     for (const code of codes) expect(decidingForms(`where is ${code} now`), code).toEqual([code]);
-    const short = ["next.js", "node.js", "react/next.js", "24/7", "yes/no/maybe", "v1.2", "v1.2.3", "50/50", "rb-42"];
+    const short = ["next.js", "node.js", "react/next.js", "24/7", "yes/no/maybe", "v1.2", "v1.2.3", "50/50", "rb-42", "covid-19", "24-7", "16.dezember", "next.js-site"];
     for (const form of short) {
       expect(decidingForms(`where is ${form} now`), form).toEqual([]);
-      expect(decidingForms(` ${form}? `), form).toEqual([form]);
+      for (const typed of [` ${form}? `, `${form} ?`, `« ${form} »`, `- ${form}`]) expect(decidingForms(typed), typed).toEqual([form]);
     }
+    expect(decidingForms("RB-42, AB-17")).toEqual(["rb-42", "ab-17"]);
   });
 
   it("takes addresses and codes as whole forms, and not two words that a sign joins in ordinary writing", () => {
