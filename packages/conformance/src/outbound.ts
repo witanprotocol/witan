@@ -13,6 +13,8 @@ const DB = "db";
 const CONTROL_NAME = "watch-control.invalid";
 /** How long a window stays open after the act: a server may answer first and connect afterwards, from a timer or a queue. */
 const TAIL_MS = 1000;
+/** The same wait for a case that reads the counters of the host the server must not reach. */
+export const lateRequests = (): Promise<void> => new Promise((r) => setTimeout(r, TAIL_MS));
 /** Loopback address the watch itself connects to, to know that everything before has been printed. No case uses it. */
 const MARK = "127.0.0.2";
 
