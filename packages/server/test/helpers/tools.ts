@@ -150,6 +150,7 @@ export async function startToolEnv(): Promise<ToolEnv> {
     embedder: e.embedder,
     transition: { pool: transitionPool, bounds: e.k.db.cfg.transition, step: (n) => transitionStep.current?.(n) },
     labels: LABELS,
+    publicOrigin: "https://brain.example.com",
     alarm: (a) => e.alarms.push(a),
     log: (m) => logs.push(m),
   });

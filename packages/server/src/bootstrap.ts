@@ -279,6 +279,7 @@ export async function createServer(
     clock,
     embedder,
     labels: cfg.labels,
+    publicOrigin: cfg.publicBaseUrl.origin,
     ...(projection ? { rebuild: () => projection.ensure() } : {}),
     alarm: (a) => log(`tools: a version was filtered in and then denied (${a.kind}) ${a.versionId}`),
     log,

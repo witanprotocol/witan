@@ -258,7 +258,6 @@ describe("deleting a shared version (T8)", () => {
       const started = performance.now();
       expect(await remove(v, { seen: seen.digest })).toEqual(DONE);
       const ms = Math.round(performance.now() - started);
-      console.log(`5,000 hidden and 1,000 returned in ${ms} ms`);
       expect(ms).toBeLessThan(a.e.k.db.cfg.transition.transactionTimeoutSeconds * 1000);
       expect((await pool().query("select status, count(*)::int as n from item_versions group by 1 order by 1")).rows).toEqual([{ status: "erased", n: 1 }, { status: "private", n: 1000 }, { status: "withheld", n: 5000 }]);
       expect(waiting).toHaveLength(1000);

@@ -21,6 +21,11 @@ import { transitionVersion, type TransitionApplyCtx } from "./transition.js";
 
 type Db = Pick<PoolClient, "query">;
 
+/** How long a delete link works (REQ-WRT-027), and how the pages and the tool say it. */
+export const DELETE_LINK_LIFE = { ms: 60 * 60 * 1000, words: "1 hour" } as const;
+/** What the server keeps of a link: its reference has 130 random bits, so a plain hash is enough. */
+export const deleteLinkHash = (ref: string): Buffer => createHash("sha256").update(ref).digest();
+
 /** What a delete does to other notes, as far as this steward may read them (REQ-SEC-040). */
 export interface Affected {
   /** How many shared versions it hides, and whether one of them is the version of this note that members see now. */

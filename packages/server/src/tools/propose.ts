@@ -9,7 +9,6 @@
 // The state change runs through `transitionVersion` on its own connection (REQ-CRYPT-032): the version row is locked, the version is checked again against
 // the locked row, the data key gets its `pending` wrap, the version moves and the requirement is computed, all in one transaction. The request's own
 // transaction has ended by then, so a request never holds two connections. The result is built from the version as it will be, before that.
-import type { PoolClient } from "pg";
 import { failureClass } from "../authz/context.js";
 import { checkPrivateWrite, checkTargetScope, checkVersion } from "../authz/pep.js";
 import { KeyServiceUnavailable } from "../crypto/key-service.js";

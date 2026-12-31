@@ -80,7 +80,7 @@ export const warningFor = (level: string | null, written: string | null = level)
   return stem === null ? null : `warning${level === written || written === null ? "" : ` (level now ${level})`}: ${stem}`;
 };
 /** The warning at the level that is the worse of two (A4, a level that is neither A1 nor A2, then A3, A2, A1); the other when one is unknown. */
-const worseLevel = (written: string | null, now: string | null | undefined): string | null => {
+export const worseLevel = (written: string | null, now: string | null | undefined): string | null => {
   const rank = (l: string | null | undefined): number => (l === null || l === undefined ? 0 : l === "A1" ? 1 : l === "A2" ? 2 : l === "A3" ? 3 : 4);
   return rank(now) > rank(written) ? (now ?? null) : written;
 };
@@ -91,7 +91,7 @@ function warningBlock(level: string | null): Html | null {
   const key = warnKey(level);
   return key === null ? null : html`<p class="warning" role="note" data-warning="${key.toLowerCase()}"><strong>Warning:</strong> ${QUEUE_WARNINGS[key]}</p>`;
 }
-const TRUST: Record<string, string> = { unreviewed: "Not yet reviewed by a steward", reviewed: "Reviewed by a steward" };
+export const TRUST: Record<string, string> = { unreviewed: "Not yet reviewed by a steward", reviewed: "Reviewed by a steward" };
 /** The status words of the version page. No one contains another or the words of a level or warning (the declared texts of conformance section 1). */
 export const AGENT_STATUS: Record<string, string> = { approved: "approved", new: "new, awaiting approval", blocked: "blocked" };
 /** REQ-WRT-014 item 1: server text, in the queue entry and on the version page before the confirm control, when the signed-in steward wrote the version. */
@@ -130,7 +130,7 @@ function agentParts(clientId: string, name: string | null, redirectHosts: readon
  * boundary, with or without the stylesheet. The field keeps the host (REQ-PRIN-013 item 1). The queue passes no warning: it shows the warning as a block of
  * its own, at the head of the entry.
  */
-function agentRowHtml(show: (s: string) => Html, clientId: string, name: string | null, redirectHosts: readonly string[], warning: string | null): Html {
+export function agentRowHtml(show: (s: string) => Html, clientId: string, name: string | null, redirectHosts: readonly string[], warning: string | null): Html {
   const parts = agentParts(clientId, name, redirectHosts, warning);
   return parts.chosen === null ? show(parts.known) : html`${show(parts.known)}${nameBlock(show(parts.chosen))}`;
 }

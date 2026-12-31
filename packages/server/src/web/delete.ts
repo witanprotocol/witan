@@ -1,0 +1,251 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Witan Authors
+// The delete page (REQ-TOOL-902, REQ-WRT-027, REQ-SEC-038, 040): a steward opens the link that `brain_delete` gave their agent, sees the note and what goes with it,
+// and confirms.
+//   GET  /confirm/:ref     the note in full and what a delete does
+//   POST /confirm/:ref     deletes it for good (T8, `items/withhold.ts`)
+// A link that does not work gets one page, byte for byte the same whatever the cause, and nothing is read, recorded or used up. Only a confirm that deletes uses a
+// link up. The page never says how many notes the steward cannot see: a line that is always there says that they are hidden too (REQ-SEC-040).
+import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
+import { requireFresh } from "../accounts/fresh.js";
+import { SESSION_COOKIE, type PageSession } from "../auth/sessions.js";
+import { ContextRejected, failureClass } from "../authz/context.js";
+import { checkDeleteForPage, checkPredecessorForPage, commitPageReads, establishPageContext, type PageCtx } from "../authz/page.js";
+import type { PagePermit, VersionRef } from "../authz/permit.js";
+import type { PersonHandle } from "../directory/types.js";
+import { makeIntegrityReporter } from "../items/integrity.js";
+import { openScopeNames, type ItemBody } from "../items/sealing.js";
+import { loadVersionMeta, type VersionMeta } from "../items/store.js";
+import { affectedBy, agentMayAsk, DELETE_LINK_LIFE, deleteLinkHash, eraseSharedVersion, type Affected } from "../items/withhold.js";
+import { agentRowHtml, TRUST, warningFor, worseLevel, type ApprovalDeps } from "./approval.js";
+import { html, markerNote, showText, titleHtml, written, type Html } from "./html.js";
+import { forbiddenPage, page, sendHtml, steppedLine } from "./layout.js";
+import { pageOpener } from "./page-open.js";
+import { humanRoute } from "./pages.js";
+import { deletePath, isDeleteRef, oneValue } from "./refs.js";
+import { shellFor } from "./shell.js";
+import { csrfOk, issueCsrf } from "./signin.js";
+
+const TITLE = "Delete a note";
+const DIGEST = /^[0-9a-f]{64}$/;
+const BACK = html`<p><a href="/">Back to the start</a></p>`;
+
+/** A page that the browser fetched on its own, before anybody asked for it. */
+const isPrefetch = (req: FastifyRequest): boolean => [req.headers["sec-purpose"], req.headers["purpose"]].flat().some((v) => v !== undefined && /(?:^|[\s,;])prefetch(?:$|[\s,;])/i.test(v));
+
+const refusedPage = (reply: FastifyReply): FastifyReply =>
+  sendHtml(
+    reply,
+    404,
+    page(TITLE, html`<h1>This link does not work</h1><p>A link to delete a note works once, for ${DELETE_LINK_LIFE.words}, and only for the person who asked for it. If you already deleted the note, you are done. If not, ask your AI app for a new link.</p>${BACK}`),
+  );
+/** The same words for every cause: "too many notes" would tell that there are some the steward cannot see. */
+const failedPage = (reply: FastifyReply): FastifyReply =>
+  sendHtml(
+    reply,
+    503,
+    page(TITLE, html`<h1>Witan could not finish this</h1><p>Open the link again in a few minutes. If it still works, the note was not deleted. If this keeps happening, tell the person who runs Witan.</p>${BACK}`),
+  );
+/** Sent as the answer to the confirm, so that no address says "deleted" to a person who deleted nothing. */
+const donePage = (reply: FastifyReply, finished: boolean): FastifyReply =>
+  sendHtml(
+    reply,
+    200,
+    page(
+      TITLE,
+      html`<h1>The note is deleted</h1><p>Nobody can read it any more, and it cannot be brought back. Any shared or waiting notes that were built on it are hidden or went back to their writers.</p><p>If people used this note, tell them yourself: Witan does not.</p>${
+        finished ? "" : html`<p>Witan is still clearing the last of it and keeps trying by itself. You do not have to do anything.</p>`
+      }${BACK}`,
+    ),
+  );
+
+/** The notice takes the focus, so that it is read before the page is (WCAG 2.4.3). */
+const inFocus = (notice: Html): Html => (notice.value === "" ? notice : html`<div tabindex="-1" autofocus>${notice}</div>\n`);
+const CHANGED = inFocus(html`<p class="warning" role="status"><strong>The notes that this delete affects have changed since you opened this page.</strong> Nothing was deleted. Read what happens below and decide again.</p>`);
+
+/** What the box says about the notes this steward may read. */
+function affectedText(a: Affected): Html[] {
+  const lines: Html[] = [];
+  if (a.hidden === 0 && a.returned === 0) return [html`<li>No shared or waiting note that you can read was built on this one.</li>`];
+  if (a.hidden > 0) {
+    const [many, current] =
+      a.hidden === 1
+        ? ["1 shared note that you can read was built on this one. It will be hidden until a steward brings it back.", "It is"]
+        : [`${a.hidden} shared notes that you can read were built on this one. They will be hidden until a steward brings them back.`, "One of them is"];
+    lines.push(html`<li>${many}${a.hidesCurrent ? ` ${current} the current version of this note, so members will no longer see this note at all.` : ""}</li>`);
+  }
+  if (a.returned > 0) {
+    lines.push(html`<li>${a.returned === 1 ? "1 note that you can read and that waits for approval goes back to its writer." : `${a.returned} notes that you can read and that wait for approval go back to their writers.`}</li>`);
+  }
+  return lines;
+}
+
+export function registerDeletePage(app: FastifyInstance, deps: ApprovalDeps): void {
+  const { sessions, tools, clock } = deps;
+  const sessionOf = (req: FastifyRequest): Promise<PageSession | null> => sessions.getPageSession(req.cookies[SESSION_COOKIE] ?? "");
+  const open = pageOpener(tools, makeIntegrityReporter({ pool: tools.context.pool, ring: tools.ring, clock }));
+
+  interface Asked {
+    ref: VersionRef;
+    permit: PagePermit;
+    agentId: string;
+  }
+  /** What the link asks for, when it works for this person now. Null for every reason it does not. */
+  async function askedFor(ctx: PageCtx, link: Buffer): Promise<Asked | null> {
+    const row = (await ctx.client.query<{ version_id: string; agent_client_id: string }>("select version_id, agent_client_id from witan_delete_link($1, $2)", [link, clock.now()])).rows[0];
+    if (!row || !(await agentMayAsk(ctx.client, row.agent_client_id))) return null;
+    const ref = (await ctx.versionRefs([row.version_id]))[0];
+    const permit = ref ? await checkDeleteForPage(ctx, ref) : null;
+    return ref && permit ? { ref, permit, agentId: row.agent_client_id } : null;
+  }
+
+  async function show(reply: FastifyReply, session: PageSession, linkRef: string, notice: Html): Promise<FastifyReply> {
+    let ctx: PageCtx | undefined;
+    let later = async (): Promise<void> => undefined;
+    try {
+      ctx = await establishPageContext(tools.context, session.handle, session.id);
+      const asked = await askedFor(ctx, deleteLinkHash(linkRef));
+      if (!asked) return refusedPage(reply);
+      const opened = await open(ctx, [asked.permit]);
+      later = opened.later;
+      const body = opened.bodies.get(asked.ref.id);
+      const meta = (await loadVersionMeta(ctx.client, [asked.ref.id]))[0];
+      const csrf = issueCsrf(reply);
+      let view: Html;
+      if (!body || !meta) {
+        view = html`<h1>Delete this note?</h1>\n<p class="error" role="alert">This note cannot be shown now, so it cannot be deleted here. Tell the person who runs Witan.</p>${BACK}`;
+        await ctx.abort();
+      } else {
+        const affected = await affectedBy(ctx.client, asked.ref.id);
+        view = html`${notice}${await noteView(ctx, { asked, meta, body, affected, csrf, linkRef })}`;
+        // Recorded and committed before the first byte (REQ-SEC-070 item 5).
+        await commitPageReads(ctx, [asked.ref], "content");
+      }
+      return sendHtml(reply, notice === CHANGED ? 409 : 200, page(TITLE, view, { shell: await shellFor(reply, session.handle, undefined, csrf) }));
+    } catch (e) {
+      if (e instanceof ContextRejected) return refusedPage(reply);
+      deps.log?.(`delete page unavailable: ${failureClass(e)}`);
+      return failedPage(reply);
+    } finally {
+      await ctx?.abort().catch(() => undefined);
+      await later();
+    }
+  }
+
+  async function noteView(ctx: PageCtx, v: { asked: Asked; meta: VersionMeta; body: ItemBody; affected: Affected; csrf: string; linkRef: string }): Promise<Html> {
+    const { meta, body } = v;
+    const agents = new Map(
+      (await ctx.client.query<{ client_id: string; client_name: string | null; redirect_hosts: string[]; level: string }>("select a.client_id, coalesce(a.client_name, c.client_name) as client_name, a.redirect_hosts, a.level from agents a left join oauth_clients c on c.client_id = a.client_id where a.client_id = any ($1)", [[meta.agentClientId, v.asked.agentId]])).rows.map((r) => [r.client_id, r]),
+    );
+    const writer = await deps.accounts.openRecord(meta.writerHandle as PersonHandle);
+    const names = await openScopeNames(tools.keys, ctx.client, [meta.scopeId]);
+    const before = meta.supersedes !== null ? (await ctx.versionRefs([meta.supersedes]))[0] : undefined;
+    const earlierStays = before !== undefined && before.scopeId === meta.scopeId && before.status === "superseded" && (await checkPredecessorForPage(ctx, before)) !== null;
+    let markers = 0;
+    const text = (s: string): Html => {
+      const r = showText(s);
+      markers += r.markers;
+      return r.html;
+    };
+    const scope = html`<bdi>${text(names.get(meta.scopeId) ?? "a scope")}</bdi>`;
+    const agentRow = (id: string, name: string | null, level: string | null): Html => {
+      const entry = agents.get(id);
+      return html`<dd>${agentRowHtml(text, id, name, entry?.redirect_hosts ?? [], warningFor(worseLevel(level, entry?.level), level))}</dd>`;
+    };
+    const asking = agents.get(v.asked.agentId);
+    const title = titleHtml(text, body.title);
+    const label = body.label !== null ? written(text(body.label)) : null;
+    const content = written(text(body.content), "pre");
+    const facts = html`<dt>Scope</dt><dd>${scope}</dd>
+<dt>Version</dt><dd>${meta.status === "published" ? "Current" : "Older version"}</dd>
+<dt>Written by (sign-in name)</dt><dd><bdi>${text(writer.kind === "ok" ? writer.record.name : "unknown")}</bdi></dd>
+${label ? html`<dt>Label</dt><dd>${label}</dd>\n` : ""}<dt>Review status</dt><dd>${text(TRUST[meta.trustLevel] ?? meta.trustLevel)}</dd>
+<dt>Agent</dt>${meta.agentClientId === null ? html`<dd>None: written by a person.</dd>` : agentRow(meta.agentClientId, meta.agentName, meta.agentLevel)}
+<dt>Asked through</dt>${agentRow(v.asked.agentId, asking?.client_name ?? null, asking?.level ?? null)}`;
+    const days = deps.cfg.erasureBoundDays;
+    return html`${markerNote(markers)}<h1>Delete this note?</h1>
+<p class="doomed">${title}</p>
+<section class="notice consequences" aria-labelledby="what-happens">
+<h2 id="what-happens">What happens</h2>
+<ul>
+<li><strong>Nothing is deleted yet.</strong> An AI app asked for this in your name. If you did not want it, keep the note.</li>
+<li><strong>This deletes the note for good,</strong> for every member of ${scope}. Nobody can read it or find it again, and nobody can bring it back.</li>
+${earlierStays ? html`<li>An earlier version of this note stays, and people can still read it. It does not become the current one. If it must go too, ask your AI app to delete that version as well.</li>\n` : ""}${affectedText(v.affected)}
+<li><strong>Shared and waiting notes that you cannot see, and notes built on them, are hidden or go back too, if they were built on this one. Witan shows this line every time, whether there are any or not.</strong></li>
+<li>Witan does not tell anyone. If people use this note, tell them yourself.</li>
+<li>Backups made before now can still hold an encrypted copy, and the key to it for up to ${days === 1 ? "1 day" : `${days} days`}. Copies outside Witan, for example in a chat with an AI app, stay.</li>
+</ul>
+</section>
+<div class="version">
+<section class="about-version" aria-label="About this version">
+<dl class="facts">
+${facts}
+</dl>
+</section>
+<section class="body">
+<h2>Content</h2>
+${content}
+<p><strong>This deletes the note for every member of ${scope}. It cannot be undone.</strong></p>
+<div class="decision">
+<form method="post" action="${deletePath(v.linkRef)}">
+<input type="hidden" name="csrf" value="${v.csrf}">
+<input type="hidden" name="seen" value="${v.affected.digest}">
+<button type="submit" class="danger">Delete for good</button>
+</form>
+<a class="cancel" href="/">Keep the note</a>
+</div>
+</section>
+</div>`;
+  }
+
+  humanRoute(app, { method: "GET", path: "/confirm/:ref", session: "page" }, async (req, reply) => {
+    // Before the session and the link are looked at, so that it is the same for a link that works and one that does not. The link still opens afterwards.
+    if (isPrefetch(req)) return refusedPage(reply);
+    const session = await sessionOf(req);
+    if (!session) return reply.code(302).header("location", `/signin?return_to=${encodeURIComponent(req.url)}`).send();
+    const ref = (req.params as { ref: string }).ref;
+    if (!isDeleteRef(ref)) return refusedPage(reply);
+    return show(reply, session, ref, inFocus(steppedLine(req.query, "Now choose Delete for good, or keep the note.")));
+  });
+
+  humanRoute(app, { method: "POST", path: "/confirm/:ref", session: "page" }, async (req, reply) => {
+    if (!csrfOk(req)) return forbiddenPage(reply);
+    const session = await sessionOf(req);
+    if (!session) return forbiddenPage(reply);
+    const ref = (req.params as { ref: string }).ref;
+    const seen = oneValue(req.body, "seen");
+    if (!isDeleteRef(ref) || seen === null || !DIGEST.test(seen)) return refusedPage(reply);
+    const link = deleteLinkHash(ref);
+    const toStepup = (): FastifyReply => reply.code(303).header("location", `/stepup?return_to=${encodeURIComponent(deletePath(ref))}`).send();
+    let ctx: PageCtx | undefined;
+    try {
+      ctx = await establishPageContext(tools.context, session.handle, session.id);
+      const asked = await askedFor(ctx, link);
+      if (!asked) return refusedPage(reply);
+      const input = { versionId: asked.ref.id, link, seen, session, orgId: ctx.org, privateScopeId: ctx.privateScopeId, readScopes: ctx.readScopes };
+      // The page's connection goes back before anything takes one of its own.
+      await ctx.abort();
+
+      // The window, before the locks (and again inside them). A closed one goes to step-up and back to the page; the confirm is never replayed.
+      const fresh = await requireFresh(session, { accounts: deps.accounts, guard: deps.guard, clock });
+      if (fresh === "needs_stepup") return toStepup();
+      if (fresh === "unavailable" || !tools.transition) return failedPage(reply);
+      if (fresh !== "fresh") {
+        return sendHtml(reply, 403, page("Second factor needed", html`<h1>A second factor is needed</h1><p>Deleting a shared note needs a second factor. Add one in your account settings, or recover your account.</p>${BACK}`));
+      }
+      const out = await eraseSharedVersion(
+        { keys: tools.keys, ring: tools.ring, transition: tools.transition, directory: tools.context.directory, clock, audit: deps.audit, ...(deps.log ? { log: deps.log } : {}) },
+        input,
+      );
+      if (out.kind === "erased") return donePage(reply, out.finished);
+      if (out.why === "not_fresh") return toStepup();
+      return out.why === "changed" ? await show(reply, session, ref, CHANGED) : refusedPage(reply);
+    } catch (e) {
+      if (e instanceof ContextRejected) return refusedPage(reply);
+      deps.log?.(`delete confirm unavailable: ${failureClass(e)}`);
+      return failedPage(reply);
+    } finally {
+      await ctx?.abort().catch(() => undefined);
+    }
+  });
+}
