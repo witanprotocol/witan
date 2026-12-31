@@ -4,12 +4,12 @@
 
 # The local embedding model (ruling #152): fetched here at a pinned revision, checked against pinned SHA-256 digests, never committed and never
 # fetched while the server runs. The server checks the same digests again at startup.
-FROM node:26.15.0-slim AS model
+FROM node:26.15.1-slim AS model
 WORKDIR /fetch
 COPY deploy/fetch-model.mjs ./
 RUN node fetch-model.mjs /models/all-MiniLM-L6-v2
 
-FROM node:26.15.0-slim AS build
+FROM node:26.15.1-slim AS build
 ARG WITAN_TEST_SEAM=0
 ENV WITAN_TEST_SEAM=${WITAN_TEST_SEAM}
 RUN npm install -g pnpm@11.21.0
@@ -46,14 +46,14 @@ RUN case "$(dpkg --print-architecture)" in amd64) ort=x64 ;; arm64) ort=arm64 ;;
 # PostgreSQL's own dump and restore tools for `witan backup` and `witan load`. They come from the Debian trixie variant of the very image that deploy/compose
 # runs as the database, so they always match its version (scripts/check-compose.test.mjs keeps the two tags together; `pg_dump` refuses a newer server), and
 # trixie is the Debian release of the Node.js image below.
-FROM pgvector/pgvector:0.8.7-pg18-trixie AS pgtools
+FROM pgvector/pgvector:1.0.0-pg18-trixie AS pgtools
 RUN mkdir -p /out/bin /out/lib /out/licenses \
  && cp /usr/lib/postgresql/18/bin/pg_dump /usr/lib/postgresql/18/bin/pg_restore /out/bin/ \
  && cp -L /usr/lib/*-linux-gnu/libpq.so.5 /out/lib/ \
  && cp /usr/share/doc/postgresql-client-18/copyright /out/licenses/postgresql-client-18.txt \
  && cp /usr/share/doc/libpq5/copyright /out/licenses/libpq5.txt
 
-FROM node:26.15.0-slim
+FROM node:26.15.1-slim
 # Set by the release workflow with --build-arg; a local build says so instead of claiming a release.
 ARG WITAN_VERSION=0.0.0-local
 ARG WITAN_REVISION=unknown
