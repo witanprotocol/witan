@@ -137,7 +137,8 @@ export function registerAuthorize(app: FastifyInstance, deps: AuthorizeDeps): vo
    */
   async function consentStep(reply: FastifyReply, session: PageSession, v: Valid) {
     const { client, redirectUri } = v;
-    const blocked = await isBlocked(client.clientId);
+    const entry = await getAgent(pool, client.clientId);
+    const blocked = entry?.status === "blocked";
     // No redemption can follow, so the reset of a changed entry happens here: an unblock must not be decided on old facts (REQ-PRIN-022).
     if (blocked) await recordRedemption(pool, await getOrgId(pool), client, { now: clock.now(), ...(deps.audit ? { audit: deps.audit } : {}) });
     const csrf = issueCsrf(reply);
@@ -163,12 +164,17 @@ export function registerAuthorize(app: FastifyInstance, deps: AuthorizeDeps): vo
     // REQ-PRIN-013 item 4: every server fact (warning, host, registration note, return host) comes before a name the client chose, and the name ends the
     // block, in a term and description under the server's label (#93), the name alone in its own element: no quote characters wrap it, so nothing it holds can close a boundary. The heading never holds a name. A client with no name
     // (REQ-PRIN-034 item 4) is called "this application", never by a part of its host. A pre-registered client's name was given by an administrator and
-    // stays first.
-    const chosen = client.host !== null && client.declaredName !== undefined ? text(client.declaredName) : null;
+    // stays first. The registry's registration says which client that is, never the shape of the client ID (#128). Before a first connection there is no entry
+    // yet: then only the operator's command can have registered a client with no metadata document (REQ-PRIN-035).
+    const given = client.source === "registered" && (entry === null || entry.registration === "pre_registered");
+    const chosenName = given ? undefined : client.source === "cimd" ? client.declaredName : client.name;
+    const chosen = chosenName === undefined ? null : text(chosenName);
     const who =
       client.host !== null
         ? html`This application (client document at <strong>${text(client.host)}</strong>)`
-        : html`<strong>${text(client.name ?? "This application")}</strong> (${CONSENT_TEXT.registered})`;
+        : given
+          ? html`<strong>${text(client.name ?? "This application")}</strong> (${CONSENT_TEXT.registered})`
+          : html`This application (client ID <strong>${text(client.clientId)}</strong>)`;
     const name = chosen === null ? html`` : html`${nameBlock(chosen)}\n`;
     const form = html`<form method="post" action="/authorize">
 <input type="hidden" name="csrf" value="${csrf}">
