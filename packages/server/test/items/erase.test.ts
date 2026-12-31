@@ -433,7 +433,7 @@ describe("erase (T7)", () => {
         await a.e.source(id, "iv_observed", "observed", fin());
         expect(await erase(id)).toEqual(ERASED);
       }
-      await pool().query("update erased_sources set kept_at = now() - interval '24 hours 1 minute' where version_id = $1", [old]);
+      await pool().query("update erased_sources set kept_at = now() - case version_id when $1 then interval '24 hours 6 minutes' else interval '24 hours 4 minutes' end", [old]);
       const timer = startReadLogMaintenance(a.e.k.db.app, (m) => a.logs.push(m), 20);
       try {
         await vi.waitFor(async () => expect(await copies(old)).toEqual([]), { timeout: 5000 });

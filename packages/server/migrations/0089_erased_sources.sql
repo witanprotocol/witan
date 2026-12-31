@@ -3,9 +3,10 @@
 -- What a later write learns from a version that is gone (REQ-SEC-070 item 7). The checks of a write need the source snapshot of every version its writer read in the
 -- observation window. When such a version is erased its snapshot goes with it, so the erase keeps a copy here, apart from the tombstone, for the longest window
 -- there is. The checks then give the result they would give without the delete. The copy holds version IDs, scope IDs and kinds, never a title or content.
+-- `version_id` is no foreign key: the copy is apart from the tombstone, whose row a later erasure may remove.
 -- It takes the place of the entries that an erase used to add to the read log: no entry is added or changed by an erase any more.
 create table erased_sources (
-  version_id text not null references item_versions (id),
+  version_id text not null,
   source_version_id text not null,
   recorded_scope_id text not null,
   via_version_id text,
@@ -43,12 +44,13 @@ begin
 end
 $$;
 
--- Removes the copies that are older than the longest observation window, 24 hours. No argument, so that no caller can shorten the time.
+-- Removes the copies that are older than the longest observation window, 24 hours. Five minutes more, because `kept_at` is the start of a transaction and a read
+-- just before its end still counts for the whole window. No argument, so that no caller can shorten the time.
 create function witan_drop_erased_sources() returns int language plpgsql volatile security definer set search_path = pg_catalog, pg_temp as $$
 declare
   n int;
 begin
-  delete from public.erased_sources where kept_at < now() - interval '24 hours';
+  delete from public.erased_sources where kept_at < now() - interval '24 hours 5 minutes';
   get diagnostics n = row_count;
   return n;
 end

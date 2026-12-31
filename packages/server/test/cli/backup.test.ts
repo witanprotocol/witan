@@ -349,7 +349,8 @@ describe("witan backup and witan load", () => {
   });
 
   describe("what the files hold (TC-CRYPT-002, 016, 017)", () => {
-    it("no canary, name or key bytes in either file, sealed or opened, and no search or read log data", async () => {
+    it("no canary, name or key bytes in either file, sealed or opened, and no search or read log data and no copy of a deleted note's sources", async () => {
+      await k.db.pool.query("insert into erased_sources (version_id, source_version_id, recorded_scope_id, kind) values ('iv_deleted_canary', 'iv_source', 'sc_x', 'observed')");
       expect((await backup()).code).toBe(0);
       const kek = readFileSync(k.kf.path);
       const forbidden = [CANARY, "alice", "G-fin", "G-hr", k.kf.secret, k.kf.secret.toString("base64"), k.kf.secret.toString("base64url"), k.kf.secret.toString("hex"), kek.toString("utf8").trim()];
@@ -366,7 +367,7 @@ describe("witan backup and witan load", () => {
           expect(dump.includes(s), `${kind} opened`).toBe(false);
           expect(sql.includes(typeof s === "string" ? s : s.toString("hex")), `${kind} as SQL`).toBe(false);
         }
-        expect(sql).not.toMatch(/searchcanary|readlog-canary/);
+        expect(sql).not.toMatch(/searchcanary|readlog-canary|iv_deleted_canary/);
         expect(sql).not.toMatch(/COPY (readlog|search)\.|CREATE TABLE readlog\./);
       }
     });

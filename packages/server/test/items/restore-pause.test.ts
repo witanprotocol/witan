@@ -98,6 +98,7 @@ describe("read log markers, the write pause and the observation window", () => {
         await q("update read_log_state set resume_at = null");
         await setup();
         await q("update read_log_state set resume_at = null");
+        await q("insert into erased_sources (version_id, source_version_id, recorded_scope_id, kind) values ('iv_deleted', 'iv_source', 'sc_x', 'observed')");
         logs.length = 0;
         const before = (await state()).marker;
         await start();
@@ -107,6 +108,7 @@ describe("read log markers, the write pause and the observation window", () => {
         expect(await readLogMarker()).toBe(s.marker);
         expect(await writesPausedUntil(k.db.app, k.clock)).toEqual(s.resume_at);
         expect(logs.join("\n")).toContain(s.resume_at?.toISOString());
+        expect(await q("select 1 from erased_sources"), "no copy is left for a read log that is gone").toMatchObject({ rowCount: 0 });
         // A restart does not end or shorten it.
         await start();
         expect((await state()).resume_at).toEqual(s.resume_at);

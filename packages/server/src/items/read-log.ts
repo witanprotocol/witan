@@ -78,7 +78,7 @@ export async function purge(db: Db): Promise<number> {
   return rows[0]?.n ?? 0;
 }
 
-/** Removes the copies of the source snapshots of erased versions once they are older than a day (REQ-SEC-070 item 7). */
+/** Removes the copies of the source snapshots of erased versions once they are past a day (REQ-SEC-070 item 7). */
 export async function dropErasedSources(db: Db): Promise<number> {
   const { rows } = await db.query<{ n: number }>("select witan_drop_erased_sources() as n");
   return rows[0]?.n ?? 0;
@@ -130,6 +130,8 @@ export async function startPause(c: pg.Client, clock: Clock, log: (m: string) =>
     const fresh = new Date(clock.now().getTime() + row.window_seconds * 1000);
     resume = row.resume_at !== null && row.resume_at.getTime() > fresh.getTime() ? row.resume_at : fresh;
     await c.query("update read_log_state set resume_at = $1, marker = $2", [resume, marker]);
+    // Only used together with the read log, which a restore empties (REQ-SEC-070 item 7).
+    await c.query("truncate erased_sources");
     await c.query("commit");
   } catch (e) {
     await c.query("rollback").catch(() => undefined);
