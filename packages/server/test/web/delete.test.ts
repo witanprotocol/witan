@@ -115,6 +115,15 @@ describe("the delete page", () => {
     await refused(carol, theirs);
     expect(await reads(w().carol)).toBe(before);
     expect([await reads(a.hana), await reads(w().alice)]).toEqual([0, 0]);
+    // Another steward of the same place, who may delete the note with a link of their own.
+    await pool().query("insert into scope_stewards (scope_id, person_id) select $1, id from persons where person_handle = $2", [fin(), a.erin]);
+    try {
+      await refused(await a.browserFor(a.erin), path);
+      expect((await read(await a.browserFor(a.erin), await link(v, a.erin))).status).toBe(200);
+      await pool().query("delete from delete_links where person_handle = $1", [a.erin]);
+    } finally {
+      await pool().query("delete from scope_stewards where person_id = (select id from persons where person_handle = $1)", [a.erin]);
+    }
     expect((await pool().query("select 1 from delete_links")).rowCount).toBe(2);
     expect((await read(carol, path)).status).toBe(200);
     // One hour, to the second.
@@ -158,6 +167,30 @@ describe("the delete page", () => {
     expect((await press(carol, path, page.body)).statusCode).toBe(200);
     for (const id of [current, unseen, behind]) expect(await status(id)).toBe("withheld");
     expect(await status(v1)).toBe("superseded");
+  });
+
+  it("the earlier version is only named when it stays readable: not a hidden one, and not the writer's private draft; the days are those of the setting", async () => {
+    const draft = await a.e.put({ scope: w().scopes.priv.alice, kind: "private", status: "superseded", writer: w().alice, title: "Alice's draft", content: "c" });
+    const hidden = await shared("Hidden before");
+    await pool().query("update item_versions set status = 'withheld' where id = $1", [hidden]);
+    const carol = await a.browserFor(w().carol);
+    for (const before of [draft, hidden]) {
+      const page = await read(carol, await link(await shared("Published", { supersedes: before })));
+      expect(page.status).toBe(200);
+      expect(page.body).not.toContain("An earlier version");
+      expect(page.body).not.toContain("Alice's draft");
+    }
+    const { cfg } = a.e.k.db;
+    const days = cfg.erasureBoundDays;
+    const path = await link(await shared("Root"));
+    try {
+      for (const [n, words] of [[7, "7 days"], [1, "1 day"]] as const) {
+        cfg.erasureBoundDays = n;
+        expect(box((await read(carol, path)).body)).toContain(`Backups made before now can still hold an encrypted copy, and the key to it for up to ${words}.`);
+      }
+    } finally {
+      cfg.erasureBoundDays = days;
+    }
   });
 
   it("says each number in its own words", async () => {
