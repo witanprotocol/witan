@@ -321,7 +321,8 @@ export function eraseCases(w: World): void {
           expect((await w.call("alice", "claude", "brain_propose", { item_id: d2.itemId, target_scope_id: w.scope("S-fin") })).isError).toBe(false);
           const page = (await versionPage(carol, d2.marker))?.page;
           expect(page, "carol has the page of D2 open").toBeDefined();
-          const [, r] = await Promise.all([carol.submit(page as NonNullable<typeof page>, { action: /confirm/ }).catch(() => undefined), erase(d2.itemId)]);
+          const [sent, r] = await Promise.all([carol.submit(page as NonNullable<typeof page>, { action: /confirm/ }).catch(() => undefined), erase(d2.itemId)]);
+          expect(sent?.hasForm({ field: "code" }), `round ${String(i)}: the confirm was a real one, not sent to the page that asks for a code`).not.toBe(true);
           const wins = r.isError ? "approval" : "delete";
           if (wins === "approval") {
             expect([await stateOf(w, d1), await stateOf(w, d2)], `round ${String(i)}: the approval won`).toEqual(["superseded", "published"]);
@@ -522,6 +523,8 @@ export function eraseCases(w: World): void {
         const page = (await versionPage(carol, p.marker))?.page;
         expect(page, "carol has the page of the version open").toBeDefined();
         await breakWraps(await dekOf(p), "damaged");
+        // The clock was set back with the restart, so the first verification does not count any more.
+        expect(stepUpAccepted(await acc.stepUpTotp(carol, "carol")), "carol steps up again").toBe(true);
         const sent = await carol.submit(page as NonNullable<typeof page>, { action: /confirm/ });
         expect(sent.status, `the server refused the confirm (${sent.text.slice(0, 200)})`).toBe(503);
         expect(await stateOf(w, p), "not published").toBe("pending");
