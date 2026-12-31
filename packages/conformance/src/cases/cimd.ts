@@ -63,9 +63,7 @@ export function cimdCases(env: CaseEnv): void {
     let watch: OutboundWatch;
     /** The request is refused and, as a capture beside the server shows, the server's container looks up no name and tries to connect nowhere. */
     const refusedUnreached = async (c: TestClient, label: string): Promise<void> => {
-      const { sent } = await watch.during(() => refusedBothWays(c, label, {}, 1500));
-      // `data` is content on a connection that was open before, such as the end of an earlier fetch: no new target can be reached with it.
-      expect(sent.filter((x) => !x.startsWith("data ")), `${label}: the server looked up a name or tried to connect`).toEqual([]);
+      expect(await watch.reachedDuring(() => refusedBothWays(c, label, {}, 1500)), `${label}: the server looked up a name or tried to connect`).toEqual([]);
     };
     beforeAll(async () => {
       watch = await OutboundWatch.start();

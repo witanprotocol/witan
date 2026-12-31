@@ -89,6 +89,14 @@ export class OutboundWatch {
     return { result, sent: [...new Set(this.lines.slice(from, to).map(sentBy).filter((x): x is string => x !== undefined && !x.includes(MARK)))] };
   }
 
+  /**
+   * The names looked up and the addresses a connection was tried to while `act` ran. Content on a connection that was open before, such as the end of an earlier fetch,
+   * is left out: no new target can be reached with it.
+   */
+  async reachedDuring(act: () => Promise<unknown>): Promise<string[]> {
+    return (await this.during(act)).sent.filter((x) => !x.startsWith("data "));
+  }
+
   /** Connects to the mark address from the container and waits until the capture has printed it: every earlier packet is printed too. */
   private async settled(): Promise<number> {
     const mark = `connect ${MARK}:${String(++this.port)}`;
