@@ -4,7 +4,7 @@
 // (a), (b), TC-AUTH-031 admin create path, TC-CRYPT-034 (a) admin page clause.
 import { randomUUID } from "node:crypto";
 import pg from "pg";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { keyForm } from "../../src/accounts/name.js";
 import { setupCodeMatches, SETUP_CODE_LIFETIME_MS } from "../../src/accounts/setup-code.js";
 import { cancelAccountSetupCode, createAccount, CREATE_FORM_REF, reissueSetupCode, type AccountAdminDeps } from "../../src/admin/accounts-create.js";
@@ -87,6 +87,42 @@ describe("account creation with a setup code", () => {
     }
   });
 
+  // REQ-PRIN-029 item 1, REQ-AUD-070, REQ-PRIN-026 item 5.
+  it("a display name given at creation is sealed and recorded after the creation; a bad one is a field error, and one already shown is asked about before any key is written", async () => {
+    const actor = await newActor();
+    const shown = uniq("Paul Jones ");
+    const create = async (token: FormToken, name: string, displayName: string) => createAccount(d, actor, token, { name, displayName, groups: [] });
+    const first = await create(await form(actor, "account.create", CREATE_FORM_REF), uniq("paul"), ` ${shown} `);
+    const handle = first.kind === "done" ? (first.value?.handle as PersonHandle) : ("" as PersonHandle);
+    expect((await open(handle)).displayName).toBe(shown);
+    const rows = await auditOf(handle);
+    expect(rows.map((x) => [x.action, x.attrs["change"]])).toEqual([["account.create", undefined], ["account.display_name", "set"], ["account.setup_code", "issued"]]);
+    expect(new Set(rows.map((x) => x.action_id)).size).toBe(1);
+    const before = await persons();
+    expect(await create(await form(actor, "account.create", CREATE_FORM_REF), "two words", "\u200b ")).toEqual({
+      kind: "invalid",
+      fields: { name: "name_bad_char", display_name: "name_empty" },
+      input: { name: "two words", display_name: "\u200b " },
+    });
+    const ring = new pg.Pool({ connectionString: w.k.db.cfg.keyringDatabaseUrl, max: 1 });
+    try {
+      const keys = async () => (await ring.query<{ n: string }>("select (select count(*) from person_keys) + (select count(*) from key_log) as n")).rows[0]?.n;
+      const written = await keys();
+      const name = uniq("other");
+      const asked = await create(await form(actor, "account.create", CREATE_FORM_REF), name, shown.toUpperCase());
+      expect(asked).toMatchObject({ kind: "confirm", warning: "display_name_shared", clash: { ownSignIn: false, others: { count: 1 } } });
+      // The sign-in name being created counts as the account's own.
+      const own = uniq("own");
+      expect(await create(await form(actor, "account.create", CREATE_FORM_REF), own, own.toUpperCase())).toMatchObject({ kind: "confirm", clash: { ownSignIn: true } });
+      expect(await persons()).toBe(before);
+      expect(await keys()).toBe(written);
+      expect(await entryOf(name)).toBeNull();
+      expect((await create((asked as { token: FormToken }).token, name, shown.toUpperCase())).kind).toBe("done");
+    } finally {
+      await ring.end();
+    }
+  });
+
   it("a name that is taken, empty or not allowed is a field error with the input kept, and creates nothing", async () => {
     const actor = await newActor();
     const taken = uniq("Taken");
@@ -121,12 +157,15 @@ describe("account creation with a setup code", () => {
     expect(await entryOf(name)).toBeNull();
     const actor = await newActor();
     const token = await form(actor, "account.create", CREATE_FORM_REF);
-    expect((await createAccount(d, actor, token, { name, groups: [randomUUID() as GroupId] })).kind).toBe("stale");
+    const gone = [randomUUID() as GroupId];
+    // A group that is gone is a field error that keeps the entries (#186); an ID no form can show is not.
+    expect(await createAccount(d, actor, token, { name, groups: gone })).toEqual({ kind: "invalid", fields: { group_name: "group_gone" }, input: { name, groups: gone } });
+    expect(await createAccount(d, actor, token, { name, groups: ["x" as GroupId] })).toEqual({ kind: "stale", why: "changed" });
     expect(await entryOf(name)).toBeNull();
     expect(await persons()).toBe(before + 1);
     const ok = await createAccount(d, actor, await form(actor, "account.create", CREATE_FORM_REF), { name, groups: [] });
     expect(ok.kind).toBe("done");
-    // The token of the stale attempt rolled back with it; once used by a committed creation it is `used`.
+    // The token of the refused attempt rolled back with it; once used by a committed creation it is `used`.
     const once = await form(actor, "account.create", CREATE_FORM_REF);
     expect((await createAccount(d, actor, once, { name: uniq("Once"), groups: [] })).kind).toBe("done");
     expect(await createAccount(d, actor, once, { name: uniq("Twice"), groups: [] })).toEqual({ kind: "stale", why: "used" });
@@ -162,10 +201,26 @@ describe("account creation with a setup code", () => {
       expect(await createAccount(d, actor, forms.once, { name: uniq("Used"), groups: [] })).toEqual({ kind: "stale", why: "used" });
       expect((await createAccount(d, actor, forms.other, { name: uniq("Other"), groups: [] })).kind).toBe("forbidden");
       expect((await createAccount(d, demoted, forms.demoted, { name: uniq("Demoted"), groups: [] })).kind).toBe("not_admin");
-      expect(await createAccount(d, actor, forms.gone, { name: uniq("Gone"), groups: [gone] })).toEqual({ kind: "stale", why: "changed" });
+      expect(await createAccount(d, actor, forms.gone, { name: uniq("Gone"), groups: [gone] })).toMatchObject({ kind: "invalid", fields: { group_name: "group_gone" } });
       expect(await keys()).toBe(before);
     } finally {
       await ring.end();
+    }
+    // A group deleted after that check is found under the locks, with the same answer, and nothing is made.
+    const actor = await newActor();
+    const last = (await insertGroup(w.k.db.pool, uniq("Last"))) as GroupId;
+    const insert = d.ring.insertLookupEntry.bind(d.ring);
+    const during = vi.spyOn(d.ring, "insertLookupEntry").mockImplementation(async (...a) => {
+      await w.k.db.pool.query("delete from groups where id = $1", [last]);
+      return insert(...a);
+    });
+    try {
+      const made = await persons();
+      expect(await createAccount(d, actor, await form(actor, "account.create", CREATE_FORM_REF), { name: uniq("Last"), groups: [last] })).toMatchObject({ kind: "invalid", fields: { group_name: "group_gone" } });
+      expect(during).toHaveBeenCalledTimes(1);
+      expect(await persons()).toBe(made);
+    } finally {
+      during.mockRestore();
     }
   });
 

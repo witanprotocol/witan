@@ -198,7 +198,7 @@ export function dirLeakCases(w: World): void {
         expect(second, "(b) carol's queue still lists W2").toBeDefined();
         const page = (second as NonNullable<typeof second>).page;
         expect(page.text, "(b) no part of alice's account name").not.toMatch(/\balice\b/i);
-        expect(page.text, "(b) the writer field of the page shows unknown").toMatch(/Written by \(sign-in name\)[^]{0,200}unknown/i);
+        expect(page.text, "(b) the writer field of the page shows unknown").toMatch(/Written by\b[^]{0,40}unknown/i);
         expect((await alertCount()) - alertsBefore, "(b) the integrity alert is raised").toBeGreaterThanOrEqual(1);
         expect(grep(await alertRowsText(a, [alice], rowsBefore), ["alice", alice, await w.handle("carol")]), "(b) and is content-free: no name, alice's handle only as the subject of her record's alert, and not the reader's (REQ-CRYPT-130 items 1 and 2)").toEqual([]);
         const rejected = await b2.submit(page, { action: /reject/ });

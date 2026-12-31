@@ -11,7 +11,7 @@ import { makeApp, textOf, ACTOR, type Harness, type Over } from "./harness.js";
 let h: Harness | undefined;
 afterEach(async () => void (await h?.close()));
 
-const ALL: AccountDetail["forms"] = Object.fromEntries((["account.setup_code", "account.setup_code_cancel", "account.disable", "account.enable", "account.roles", "account.sessions_revoke", "account.password_reenable", "account.reset"] as AccountActionKind[]).map((k) => [k, tok(k)]));
+const ALL: AccountDetail["forms"] = Object.fromEntries((["account.setup_code", "account.setup_code_cancel", "account.disable", "account.enable", "account.roles", "account.display_name", "account.sessions_revoke", "account.password_reenable", "account.reset"] as AccountActionKind[]).map((k) => [k, tok(k)]));
 const LOCAL_ONLY = 'works only on this computer, so a colleague cannot reach it. Before you invite colleagues, give Witan a web address: see "Opening it to the network" in docs/operators.md.';
 const ISSUED: SetupCodeIssued = { handle: H.carol, code: "H7QK2M9DXW4RP3TN", expires: "2026-12-09T09:30:00.000Z" };
 const done = (line: string, value?: unknown): AdminResult<never> => ({ kind: "done", line, ...(value !== undefined ? { value } : {}) }) as never;
@@ -162,7 +162,7 @@ describe("create (wireframe 04)", () => {
   const list = vi.fn(async () => ({ accounts: [], page: 1, pages: 1, forms: { "account.create": tok("create") } }));
   const base = (create = vi.fn()): Over => ({ accounts: { list, create } as never, groups: { list: groups } as never });
 
-  it("the form has the name field with its rules, the groups as choices with their reference and size, and no password, email, display name or admin box", async () => {
+  it("the form has the name field with its rules, the groups as choices with their reference and size, an optional name shown to colleagues, and no password, email or admin box", async () => {
     const a = await app(base());
     const r = await a.get("/admin/accounts/new", "admin");
     const t = textOf(r.body);
@@ -176,7 +176,8 @@ describe("create (wireframe 04)", () => {
     expect(r.body).not.toContain('type="password"');
     expect(r.body).not.toContain('name="email"');
     expect(r.body).not.toContain('name="admin"');
-    expect(t).not.toContain("Display name");
+    expect(t).toContain("Name shown to colleagues (optional)");
+    expect(r.body).toMatch(/<input[^>]*name="display_name"/);
     expect(t).not.toContain(LOCAL_ONLY);
   });
 
@@ -199,7 +200,8 @@ describe("create (wireframe 04)", () => {
   it("a created account answers with the setup code page itself: shown once, no redirect, no done line, no Print button, the print line instead", async () => {
     const create = vi.fn(async () => done("none", ISSUED));
     const a = await app(base(create));
-    const r = await a.post("/admin/accounts/new", { token: "tok-create", name: "carol", g__GRPSALES1: "1" }, "admin");
+    const r = await a.post("/admin/accounts/new", { token: "tok-create", name: "carol", display_name: "", g__GRPSALES1: "1" }, "admin");
+    // An empty field is no name; anything typed goes to the server as typed.
     expect(create).toHaveBeenCalledWith(ACTOR, "tok-create", { name: "carol", groups: ["GRPSALES1"] });
     expect(r.status).toBe(200);
     expect(r.headers["location"]).toBeUndefined();
@@ -254,7 +256,7 @@ describe("create (wireframe 04)", () => {
     expect(r.status).toBe(303);
     expect(r.headers["location"]).toBe(`/stepup?return_to=${encodeURIComponent("/admin/accounts/new")}&draft=dk1`);
     const back = await a.get("/admin/accounts/new?draft=dk1&stepped=1", "admin");
-    expect(draft).toHaveBeenLastCalledWith(expect.anything(), "dk1", { kind: "account.create", objectRef: "new" });
+    expect(draft).toHaveBeenLastCalledWith(expect.anything(), "dk1", { kind: "account.create", objectRef: "new", token: "tok-create" });
     expect(back.body).toContain('value="carol"');
     // The ticked group comes back too (Quinn Q1).
     expect(back.body).toMatch(/name="g__GRPSALES1"[^>]*checked/);
@@ -413,6 +415,45 @@ describe("one account (wireframe 03)", () => {
   it("an unknown handle is the not-found page", async () => {
     expect((await page(null)).status).toBe(404);
   });
+
+  it("the name shown to colleagues: its value or none, as text, with a form of its own; removing it is a separate form (REQ-PRIN-026)", async () => {
+    const own = `/admin/accounts/${H.carol}/display-name`;
+    const none = await page(view({}));
+    expect(textOf(none.body)).toContain('Name shown to colleagues None. Colleagues see "a colleague" instead. People who approve notes see the sign-in name. Add a name');
+    await h?.close();
+    const remove = vi.fn(async () => done("display_name_removed"));
+    const carol = summary(H.carol, "carol", { displayName: "Carol <i>" });
+    const a = await app(withDetail(view({}, carol), { removeDisplayName: remove, setDisplayName: vi.fn(async () => ({ kind: "invalid", fields: { display_name: "name_empty" }, input: { display_name: " " } })) }));
+    const shown = await a.get(`/admin/accounts/${H.carol}`, "admin");
+    expect(shown.body).toContain("<bdi>Carol &#60;i&#62;</bdi>");
+    expect(shown.body).toContain(`href="${own}"`);
+    const form = await a.get(own, "admin");
+    expect(form.body).toContain('value="Carol &#60;i&#62;"');
+    expect(textOf(form.body)).toContain("A change shows on every note carol ever wrote, not only on new ones.");
+    expect(textOf(form.body)).toContain("For example Alice Smith. Do not use the sign-in name.");
+    expect(textOf(form.body)).toContain("People who approve notes will still see the sign-in name.");
+    const bad = await a.post(own, { token: "tok-account.display_name", display_name: " " }, "admin");
+    expect(bad.status).toBe(400);
+    expect(bad.body).toContain('<a href="#display_name">Enter a name. To show no name, use &#34;Remove the name&#34; below.');
+    const gone = await a.post(`${own}/remove`, { token: hiddenOf(form.body, `${own}/remove`, "token") as string }, "admin");
+    expect(remove).toHaveBeenCalledWith(ACTOR, "tok-account.display_name", H.carol);
+    expect(gone.headers["location"]).toBe(`/admin/accounts/${H.carol}?done=display_name_removed`);
+    await a.close();
+    // Every reason that applies is on the one page before the save, in Uma's order (decision #386).
+    for (const [clash, reasons] of [
+      [{ ownSignIn: true, signInOf: "bob", others: { count: 3, first: "annl" } }, ["This is the name carol signs in with. Everyone who can read carol's notes would see it, and so would their AI apps. It is safer to keep sign-in names private. A full name, such as Alice Smith, is better.", "Another person signs in with this name: bob. Colleagues could think that bob wrote carol's notes, and they would see a sign-in name that is safer kept private.", "3 other people already have this name, among them the account annl. Colleagues will not be able to tell them apart."]],
+      [{ ownSignIn: false, others: { count: 1, first: "annl" } }, ["Another person already has this name: the account annl. Colleagues will not be able to tell the two apart."]],
+    ] as const) {
+      const c = await app(withDetail(view({}, carol), { setDisplayName: vi.fn(async () => ({ kind: "confirm", warning: "display_name_shared", clash, token: tok("next"), draftKey: "dk" })) }));
+      const asked = await c.post(own, { token: "tok-account.display_name", display_name: "Carol" }, "admin");
+      expect(textOf(asked.body)).toContain(`Use the name "Carol" for carol? Warning: check this name before you use it. ${reasons.join(" ")} Use this name anyway Go back and change it`);
+      await c.close();
+    }
+    // A record that does not open offers no such form (REQ-ADM-013 item 1).
+    const b = await app(withDetail(detail({ readable: false, handle: H.carol, admin: false, stewardOf: [], status: "enabled" })));
+    expect((await b.get(`/admin/accounts/${H.carol}`, "admin")).body).not.toContain("/display-name");
+    expect((await b.get(own, "admin")).status).toBe(409);
+  });
 });
 
 describe("roles (wireframe 07)", () => {
@@ -470,6 +511,14 @@ describe("roles (wireframe 07)", () => {
     expect(r.body).toMatch(/name="admin"[^>]*checked/);
     expect(r.body).toMatch(/name="s__s2"[^>]*checked/);
     expect(r.body).not.toMatch(/name="s__s1"[^>]*checked/);
+    await a.close();
+    // Another admin changed the roles during the step-up: the stored roles with the box, and no line about the entries (#110).
+    const b = await app({ ...withDetail(body(), { saveRoles: vi.fn() }), scopes: { list: scopes } as never, draft: vi.fn(async () => "changed") as never });
+    const c = await b.get(`/admin/accounts/${H.carol}/roles?draft=dkr&stepped=1`, "admin");
+    expect(textOf(c.body)).toContain("Roles for carol changed while you were looking at it. Nothing was changed.");
+    expect(textOf(c.body)).not.toContain("You confirmed it is you");
+    expect(c.body).not.toMatch(/name="admin"[^>]*checked/);
+    expect(c.body).toMatch(/name="s__s1"[^>]*checked/);
   });
 
   it("an account waiting for setup has no roles form, only the sentence", async () => {
@@ -498,7 +547,7 @@ describe("roles (wireframe 07)", () => {
   });
 
   it("the no-admin-factor warning page carries the choices and the new token, and its save is the second post", async () => {
-    const save = vi.fn(async () => ({ kind: "confirm", warning: "no_admin_factor", token: "tok-new" as FormToken }) as AdminResult<never>);
+    const save = vi.fn(async () => ({ kind: "confirm", warning: "no_admin_factor", token: "tok-new" as FormToken, draftKey: "dkw" as DraftKey }) as AdminResult<never>);
     const a = await setup(body(), save);
     const r = await a.post(`/admin/accounts/${H.carol}/roles`, { token: "tok-roles", admin: "1", s__s1: "1" }, "admin");
     const t = textOf(r.body);
@@ -526,6 +575,9 @@ describe("roles (wireframe 07)", () => {
     const a = await setup(body(), vi.fn(async () => ({ kind: "stale", why: "changed" }) as AdminResult<never>));
     const r = await a.post(`/admin/accounts/${H.carol}/roles`, { token: "t", admin: "1" }, "admin");
     expect(r.status).toBe(409);
+    // The stored roles, never the boxes of the stale submission (REQ-SEC-049, #110).
+    expect(r.body).not.toMatch(/name="admin"[^>]*checked/);
+    expect(r.body).toMatch(/name="s__s1"[^>]*checked/);
     expect(r.body).toMatch(/id="focus-box"[^>]*autofocus/);
     expect(textOf(r.body)).toContain("Roles for carol changed while you were looking at it. Nothing was changed.");
   });
@@ -659,6 +711,14 @@ describe("the confirmation pages (wireframes 05, 06, 24)", () => {
       expect(r.body).toMatch(/name="reason"[^>]*value="factors_lost"[^>]*checked/);
       expect(r.body).not.toMatch(/name="tick"[^>]*checked/);
       expect(textOf(r.body)).toContain("You confirmed it is you");
+      await a.close();
+      // The account changed since the reason was chosen: during the step-up, or before the submit (#110).
+      const b = await setup(resetDetail(), { reset: vi.fn(async () => ({ kind: "stale", why: "changed" }) as AdminResult) }, { draft: vi.fn(async () => "changed") as never });
+      for (const c of [await b.get(url("reset") + "?draft=k&stepped=1", "admin"), await b.post(url("reset"), { token: "tok-reset", reason: "factors_lost", tick: "1" }, "admin")]) {
+        expect(textOf(c.body)).toContain("changed while you were looking at it. Nothing was changed.");
+        expect(textOf(c.body)).not.toContain("You confirmed it is you");
+        expect(c.body).not.toMatch(/name="(reason|tick)"[^>]*checked/);
+      }
     });
 
     it("your own account, an account with no factor, an account waiting for setup and an unreadable one each get their one sentence", async () => {

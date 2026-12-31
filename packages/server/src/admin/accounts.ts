@@ -33,13 +33,15 @@ import type {
   FormKind,
   FormToken,
   Forms,
+  NameClash,
   ScopeId,
 } from "./api.js";
-import { CREATE_FORM_REF, type AccountAdminDeps } from "./accounts-create.js";
+import { checkUsersBound, CREATE_FORM_REF, recordMoved, type AccountAdminDeps } from "./accounts-create.js";
 import { act, stale, type Body } from "./act.js";
 import { AdminAbort, type AdminTx } from "./commit.js";
 import type { DraftInput } from "./drafts.js";
 import { issueForm, type Bound } from "./forms.js";
+import { checkDisplayName, displayNameClash } from "./names.js";
 import { groupRefs, scopeRefs } from "./refs.js";
 
 export interface AccountServiceDeps extends AccountAdminDeps {
@@ -115,6 +117,7 @@ async function summaries(d: AccountServiceDeps, listings: readonly AccountListin
       readable: true,
       handle: l.handle,
       name: l.name,
+      ...(l.record.displayName !== undefined ? { displayName: l.record.displayName } : {}),
       admin: l.admin,
       stewardOf,
       status: l.status === "active" ? "enabled" : "disabled",
@@ -233,6 +236,8 @@ export async function accountDetail(d: AccountServiceDeps, actor: AdminActor, ha
     const users = { users: u.generation };
     const roles = { users: u.generation, stewards: u.stewards };
     const enabled = u.status === "active";
+    // In every state whose record opens, one's own account and one turned off included: the name stays on the notes the person wrote (REQ-ADM-013).
+    if (!l.unreadable) await issue("account.display_name", { users: u.generation, record: l.record.generation });
     if (l.unreadable) {
       if (u.isAdmin || u.stewards.length > 0) await issue("account.roles", roles);
       await issue("account.sessions_revoke", {});
@@ -370,6 +375,48 @@ export async function saveRoles(d: AccountServiceDeps, actor: AdminActor, token:
     ]);
     return { kind: "done", line: grant || remove ? "admin_role_changed" : "roles_saved" };
   }, { admin: input.admin, stewardOf: input.stewardOf });
+}
+
+/** Sets or changes the name colleagues see (REQ-PRIN-026): asked about once when it is taken or a sign-in name (`displayNameClash`), never refused for that. */
+export async function setDisplayName(d: AccountServiceDeps, actor: AdminActor, token: FormToken, handle: PersonHandle, input: { name: string }): Promise<AdminResult> {
+  const kept = { display_name: input.name };
+  const checked = checkDisplayName(input.name);
+  if (!checked.ok) return { kind: "invalid", fields: { display_name: checked.key }, input: kept };
+  if (!d.keys.serving()) return { kind: "unavailable" };
+  // Before the action's transaction: it opens every record, each on a connection of its own.
+  const clash = await displayNameClash({ pool: d.pool, accounts: d.accounts }, checked.name, { handle });
+  return writeDisplayName(d, actor, token, handle, checked.name, clash, kept);
+}
+
+/** Removes the name colleagues see: its own action, never an empty name (REQ-PRIN-026 item 5). */
+export async function removeDisplayName(d: AccountServiceDeps, actor: AdminActor, token: FormToken, handle: PersonHandle): Promise<AdminResult> {
+  return writeDisplayName(d, actor, token, handle, undefined, null);
+}
+
+function writeDisplayName(d: AccountServiceDeps, actor: AdminActor, token: FormToken, handle: PersonHandle, name: string | undefined, clash: NameClash | null, draft?: DraftInput): Promise<AdminResult> {
+  return run(d, actor, token, "account.display_name", handle, "share", async (tx, bound, collector) => {
+    await checkUsersBound(tx, handle, bound);
+    if (clash && bound["confirmed"] !== "display_name_shared") return { kind: "confirm", warning: "display_name_shared", clash };
+    const line = name === undefined ? "display_name_removed" : "display_name_saved";
+    const changed = await d.accounts.changeWithin(
+      tx.client,
+      handle,
+      (record) => {
+        if (recordMoved(bound, record.generation)) stale();
+        const had = record.displayName;
+        // The same name again changes nothing, so it leaves no record of a change.
+        if (had === name) throw new AdminAbort({ kind: "done", line });
+        if (name === undefined) delete record.displayName;
+        else record.displayName = name;
+        return name === undefined ? ("removed" as const) : had === undefined ? ("set" as const) : ("changed" as const);
+      },
+      collector,
+    );
+    if (changed.kind === "unavailable") throw new AdminAbort({ kind: "unavailable" });
+    if (changed.kind === "unreadable") throw new AdminAbort({ kind: "refused", reason: "not_readable" });
+    await tx.append(actions.accountDisplayName({ actor: who(actor), subject: handle, change: changed.value }));
+    return { kind: "done", line };
+  }, draft);
 }
 
 /** Signs the account out everywhere (REQ-SEC-016): every page session, OAuth family, refresh token and authorization code ends; the holder is told. */

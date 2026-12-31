@@ -6,8 +6,9 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { DEFAULT_CLIENT, type Tokens } from "../adapter.js";
+import { OutboundWatch } from "../outbound.js";
 import { b64u, decode, type CaseEnv, type Claims } from "./support.js";
 
 /** A fresh P-256 key K and a self-signed certificate for it (openssl, per run). */
@@ -63,6 +64,11 @@ export function tokenCases(env: CaseEnv): void {
     const k = freshKeyAndCert();
     const other = "https://other.example.test/mcp";
 
+    let watch: OutboundWatch;
+    beforeAll(async () => {
+      watch = await OutboundWatch.start();
+    }, 180_000);
+    afterAll(() => watch?.stop());
     beforeAll(async () => {
       g = await get().signIn("alice", DEFAULT_CLIENT);
       ({ header, claims } = decode(g.access_token));
@@ -145,8 +151,11 @@ export function tokenCases(env: CaseEnv): void {
         const harness = env.harness();
         const before = harness.hits().length;
         const connectionsBefore = harness.connections().length;
-        await expectRefused(signWith(k.key, { ...header, kid: "k", ...extra() }, claims), name);
-        if (fetched) {
+        const refuse = (): Promise<unknown> => expectRefused(signWith(k.key, { ...header, kid: "k", ...extra() }, claims), name);
+        if (!fetched) await refuse();
+        else {
+          // The capture also shows a fetch that starts within a second after the answer.
+          expect(await watch.reachedDuring(refuse), "the server looked up a name or tried to connect").toEqual([]);
           const hits = harness.hits().slice(before).filter((h) => h.path === fetched);
           expect(hits, `the server fetched ${fetched}`).toEqual([]);
           expect(harness.connections().slice(connectionsBefore), "the server connected to the harness host").toEqual([]);
@@ -175,8 +184,10 @@ export function tokenCases(env: CaseEnv): void {
         const harness = env.harness();
         const before = harness.hits().length;
         const connectionsBefore = harness.connections().length;
-        await brainSigned(name, { ...header, ...extra() }, claims);
-        if (fetched) {
+        const refuse = (): Promise<unknown> => brainSigned(name, { ...header, ...extra() }, claims);
+        if (!fetched) await refuse();
+        else {
+          expect(await watch.reachedDuring(refuse), "the server looked up a name or tried to connect").toEqual([]);
           expect(harness.hits().slice(before).filter((h) => h.path === fetched), `the server fetched ${fetched}`).toEqual([]);
           expect(harness.connections().slice(connectionsBefore), "the server connected to the harness host").toEqual([]);
         }

@@ -138,14 +138,31 @@ describe("the approval page", () => {
       expect(res.headers["x-frame-options"]).toBe("DENY");
       expect(res.headers["cache-control"]).toBe("no-store");
       expect(await logged(a.e.w.carol, id)).toEqual([a.e.w.scopes.fin]);
+      const both = async () => [(await carol.req("GET", `/approvals/${id}`)).body, (await carol.req("GET", "/approvals")).body] as const;
+      const [plainPage, plainQueue] = await both();
+      expect(plainPage).toContain("<dt>Written by (sign-in name)</dt><dd><bdi>alice</bdi></dd>\n<dt>Agent level");
+      expect(plainQueue).toContain("by <bdi>alice</bdi> (sign-in name).");
+      // A display name is not unique, so the labelled sign-in name stands beside it, on the queue too; both are shown as text (REQ-WRT-021, decision #386).
+      const show = (name?: string) => a.store.changeRecord(a.e.w.alice as PersonHandle, (r) => (name === undefined ? void delete r.displayName : void (r.displayName = name)));
+      try {
+        // The second one is the sign-in name of the steward who reads the page.
+        for (const [name, shown] of [["Alice <b>Smith</b>", "Alice &#60;b&#62;Smith&#60;/b&#62;"], ["carol", "carol"]] as const) {
+          await show(name);
+          const [page, queue] = await both();
+          expect(page).toContain(`<dt>Written by</dt><dd><bdi>${shown}</bdi></dd>\n<dt>Sign-in name</dt><dd><bdi>alice</bdi></dd>`);
+          expect(queue).toContain(`by <bdi>${shown}</bdi> (sign-in name: <bdi>alice</bdi>).`);
+        }
+      } finally {
+        await show();
+      }
     });
 
     it("names an agent by what the server knows first (hosts, a warning at A3 and A4), and a metadata document client's chosen name last, quoted and in its own element, on the queue line, the agent filter and the version page (REQ-PRIN-013, REQ-WRT-021)", async () => {
-      const add = (clientId: string, name: string | null, hosts: string[], level: string, status = "approved") =>
+      const add = (clientId: string, name: string | null, hosts: string[], level: string, status = "approved", registration = clientId.startsWith("https://") ? "client_id_metadata" : "pre_registered") =>
         pool().query(
-          `insert into agents (client_id, org_id, registration, auth_method, redirect_hosts, level, status, client_name) values ($1, $2, case when $1 like 'https://%' then 'client_id_metadata' else 'pre_registered' end, 'none', $3, $5, $6, $4)
+          `insert into agents (client_id, org_id, registration, auth_method, redirect_hosts, level, status, client_name) values ($1, $2, $7, 'none', $3, $5, $6, $4)
            on conflict (client_id) do update set redirect_hosts = excluded.redirect_hosts, client_name = excluded.client_name, level = excluded.level, status = excluded.status`,
-          [clientId, a.e.w.orgId, hosts, name, level, status],
+          [clientId, a.e.w.orgId, hosts, name, level, status, registration],
         );
       const mimic = "Claude (registered with this server)";
       const forged = 'Claude" (A1: proved its identity with a key or secret; status now: approved)';
@@ -170,7 +187,7 @@ describe("the approval page", () => {
       };
       const worse = (x: string, y: string) => (["A4", "A3", "A2", "A1"].find((l) => l === x || l === y) ?? x);
       // key: [client ID, chosen name or null, return hosts, level on the version, level in the registry now, the text a person reads for a given level]
-      type Case = { id: string; name: string | null; hosts: string[]; written: string; now: string; status?: string; text: (w: string) => string };
+      type Case = { id: string; name: string | null; hosts: string[]; written: string; now: string; status?: string; registration?: string; text: (w: string) => string };
       const cases: Record<string, Case> = {
         named: { id: "https://evil.example/m.json", name: "Claude", hosts: ["https://app.evil.example", "http://127.0.0.1:4000"], written: "A2", now: "A2", text: (w) => `evil.example (returns to app.evil.example, http://127.0.0.1:4000)${w}, calls itself "Claude"` },
         nameless: { id: "https://bare.example:8443/c.json", name: null, hosts: ["https://bare.example:8443"], written: "A2", now: "A2", text: (w) => `bare.example:8443 (returns to bare.example:8443)${w}, gave no name; client ID https://bare.example:8443/c.json` },
@@ -187,9 +204,12 @@ describe("the approval page", () => {
       // public client with an https redirect is A4 too and gets the same words as every other A4 route.
       cases.driftUp = { id: "https://driftup.example/m.json", name: "Claude", hosts: ["https://driftup.example"], written: "A2", now: "A4", status: "new", text: (w) => `driftup.example (returns to driftup.example)${w}, calls itself "Claude"` };
       cases.regA4 = { id: "reg-a4-client", name: "Reg Agent", hosts: ["https://app.reg.example"], written: "A4", now: "A4", text: (w) => `Reg Agent (registered with this server; returns to app.reg.example)${w}` };
+      // #128: the registration decides whose name it is, not the shape of the client ID. A client that registered itself has a server-issued ID that is no URL.
+      cases.dynamic = { id: "dyn-7f3a", name: mimic, hosts: ["https://app.dyn.example"], written: "A4", now: "A4", registration: "dynamic", text: (w) => `client ID dyn-7f3a (returns to app.dyn.example)${w}, calls itself "${mimic}"` };
+      cases.dynamicNameless = { id: "dyn-91bc", name: null, hosts: ["https://app.dyn.example"], written: "A4", now: "A4", registration: "dynamic", text: (w) => `client ID dyn-91bc (returns to app.dyn.example)${w}, gave no name` };
       const ids: Record<string, string> = {};
       for (const [k, c] of Object.entries(cases)) {
-        await add(c.id, c.name, c.hosts, c.now, c.status);
+        await add(c.id, c.name, c.hosts, c.now, c.status, c.registration);
         ids[k] = await a.proposal({ agent: c.id, agentName: c.name, agentLevel: c.written, title: `Q-${k}` });
       }
       // A pre-registered client (an administrator gave its name, level A3): no chosen name, and the warning ends the line.
@@ -220,7 +240,7 @@ describe("the approval page", () => {
       };
       for (const [k, c] of Object.entries(cases)) {
         const li = lines.find((l) => l.includes(`Q-${k}`)) ?? "";
-        const chosenName = c.id.startsWith("https://") ? c.name : null; // the name of a pre-registered client was given by the deployment
+        const chosenName = k === "regA4" ? null : c.name; // the name of a pre-registered client was given by the deployment
         const shownLevel = worse(c.written, c.now);
         // #94: the p.warning opens the entry, before the title and before the name; no warning text is left in the sentence; A1 and A2 get none.
         // A hidden prefix in the heading, outside the link, carries the same signal to heading navigation (Uma S2).
@@ -277,6 +297,13 @@ describe("the approval page", () => {
       const goneLi = ([...(await carol.req("GET", "/approvals")).body.matchAll(/<li class="item[^"]*">(.*?)<\/li>/gs)].map((m) => m[1] ?? "")).find((l) => l.includes("Q-gone")) ?? "";
       expect(goneLi.startsWith(WP.A4 ?? "")).toBe(true);
       expect((await carol.req("GET", `/approvals/${gone}`)).body).toContain(`<section class="body">\n${WP.A4}\n<h2>Content</h2>`);
+      // A client the registry does not hold has no known registration, so its name is shown as its own choice, whatever its client ID looks like (#128).
+      const lost = await a.proposal({ agent: "lost-client", agentName: mimic, agentLevel: "A4", title: "Q-lost" });
+      const lostLi = ([...(await carol.req("GET", "/approvals")).body.matchAll(/<li class="item[^"]*">(.*?)<\/li>/gs)].map((m) => m[1] ?? "")).find((l) => l.includes("Q-lost")) ?? "";
+      check("unregistered queue line", lostLi, "A4", "client ID lost-client", mimic);
+      const lostDd = agentDd((await carol.req("GET", `/approvals/${lost}`)).body);
+      expect(plain(lostDd.replace(/<dl class="agent-name">.*$/s, ""))).toBe(`client ID lost-client, ${W4}`);
+      expect(lostDd).toContain(`<dt>Name chosen by the agent</dt><dd><bdi class="chosen">${mimic}</bdi></dd>`);
       const preLi = lines.find((l) => l.includes("Q-pre")) ?? "";
       expect(preLi.startsWith(WP.A3 ?? "")).toBe(true);
       check("pre-registered queue line", preLi, "A3", pre, null);
@@ -307,7 +334,7 @@ describe("the approval page", () => {
       expect(queue).toContain(`<a href="/approvals/${id}"><span class="written">${esc(S.title)}</span></a>`);
       expect(queue).toContain(`<dt>Name chosen by the agent</dt><dd><bdi class="chosen">${esc(S.agent)}</bdi></dd>`);
       expect(queue).toContain("For <strong><bdi>Finance</bdi></strong>. Proposed ");
-      expect(queue).toContain(" by <bdi>alice</bdi>.");
+      expect(queue).toContain(" by <bdi>alice</bdi> (sign-in name).");
       // The version page: each field in its element, the name behind its label, the facts before the sheet in the source.
       expect(version).toContain(`<h1 class="title"><span class="written">${esc(S.title)}</span></h1>`);
       expect(version).toContain(`<pre class="content written">${esc(S.content)}</pre>`);
@@ -677,9 +704,11 @@ describe("the approval page", () => {
         const before = await alerts();
         const res = await carol.req("GET", `/approvals/${id}`);
         expect(res.statusCode).toBe(200);
-        expect(res.body).toContain("unknown");
+        expect(res.body).toContain("<dt>Written by</dt><dd>unknown</dd>\n<dt>Agent level");
         expect(res.body).toContain("Forecast note");
-        expect((await carol.req("GET", "/approvals")).body).toContain(id);
+        const queue = (await carol.req("GET", "/approvals")).body;
+        expect(queue).toContain(id);
+        expect(queue).toContain("by unknown.");
         expect((await alerts()) - before).toBe(1);
       } finally {
         await pool().query("insert into account_records (person_handle, person_key_version, generation, sealed, updated_at) values ($1, $2, $3, $4, $5)", [saved.person_handle, saved.person_key_version, saved.generation, saved.sealed, saved.updated_at]);
@@ -694,7 +723,7 @@ describe("the approval page", () => {
       try {
         const res = await carol.req("GET", `/approvals/${id}`);
         expect(res.statusCode).toBe(200);
-        expect(res.body).toContain("unknown");
+        expect(res.body).toContain("<dt>Written by</dt><dd>unknown</dd>\n<dt>Agent level");
       } finally {
         open.mockRestore();
       }
@@ -737,6 +766,11 @@ describe("the approval page", () => {
       expect(entry(v1)).toContain(SELF);
       expect(entry(v2)).toContain(SELF);
       expect(entry(v3)).not.toContain(SELF);
+      // The server's own fact comes before everything about the agent, the name it chose included (REQ-PRIN-013 item 4, #121).
+      for (const id of [v1, v2]) {
+        expect(entry(id), id).toContain('class="item-agent"');
+        expect(entry(id).indexOf(SELF), id).toBeLessThan(entry(id).indexOf('class="item-agent"'));
+      }
       for (const [id, own] of [[v1, true], [v2, true], [v3, false]] as const) {
         const page = (await carol.req("GET", `/approvals/${id}`)).body;
         if (own) expect(page.indexOf(SELF), id).toBeGreaterThan(-1);

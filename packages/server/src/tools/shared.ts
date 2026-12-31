@@ -4,20 +4,24 @@
 // wire items. Rendering is where REQ-RET-007 happens: every version a result links to is checked by the enforcement point in one pass, and a link
 // to a version the caller may not see is dropped without a trace.
 import type { Pool } from "pg";
+import type { AccountRecordStore } from "../accounts/store.js";
 import { establishContext, ContextRejected, failureClass, type ContextDeps, type Needs, type RequestCtx } from "../authz/context.js";
 import { checkVersions } from "../authz/pep.js";
+import type { Permit } from "../authz/permit.js";
 import type { Audit } from "../audit/index.js";
 import type { Clock } from "../clock.js";
 import type { Config } from "../config.js";
 import type { TransitionDeps } from "../items/transition.js";
-import type { KeyService } from "../crypto/key-service.js";
 import { makeIntegrityReporter } from "../items/integrity.js";
+import { KeyServiceUnavailable, type KeyService } from "../crypto/key-service.js";
+import type { PersonHandle } from "../directory/types.js";
 import { raiseAlert } from "../alerts/raise.js";
-import { openScopeNames, wrapsAuthenticate, type IntegrityReason, type ItemBody, type OpenContext } from "../items/sealing.js";
-import { loadSealedRows, type SealedRow, type VersionLinks, type VersionMeta } from "../items/store.js";
+import { openScopeNames, openVersions, wrapsAuthenticate, type IntegrityReason, type ItemBody, type OpenContext } from "../items/sealing.js";
+import { loadSealedRows, loadVersionLinks, loadVersionMeta, type SealedRow, type VersionLinks, type VersionMeta } from "../items/store.js";
 import type { TokenContext } from "../oauth/tokens.js";
 import type { Embedder } from "../search/embedder.js";
 import type { SearchAlarm } from "../search/query.js";
+import type { SearchQueue } from "../search/queue.js";
 import { linkedVersionIds, toWireItem, type WireItem } from "./wire.js";
 
 export interface ToolDeps {
@@ -27,13 +31,19 @@ export interface ToolDeps {
   ring: OpenContext["ring"];
   clock: Clock;
   embedder: Embedder;
+  /** The places and turns of `brain_search`, one for the whole server. */
+  searches: SearchQueue;
   labels: Config["labels"];
   /** An enforcement-point deny on a version the search had already filtered in: an invariant violation, raised for the operator (never to the caller). */
   alarm: (a: SearchAlarm) => void;
-  /** The transition pool and bounds, for the tools that change a version's state (`brain_propose`, `brain_reject`). Absent: those answer `unavailable`. */
+  /** The transition pool and bounds, for the tools that change a version's state (`brain_propose`, `brain_withdraw`, `brain_reject`). Absent: those answer `unavailable`. */
   transition?: Pick<TransitionDeps, "pool" | "bounds" | "step" | "monotonicMs" | "report">;
-  /** The audit append path, for the tools whose action is audited (`brain_reject`). Absent: those answer `unavailable`. */
-  audit?: Pick<Audit, "beginFloor" | "append" | "afterCommit" | "newActionId">;
+  /** The audit append path, for the tools whose action can leave a record (`brain_withdraw`, `brain_reject`). Absent: those answer `unavailable`. */
+  audit?: Pick<Audit, "beginFloor" | "assertAppendable" | "append" | "afterCommit" | "newActionId">;
+  /** The sealed person records the display names are read from (`withNames`). Absent: no result carries a display name. */
+  accounts?: Pick<AccountRecordStore, "openRecords">;
+  /** Called by a read between the rows of its versions and their wraps. Only the test entry passes one (TC-CRYPT-032 (g)). */
+  readStep?: () => Promise<void>;
   /**
    * The pool of the change check (`unchangedOf`): its own small pool, so a request that holds a connection of the main pool never waits for a second one
    * of it to ask whether its row moved (Cass R3-1). Absent: the main pool is used (tests that build no pool of their own).
@@ -53,6 +63,13 @@ export interface ToolDeps {
 export const reporterOf = (d: ToolDeps, ctx: Pick<RequestCtx, "afterRelease">) => {
   const write = makeIntegrityReporter({ pool: d.context.pool, ring: d.ring, clock: d.clock });
   return async (reason: IntegrityReason, keyId: string): Promise<void> => ctx.afterRelease(async () => write(reason, keyId));
+};
+
+/** The sealed rows a read opens, as this request's snapshot has them. */
+export const rowsOf = (d: ToolDeps, ctx: Pick<RequestCtx, "client">) => async (ids: readonly string[]): Promise<SealedRow[]> => {
+  const rows = await loadSealedRows(ctx.client, ids);
+  await d.readStep?.();
+  return rows;
 };
 
 /**
@@ -141,4 +158,42 @@ export async function renderItems(ctx: RequestCtx, d: ToolDeps, items: readonly 
       labels: d.labels,
     }),
   );
+}
+
+/**
+ * Fills in the display names of the people these items name, each from that person's own record, opened once per call and all on one connection (REQ-PRIN-026 item 4, REQ-PROV-009).
+ * A person with no display name, or whose record does not open (the open raises the alert), keeps the bare reference. An outage of the key service or the
+ * keyring throws `KeyServiceUnavailable`. Call it only when the request has given its connection back: the opens take one of their own.
+ */
+export async function withNames<T extends WireItem>(d: Pick<ToolDeps, "accounts">, items: readonly T[]): Promise<readonly T[]> {
+  if (!d.accounts) return items;
+  const people = items.flatMap((i) => [i.provenance.writer, ...(i.provenance.approver ? [i.provenance.approver] : [])]);
+  const opened = await d.accounts.openRecords(people.map((p) => p.id as PersonHandle));
+  if ([...opened.values()].some((o) => o.kind === "unavailable")) throw new KeyServiceUnavailable();
+  for (const p of people) {
+    const o = opened.get(p.id as PersonHandle);
+    if (o?.kind === "ok" && o.record.displayName !== undefined) p.display_name = o.record.displayName;
+  }
+  return items;
+}
+
+/** The wire items of these permitted versions, in the same order. One that fails its integrity checks, or that cannot be shown, is left out. The caller commits with the IDs of what it returns (REQ-CRYPT-073). */
+export async function openItems(ctx: RequestCtx, d: ToolDeps, permits: readonly Permit[]): Promise<Array<{ permit: Permit; item: WireItem }>> {
+  const opened = await openVersions(permits, { keys: d.keys, ring: d.ring, audit: ctx.audit, loadRows: rowsOf(d, ctx), report: reporterOf(d, ctx), unchanged: unchangedOf(d) });
+  const shown = permits.filter((p) => opened.opened.has(p.id));
+  const ids = shown.map((p) => p.id);
+  const metas = new Map((await loadVersionMeta(ctx.client, ids)).map((m) => [m.id, m]));
+  const links = await loadVersionLinks(ctx.client, ids);
+  const prepared: Array<{ permit: Permit; item: Prepared }> = [];
+  for (const permit of shown) {
+    const meta = metas.get(permit.id);
+    const body = opened.opened.get(permit.id);
+    const l = links.get(permit.id);
+    if (meta && body && l) prepared.push({ permit, item: { meta, body, links: l } });
+  }
+  const rendered = await renderItems(ctx, d, prepared.map((p) => p.item));
+  return prepared.flatMap((p, i) => {
+    const item = rendered[i];
+    return item ? [{ permit: p.permit, item }] : [];
+  });
 }

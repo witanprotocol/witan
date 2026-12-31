@@ -85,19 +85,96 @@ describe("sign-in by lookup entry and sealed record", () => {
     expect(await pw(wrong)).toBe(1);
   });
 
-  it("an entry that leads to another account's record counts one failure there and one on the typed name's own row, and one at the source (decision 2)", async () => {
-    const victim = await w.mkUser(uniq("victim"));
-    const typedName = uniq("lure");
-    const lure = await w.mkUser(typedName);
+  /** An account, and a second name whose lookup entry is pointed at that account's record. */
+  async function luredTo(): Promise<{ victimName: string; victim: string; typedName: string; lure: string }> {
+    const [victimName, typedName] = [uniq("victim"), uniq("lure")];
+    const [victim, lure] = [await w.mkUser(victimName), await w.mkUser(typedName)];
     await kr.query("update builtin_lookup set person_handle = $2 where mac = $1", [w.k.keys.builtinNameMac(keyForm(typedName)), victim]);
-    const [v0, s0] = [await pw(victim), await sourceFailures()];
+    return { victimName, victim, typedName, lure };
+  }
+
+  it("an entry that leads to another account's record counts one failure on the typed name's own row and one at the source, and none on that account (REQ-CRYPT-111 item 3, #108)", async () => {
+    const { victimName, victim, typedName, lure } = await luredTo();
+    // A failure of the account's own, which the attempts on the other name neither raise nor clear.
+    expect((await w.browser("10.3.0.9").signin(victimName, "not the password")).statusCode).toBe(401);
+    const s0 = await sourceFailures();
     expect(await guardFor(typedName)).toBeUndefined();
     const res = await w.browser("10.3.0.1").signin(typedName, PASSWORD);
     expect(res.statusCode).toBe(401);
-    expect(await pw(victim)).toBe(v0 + 1);
+    expect(await pw(victim)).toBe(1);
     expect(Number((await guardFor(typedName))?.["pw_failures"])).toBe(1);
     expect(await sourceFailures()).toBe(s0 + 1);
     expect(await pw(lure)).toBe(0);
+    // Sent in parallel: each gives back its own count, also when a later one has counted since.
+    const all = await Promise.all([2, 3, 4, 5].map((i) => w.browser(`10.3.0.${i}`).signin(typedName, PASSWORD)));
+    expect(all.map((r) => r.statusCode)).toEqual([401, 401, 401, 401]);
+    expect(await pw(victim)).toBe(1);
+    expect(Number((await guardFor(typedName))?.["pw_failures"])).toBe(5);
+  });
+
+  it("an entry that leads to another account's record neither makes that account wait nor disables its password at the cap, and an outage counts nothing on it (#108)", async () => {
+    const { victimName, victim, typedName } = await luredTo();
+    try {
+      await w.boot({ throttle: { ...NO_WAIT, maxFailures: 3 } });
+      for (let i = 1; i <= 2; i++) expect((await w.browser(`10.3.1.${i}`).signin(victimName, "not the password")).statusCode).toBe(401);
+      // The account is one failure from the cap: each of these reservations is the one that reaches it.
+      for (let i = 3; i <= 5; i++) expect((await w.browser(`10.3.1.${i}`).signin(typedName, PASSWORD)).statusCode).toBe(401);
+      // The key service stops after the reservation: no record was opened, so nobody knows whose name it was.
+      const open = vi.spyOn(w.store, "openRecord").mockResolvedValue({ kind: "unavailable" });
+      expect((await w.browser("10.3.1.6").signin(typedName, PASSWORD)).statusCode).toBe(503);
+      open.mockRestore();
+      expect(await w.guardRow(victim)).toMatchObject({ pw_failures: 2, pw_disabled: false, pw_cap_reservation: null, pw_cap_at: null });
+      const disables = await w.k.db.pool.query("select 1 from audit_records where action = 'account.password_disable' and refs::text like $1", [`%${victim}%`]);
+      expect(disables.rowCount).toBe(0);
+
+      await w.boot({ throttle: { ...NO_WAIT, waitsSeconds: [3600] } });
+      expect((await w.browser("10.3.1.7").signin(typedName, PASSWORD)).statusCode).toBe(401);
+      expect((await w.browser("10.3.1.8").signin(victimName, PASSWORD)).statusCode, "the account signs in at once").toBe(303);
+    } finally {
+      vi.restoreAllMocks();
+      await w.boot({ throttle: NO_WAIT });
+    }
+  });
+
+  it("a give-back that cannot be written never changes the answer, and never disables the pointed-at account (REQ-SEC-062 item 5, #108)", async () => {
+    const { victimName, victim, typedName } = await luredTo();
+    /** The guard's connections fail from now on, as they do when the item store is gone. */
+    const lose = (): unknown => vi.spyOn(w.k.db.app, "connect").mockImplementation((() => Promise.reject(new Error("lost"))) as never);
+    try {
+      // An outage between the reservation and the record: a known and an unknown name get the one page of the sign-in.
+      const pages: string[] = [];
+      for (const [i, name] of [victimName, uniq("nobody")].entries()) {
+        const outage = async () => (lose(), { kind: "unavailable" as const });
+        vi.spyOn(w.store, "openRecord").mockImplementation(outage);
+        vi.spyOn(w.store, "equalWork").mockImplementation(async () => (await outage()).kind);
+        const res = await w.browser(`10.3.2.${i + 1}`).signin(name, PASSWORD);
+        vi.restoreAllMocks();
+        expect(res.statusCode).toBe(503);
+        pages.push(shape(res));
+      }
+      expect(pages[0]).toContain("Sign-in is unavailable");
+      expect(pages[1]).toBe(pages[0]);
+
+      // A mismatch at the pointed-at account's cap whose give-back and count both fail: the answer of a wrong password, and no disable by this attempt.
+      await w.boot({ throttle: { ...NO_WAIT, maxFailures: 2 } });
+      vi.spyOn(w.store, "reportNameMismatch").mockImplementation(async () => void lose());
+      const wrong = await w.browser("10.3.2.3").signin(typedName, PASSWORD);
+      vi.restoreAllMocks();
+      expect(shape(wrong)).toBe(shape(await w.browser("10.3.2.4").signin(uniq("nobody"), PASSWORD)));
+      expect((await w.guardRow(victim))?.["pw_disabled"]).toBe(false);
+      // With only the give-back lost, the typed name still takes its failure.
+      const other = await luredTo();
+      expect((await w.browser("10.3.2.6").signin(other.victimName, "first wrong one")).statusCode).toBe(401);
+      vi.spyOn(w.store, "reportNameMismatch").mockImplementation(async () => void vi.spyOn(w.k.db.app, "connect").mockImplementationOnce((() => Promise.reject(new Error("lost"))) as never));
+      expect((await w.browser("10.3.2.5").signin(other.typedName, PASSWORD)).statusCode).toBe(401);
+      vi.restoreAllMocks();
+      expect(Number((await guardFor(other.typedName))?.["pw_failures"])).toBe(1);
+      // This attempt reached the pointed-at account's cap, and still does not disable its password.
+      expect((await w.guardRow(other.victim))?.["pw_disabled"]).toBe(false);
+    } finally {
+      vi.restoreAllMocks();
+      await w.boot({ throttle: NO_WAIT });
+    }
   });
 
   it("the unknown-name counter holds the guard MAC and never the entry value, also after the name is created (TC-CRYPT-034 c)", async () => {
@@ -394,7 +471,7 @@ describe("sign-in by lookup entry and sealed record", () => {
     expect(res.statusCode).toBe(401);
   });
 
-  it("an entry that leads to another account's record answers as a wrong password with one alert, and counts on both names, even with the right password and a factor (TC-AUTH-049 c)", async () => {
+  it("an entry that leads to another account's record answers as a wrong password with one alert, and counts on the typed name only, even with the right password and a factor (TC-AUTH-049 c)", async () => {
     const carolName = uniq("carol");
     const frankName = uniq("frank");
     const carol = await w.mkUser(carolName);
@@ -412,7 +489,8 @@ describe("sign-in by lookup entry and sealed record", () => {
       expect(withCode.statusCode).toBe(401);
       expect(shape(refused)).toBe(shape(await w.browser("10.2.0.3").signin(uniq("nobody"), PASSWORD)));
       expect(await alerts()).toBeGreaterThan(before);
-      expect(await pw(frank)).toBeGreaterThan(0);
+      expect(await pw(frank)).toBe(0);
+      expect(Number((await guardFor(carolName))?.["pw_failures"])).toBe(2);
     } finally {
       await kr.query("update builtin_lookup set person_handle = $1 where mac = $2", [carol, mac]);
     }

@@ -19,13 +19,11 @@ import type { KeyServiceDeps } from "./keys.js";
 import { checkScopeName, scopeNameTaken } from "./names.js";
 
 export interface SettingsServiceDeps extends KeyServiceDeps {
-  cfg: Pick<Config, "accessTokenTtlSeconds" | "keyProvider">;
+  cfg: Pick<Config, "accessTokenTtlSeconds" | "keyProvider" | "erasureBoundDays">;
 }
 
 export const WINDOW_REF = "observation_window";
 export const ORG_NAME_REF = "org_name";
-/** REQ-CRYPT-061 item 1: the default bound, in days. This build has no setting for it, so the default is the bound in force. */
-export const ERASURE_BOUND_DAYS = 30;
 /** REQ-WRT-027: the default lifetime, in minutes. This build has no setting for it. */
 export const CONFIRMATION_LINK_MINUTES = 60;
 
@@ -47,7 +45,7 @@ export async function settingsView(d: SettingsServiceDeps, actor: AdminActor): P
     orgName,
     facts: {
       keyOwnership: d.cfg.keyProvider,
-      erasureBound: String(ERASURE_BOUND_DAYS),
+      erasureBound: String(d.cfg.erasureBoundDays),
       outOfBandChannel: false,
       accessTokenMinutes: Math.round(d.cfg.accessTokenTtlSeconds / 60),
       sessionHours: SESSION_LIFETIME_MS / 3_600_000,

@@ -2,3 +2,4 @@
 **/dist
 .git
 .agent-work
+deploy/compose/backups

@@ -108,7 +108,7 @@ export async function runRestoreCli(argv: readonly string[], deps: RestoreCliDep
   // Two guards, both before anything changes (BP-27 call 26): the exclusive serving lock a running server's shared lock excludes, held for the whole run,
   // and the count of serving-role sessions.
   const lock = await (hooks.restoreLock ?? takeRestoreLock)(deps.cfg.databaseUrl);
-  if (!lock) return refuse("a server is running (it holds the serving lock); stop the server first");
+  if (!lock) return refuse("a server is running, or a backup or another restore (one of them holds the serving lock); stop the server, or wait for the other to end");
   try {
     return await restoreWithLock(backupTime, deps, hooks, refuse);
   } finally {
@@ -173,6 +173,9 @@ async function restoreWithLock(backupTime: string, deps: RestoreCliDeps, hooks: 
       };
       const resume = await startPause(c, deps.clock, deps.out, { afterResumeStored: empty });
       deps.out(`read log emptied; writes are paused until ${resume.toISOString()}`);
+      // REQ-CRYPT-062: an index that was there before the restore is not the one of the restored items, and a server keeps an index that is ready (#192).
+      if ((await c.query<{ there: boolean }>("select to_regclass('search.state') is not null as there")).rows[0]?.there) await c.query("delete from search.state");
+      deps.out("search index: marked not ready; the next start of the server builds it again from the restored items");
     } finally {
       await c.end().catch(() => undefined);
     }

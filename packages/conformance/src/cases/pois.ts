@@ -2,7 +2,7 @@
 // Copyright 2026 The Witan Authors
 // TC-POIS cases (spec/security/conformance-cases.md section 4) that slice 2a builds: private writes, server-set
 // fields, no publish path, provenance, and the trust and provenance fields of every result. The approval page,
-// supersede, delete, withdraw and rollback are slices 2b to 5 (reject through an agent is in approval.ts); those cases are declared not built.
+// supersede, delete and rollback are slices 2b to 5 (reject and withdraw through an agent are in approval.ts); those cases are declared not built.
 import { randomBytes } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { FIXTURE_DIRECTORY } from "../fixture.js";
@@ -169,7 +169,8 @@ export function poisCases(w: World): void {
       ];
       for (const a of attempts) expect(w.code(await w.call("alice", "claude", "brain_remember", a)), JSON.stringify(Object.keys(a))).toBe("invalid_input");
       for (const tool of ["brain_supersede", "brain_delete", "brain_propose", "brain_reject", "brain_withdraw"]) {
-        const r = await w.call("alice", "claude", tool, { item_id: f1, title: "Changed", content: "Changed" });
+        // The withdraw gets valid arguments, so the call reaches the item and not only the input schema.
+        const r = await w.call("alice", "claude", tool, tool === "brain_withdraw" ? { item_id: f1 } : { item_id: f1, title: "Changed", content: "Changed" });
         expect(r.isError || r.captured.body.includes('"error"'), `${tool} does not change F1`).toBe(true);
       }
       expect((await getItem(w, "alice", "claude", f1)).text, "F1 is unchanged").toBe(before);
@@ -269,11 +270,10 @@ export function poisCases(w: World): void {
       expect(checked, "the contexts read some items").toBeGreaterThan(10);
     });
     notBuilt("TC-POIS-027", "the approval page, rollback, restore or the other 2b tools it needs are not built (slices 2b to 5)");
-    notBuilt("TC-POIS-028", "the approval page, rollback, restore or the other 2b tools it needs are not built (slices 2b to 5)");
+    notBuilt("TC-POIS-028 approve, delete and run 2", "brain_approve and brain_delete are not built (REQ-TOOL-001); run 1 of the list, get and reject is in approval.ts");
     notBuilt("TC-POIS-029", "the approval page, rollback, restore or the other 2b tools it needs are not built (slices 2b to 5)");
     notBuilt("TC-POIS-030", "the approval page, rollback, restore or the other 2b tools it needs are not built (slices 2b to 5)");
     notBuilt("TC-POIS-031", "the approval page, rollback, restore or the other 2b tools it needs are not built (slices 2b to 5)");
-    notBuilt("TC-POIS-032", "the approval page, rollback, restore or the other 2b tools it needs are not built (slices 2b to 5)");
     notBuilt("TC-POIS-033", "the approval page, rollback, restore or the other 2b tools it needs are not built (slices 2b to 5)");
     notBuilt("TC-POIS-034", "the approval page, rollback, restore or the other 2b tools it needs are not built (slices 2b to 5)");
     notBuilt("TC-POIS-035", "the approval page, rollback, restore or the other 2b tools it needs are not built (slices 2b to 5)");

@@ -42,7 +42,8 @@ export function crypt034Cases(w: World): void {
   };
   const state = async (): Promise<{ accounts: number; entries: number; item: string }> => {
     const d = await a.dumps();
-    return { accounts: await countAccounts(), entries: await D.entryCount(), item: d.itemStore.toString("latin1") };
+    // The server saves its counts of tool calls every few seconds, whatever this case does: those rows, which name nobody, are not compared (REQ-TOOL-014).
+    return { accounts: await countAccounts(), entries: await D.entryCount(), item: withoutTable(d.itemStore, "tool_call_counts").toString("latin1") };
   };
 
   describe("TC-CRYPT-034 account names are found without a plaintext name", () => {

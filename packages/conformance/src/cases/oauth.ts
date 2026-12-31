@@ -8,6 +8,8 @@ import { promisify } from "node:util";
 import { describe, expect, it } from "vitest";
 import { DEFAULT_CLIENT, HttpAdapter, type TestClient, type Tokens } from "../adapter.js";
 import { FIXTURE_DIRECTORY } from "../fixture.js";
+import { OutboundWatch } from "../outbound.js";
+import { OPERATOR_ENTRY, SHIPPED_ENTRY_15 } from "./account-2c.js";
 import { b64u, decode, MINUTES, notBuilt, type CaseEnv } from "./support.js";
 
 const exec = promisify(execFile);
@@ -297,26 +299,34 @@ export function oauthCases(env: CaseEnv, reseed: () => Promise<void>): void {
   });
 
   describe("TC-AUTH-031 minimum password length (the first-admin setup path)", () => {
-    // TC-AUTH-031 (a), (b), (c) on the one path that sets a password and is built: the setup CLI. The other paths and
-    // (d) to (f) are not built (see notbuilt.ts). The CLI runs inside the app container against a fresh empty database
+    // TC-AUTH-031 (a), (b), (c) and (f) on the setup CLI; the other paths are in account-2c.ts and account-security.ts. The CLI runs inside the app container against a fresh empty database
     // on the deployment's Postgres (with a keyring of its own: setup refuses over a keyring that already holds an org key and a floor of another
     // item store), because it refuses once any user exists; the outcome is read from the exit code and
-    // from the users table, never from a message.
+    // from the users table; the message only tells the length refusal from the list refusal of (f).
     it("TC-AUTH-031 (a) 14 ASCII characters and (b) 14 code points (15 UTF-16 units) are refused; (c) 15 ASCII characters is accepted", async () => {
       const app = process.env["WITAN_CONFORMANCE_APP_CONTAINER"];
       const db = process.env["WITAN_CONFORMANCE_DB_CONTAINER"];
       if (!app || !db) throw new Error("TC-AUTH-031 needs WITAN_CONFORMANCE_APP_CONTAINER and _DB_CONTAINER (set by scripts/conformance-run.sh)");
       const name = `setup_${randomBytes(6).toString("hex")}`;
       const psql = async (database: string, sql: string): Promise<string> => (await exec("docker", ["exec", db, "psql", "-U", "witan", "-d", database, "-tAc", sql], { timeout: 60_000 })).stdout.trim();
-      const setup = (password: string): Promise<number> =>
+      const watch = await OutboundWatch.start();
+      const cli = (password: string, admin: string): Promise<{ code: number; said: string }> =>
         new Promise((resolve, reject) => {
-          const child = spawn("docker", ["exec", "-i", "-e", `DATABASE_URL=postgres://witan:conf@db:5432/${name}`, "-e", `WITAN_KEYRING_DATABASE_URL=postgres://witan:conf@db:5432/${name}_keyring`, app, "node", "dist/cli/setup.js", "--admin", "ana"], { stdio: ["pipe", "ignore", "ignore"] });
+          const child = spawn("docker", ["exec", "-i", "-e", `DATABASE_URL=postgres://witan:conf@db:5432/${name}`, "-e", `WITAN_KEYRING_DATABASE_URL=postgres://witan:conf@db:5432/${name}_keyring`, app, "node", "dist/cli/setup.js", "--admin", admin], { stdio: ["pipe", "ignore", "pipe"] });
+          let said = "";
+          child.stderr.on("data", (d: Buffer) => (said += d.toString("utf8")));
           child.on("error", reject);
-          child.on("close", (code) => resolve(code ?? -1));
+          child.on("close", (code) => resolve({ code: code ?? -1, said }));
           child.stdin.end(password);
         });
-      await psql("witan", `create database ${name}`);
+      // (f): the command runs in the watched container and has ended when `cli` returns, so nothing of it can follow and the window needs no tail.
+      const setup = async (password: string, label: string, admin = "ana"): Promise<{ code: number; said: string }> => {
+        const { result, sent } = await watch.during(() => cli(password, admin), 0);
+        expect(sent, `${label}: what the server's container sent out while the password was set`).toEqual([]);
+        return result;
+      };
       try {
+        await psql("witan", `create database ${name}`);
         const a = "a".repeat(14);
         // 15 ASCII characters that no list holds: "aaaaaaaaaaaaaaa" is an entry of the shipped blocklist (REQ-SEC-064).
         const fifteen = `q${randomBytes(7).toString("hex")}`;
@@ -324,12 +334,28 @@ export function oauthCases(env: CaseEnv, reseed: () => Promise<void>): void {
         const b = `${"a".repeat(12)}\u00e9\u{1F600}`;
         expect([...b].length, "control: (b) is 14 code points").toBe(14);
         expect(b.length, "control: (b) is 15 UTF-16 code units").toBe(15);
-        expect(await setup(a), "(a) 14 ASCII characters").not.toBe(0);
-        expect(await setup(b), "(b) 14 code points").not.toBe(0);
+        const tooShort = await setup(a, "(a)");
+        expect(tooShort.code, "(a) 14 ASCII characters").not.toBe(0);
+        expect(tooShort.said, "(a) refused for its length").toMatch(/at least 15 characters/);
+        expect((await setup(b, "(b)")).code, "(b) 14 code points").not.toBe(0);
+        const longName = "blocklist-tester";
+        for (const [label, password, admin] of [
+          ["(f) V, the operator's local entry", OPERATOR_ENTRY, "ana"],
+          ["(f) V with its letters in the other case", OPERATOR_ENTRY.toUpperCase(), "ana"],
+          ["(f) E, an entry of the shipped list", SHIPPED_ENTRY_15, "ana"],
+          ["(f) the account name in upper case", longName.toUpperCase(), longName],
+        ] as const) {
+          const r = await setup(password, label, admin);
+          expect(r.code, `${label}: refused`).not.toBe(0);
+          expect(r.said, `${label}: with the reason of the list`).toMatch(/on a list of passwords/);
+          expect(r.said, `${label}: a reason distinct from the length refusal`).not.toMatch(/at least \d+ characters/);
+        }
+        console.log("[not applicable] TC-AUTH-031 (f) on the setup command: the email local part, this build stores no email address");
         expect(await psql(name, "select count(*) from users"), "no account was created by a refused password").toBe("0");
-        expect(await setup(fifteen), "(c) 15 ASCII characters").toBe(0);
+        expect((await setup(fifteen, "(c)")).code, "(c) 15 ASCII characters").toBe(0);
         expect(await psql(name, "select count(*) from users"), "the accepted password created the first admin").toBe("1");
       } finally {
+        await watch.stop();
         await psql("witan", `drop database if exists ${name} with (force)`);
         await psql("witan", `drop database if exists ${name}_keyring with (force)`);
       }
