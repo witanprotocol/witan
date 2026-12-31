@@ -22,6 +22,11 @@ test("the database volume mounts at /var/lib/postgresql (the Postgres 18 image l
   assert.match(db, /^\s+- witan-db:\/var\/lib\/postgresql$/m);
 });
 
+test("the database has an init process, so a stopped health check cannot make PostgreSQL restart (#200)", () => {
+  const db = compose.split(/\n {2}db:\n/)[1].split(/\n {2}[\w-]+:\n/)[0];
+  assert.match(db, /^ {4}init: true$/m);
+});
+
 test("the Postgres image is pinned once, in compose.yaml, which Dependabot tracks", async () => {
   const { readdirSync } = await import("node:fs");
   const root = fileURLToPath(new URL("..", import.meta.url));
