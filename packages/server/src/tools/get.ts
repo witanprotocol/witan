@@ -90,8 +90,8 @@ export async function brainGet(d: ToolDeps, token: TokenContext, args: unknown):
     try {
       await withNames(d, [item]);
     } catch (e) {
-      // Only logged here. An outage of the key service or the keyring is `unavailable`, any other failure after the permit `not_found` (REQ-AUTHZ-043).
-      if (!(e instanceof KeyServiceUnavailable)) d.log?.(`brain_get not_found: names: ${failureClass(e)}`);
+      // Only logged here. An outage of the key service or the keyring is `unavailable`, any other failure after the permit is `NOT_FOUND` (REQ-AUTHZ-043).
+      if (!(e instanceof KeyServiceUnavailable)) d.log?.(`brain_get: names not read: ${failureClass(e)}`);
       throw e;
     }
     return success({ item });

@@ -120,7 +120,7 @@ describe("brain_get (REQ-TOOL-301, 007, 008, 009; REQ-ITEM-013, 021; REQ-RET-007
       // Any other failure after the permit: `not_found` from brain_get and `unavailable` from brain_search (REQ-AUTHZ-043), with a line for the operator.
       e.accounts.current = { openRecords: async () => Promise.reject(new Error("timeout exceeded when trying to connect")) };
       expect(await get(mine, e.w.carol)).toBe(NOT_FOUND);
-      expect(e.logs.at(-1)).toMatch(/^brain_get not_found: names: /);
+      expect(e.logs.at(-1)).toMatch(/^brain_get: names not read: /);
       expect(await e.call("brain_search", { query: "blue ink" }, { person: e.w.carol })).toBe(UNAVAILABLE);
     });
   });
