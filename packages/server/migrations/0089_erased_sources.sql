@@ -77,7 +77,7 @@ end
 $$;
 revoke all on function witan_erase_rows(text[], timestamptz, text, text, text, text) from public;
 
--- The erase of one's own private or waiting version with its earlier drafts, as in migration 0087. Returns how many were erased: 0 when the caller may not, and then
+-- The erase of one's own private or waiting version with its earlier drafts, as in migration 0088. Returns how many were erased: 0 when the caller may not, and then
 -- nothing changed.
 create or replace function witan_erase_version(vid text, at timestamptz, action text, via text, agent text) returns int language plpgsql volatile security definer set search_path = pg_catalog, pg_temp as $$
 declare

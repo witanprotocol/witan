@@ -5,6 +5,7 @@
 # The release workflow and its pull-request dry run (release-dry-run.yml) both call these, so the dry run runs the very lines the release runs.
 # Inputs come from the environment: IMAGE (repository, no tag), TAG (v + version), VERSION, REVISION (commit SHA), DIGEST (index digest).
 # Outputs go to $GITHUB_ENV and $GITHUB_OUTPUT.
+# A release tag is never deleted or moved, also not when the release is withdrawn: a backup loads only with the release that made it (docs/operators.md).
 set -euo pipefail
 
 PLATFORMS="amd64 arm64"

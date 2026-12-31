@@ -36,6 +36,9 @@ services:
       POSTGRES_DB: witan
     volumes:
       - witan-db:/var/lib/postgresql
+    # Without it PostgreSQL is process 1: a health check that Docker stops leaves `pg_isready` behind as its child, and PostgreSQL restarts itself when
+    # that ends with an error (#200).
+    init: true
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U witan -d witan"]
       interval: 3s
@@ -97,6 +100,8 @@ services:
       WITAN_APP_DB_PASSWORD: ${WITAN_APP_DB_PASSWORD:-witan-app-local-dev}
       WITAN_INDEXER_DB_PASSWORD: ${WITAN_INDEXER_DB_PASSWORD:-witan-indexer-local-dev}
       WITAN_PUBLIC_BASE_URL: ${WITAN_PUBLIC_BASE_URL:-http://localhost:3000}
+      # How many days a keyring backup may exist (REQ-CRYPT-061): 30 by default, at most 90. The admin page shows it; the `backup` service below applies it.
+      WITAN_ERASURE_BOUND_DAYS: ${WITAN_ERASURE_BOUND_DAYS:-30}
       # Empty by default: the plain localhost stack has no proxy in front, so the connection's own address is the client. With the Caddy file (compose.caddy.yaml), it gives
       # Caddy one fixed address and sets this to exactly that address, never a whole range: only that address may say who the client is (X-Forwarded-For). Without
       # it every sign-in would come from the proxy's address and share one source limit (REQ-SEC-062). The tunnel profile connects from another address and is
@@ -119,6 +124,39 @@ services:
       retries: 20
       # The first start after an upgrade of an earlier release seals the account directory before it listens, which can take minutes; failures in this period do not count.
       start_period: 300s
+
+  # `witan backup` and `witan load` (docs/operators.md, "Backups"). Not part of `up`: it runs one command and ends, also while the server or the database is
+  # down (docker compose run --rm --no-deps -T backup). Only this service can write to the backup folder, so a server that is taken over cannot.
+  backup:
+    profiles: ["backup"]
+    # The image `up --build` makes for the `witan` service, so the two never differ in release. The build section makes it on a host that has none yet;
+    # `never` keeps Compose from asking a registry for that name first.
+    image: ${COMPOSE_PROJECT_NAME}-witan
+    pull_policy: never
+    build:
+      context: ../..
+      dockerfile: packages/server/Dockerfile
+    restart: "no"
+    init: true
+    user: "${WITAN_UID:-1000}"
+    command: ["witan", "backup"]
+    volumes:
+      - ${WITAN_SECRETS_DIR:-./secrets}:/run/secrets:ro
+      # A folder outside the database volume, writable by the user above.
+      - ${WITAN_BACKUPS_DIR:-./backups}:/backups
+    # As for the server: no core dumps and no swap beyond memory.
+    ulimits:
+      core: 0
+    mem_limit: 1g
+    memswap_limit: 1g
+    environment:
+      DATABASE_URL: postgres://witan:${POSTGRES_PASSWORD:-witan-local-dev}@db:5432/witan
+      WITAN_KEYRING_DATABASE_URL: postgres://witan:${POSTGRES_PASSWORD:-witan-local-dev}@db:5432/witan_keyring
+      WITAN_KEK_FILE: /run/secrets/witan-kek
+      WITAN_PUBLIC_BASE_URL: ${WITAN_PUBLIC_BASE_URL:-http://localhost:3000}
+      # The PUBLIC key a backup is sealed to (age1...); its private key never belongs on this host. Empty: `witan backup` refuses to run.
+      WITAN_BACKUP_RECIPIENT: ${WITAN_BACKUP_RECIPIENT:-}
+      WITAN_ERASURE_BOUND_DAYS: ${WITAN_ERASURE_BOUND_DAYS:-30}
 
   # Optional "just try it" route: a public HTTPS name through Cloudflare Tunnel.
   # The tunnel provider carries the traffic. Start with: docker compose --profile tunnel up

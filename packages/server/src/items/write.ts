@@ -175,7 +175,7 @@ export async function writeVersion<R>(ctx: RequestCtx, deps: WriteDeps, input: W
     await insertEvents(ctx.client, versionId, status === "pending" ? ["write", "propose"] : ["write"], ctx.person, createdAt);
     if (targetScopeId !== undefined) {
       // The declassification requirement of the proposal, from the snapshot just stored and the removed-source walk (REQ-WRT-037), in the same transaction.
-      // Serialised with the reject or the delete of a source (migration 0089): see `brain_propose`.
+      // Serialised with the reject or the delete of a source (migration 0090): see `brain_propose`.
       await ctx.client.query("select witan_lock_proposal_sources($1)", [versionId]);
       const scopes = await requirementScopes(ctx.client, { rows: snapshot, targetScopeId: targetScopeId, ownPrivateScopeId: ctx.privateScopeId });
       await insertProposal(ctx.client, versionId, ctx.person, targetScopeId, createdAt);

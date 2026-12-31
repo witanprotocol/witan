@@ -47,7 +47,7 @@ revoke all on function item_numbers_keep() from public;
 create trigger item_versions_keep_number after insert or update of version_number, scope_id on item_versions
   for each row when (new.version_number is not null) execute function item_numbers_keep();
 
--- As in migration 0086, with the number from the counter.
+-- As in migration 0087, with the number from the counter.
 create or replace function witan_next_version(vid text, sid text) returns int language sql stable security definer set search_path = pg_catalog, pg_temp as $$
   select 1 + coalesce((select n.last_number from public.item_numbers n where n.item_id = v.item_id and n.scope_id = sid), 0)
     from public.item_versions v
@@ -196,23 +196,24 @@ create or replace function witan_changed_in_this_transaction(vid text) returns b
 $$;
 
 -- The rows of a rebuild batch, only for versions that are still to be indexed. The version's row is held while its text goes in, so a delete or a replacement waits and
--- then removes the row, or came first and leaves nothing to add.
-create function search.add_entries(ids text[], texts text[], vectors text[]) returns void language plpgsql volatile security definer set search_path = pg_catalog, pg_temp as $$
+-- then removes the row, or came first and leaves nothing to add. The index form is that of `tsvSql` in src/search/projection.ts: a change there needs a new version of this.
+create function search.add_entries(ids text[], words text[], texts text[], forms text[], vectors text[]) returns void language plpgsql volatile security definer set search_path = pg_catalog, pg_temp as $$
 declare
   live text[];
 begin
   select coalesce(array_agg(l.id), '{}') into live
     from (select v.id from public.item_versions v where v.id = any (ids) and v.status in ('private', 'pending', 'published') order by v.id for share) as l;
   insert into search.entries (version_id, tsv, embedding)
-    select x.id, to_tsvector('simple', x.t), x.v::public.vector from unnest(ids, texts, vectors) as x(id, t, v) where x.id = any (live)
+    select x.id, to_tsvector('simple', x.w) || strip(to_tsvector('simple', x.t)) || array_to_tsvector(string_to_array(x.f, ' ')), x.v::public.vector
+      from unnest(ids, words, texts, forms, vectors) as x(id, w, t, f, v) where x.id = any (live)
     on conflict (version_id) do nothing;
 end
 $$;
-revoke all on function search.add_entries(text[], text[], text[]) from public;
-grant execute on function search.add_entries(text[], text[], text[]) to witan_indexer;
+revoke all on function search.add_entries(text[], text[], text[], text[], text[]) from public;
+grant execute on function search.add_entries(text[], text[], text[], text[], text[]) to witan_indexer;
 
 -- Down Migration
-drop function search.add_entries(text[], text[], text[]);
+drop function search.add_entries(text[], text[], text[], text[], text[]);
 create or replace function witan_changed_in_this_transaction(vid text) returns boolean language sql stable security definer set search_path = pg_catalog, pg_temp as $$
   select exists (
     select 1 from public.item_versions v
