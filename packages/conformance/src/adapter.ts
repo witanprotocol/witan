@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
-import { harnessFetch } from "./net.js";
+import { askAs, harnessFetch } from "./net.js";
 import { execFile, spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -625,6 +625,7 @@ export class HttpAdapter implements ServerAdapter {
     private readonly passwords: Map<string, string> = new Map(),
     private readonly opts: { hookToken?: string | undefined; publicOrigin?: URL | undefined; /** Act on deployment D7's or D8's containers (dropReadLogStore, restart, logs, dumps, the audit commands) instead of the main deployment's. */ deployment?: "d7" | "d8" | "d9" | "d10" } = { hookToken: process.env["WITAN_TEST_HOOK_TOKEN"] },
   ) {
+    if (opts.publicOrigin) askAs(baseUrl, opts.publicOrigin);
     this.accounts = new AccountDriver(
       baseUrl,
       () => this.serverNow(),

@@ -181,8 +181,8 @@ check_phase() { # phase name
   echo "ok: phase '$phase' ($(printf '%s\n' "$new" | grep -c . || true) packets, all allowed)"
 }
 
-drive() { # mode
-  docker run --rm --network "$NET" -v "$PWD/scripts/egress-drive.mjs:/drive.mjs:ro" --entrypoint node "$REL" /drive.mjs "$1" http://app:3000 "$HOOK_TOKEN" "$CANARY"
+drive() { # mode; in the server's own network namespace, so that it reaches the server at its public base URL (the server answers no other host there)
+  docker run --rm --network "container:$APP" -v "$PWD/scripts/egress-drive.mjs:/drive.mjs:ro" --entrypoint node "$REL" --dns-result-order=ipv4first /drive.mjs "$1" http://localhost:3000 "$HOOK_TOKEN" "$CANARY"
 }
 wait_app() {
   for _ in $(seq 1 90); do

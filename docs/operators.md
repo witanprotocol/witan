@@ -62,6 +62,11 @@ Two agents that use up their numbers use up everything their person has, also fo
 
 The default compose stack is the database, the key-file step and the server, and the server's port is published on this machine only (`127.0.0.1:3000`). It starts no proxy, uses no ports 80 and 443 and fixes no subnet. Nobody else on the network can reach the sign-in page or `/mcp`. Opening it is your choice, and it is the point where the exposure of a new server starts, so set a real host name and a strong admin password first. While the public address is `localhost` or another loopback address, the pages for creating an account and for showing a setup code warn that the address works only on this computer, so no colleague can reach it. Passkeys are tied to the host name, so choose it before people add one.
 
+**While the public address is plain HTTP on this computer.** With a `WITAN_PUBLIC_BASE_URL` such as `http://localhost:3000`, the server answers only requests that ask for exactly that host and port; every other request gets 403 and `host_not_allowed`. So open `http://localhost:3000`, not `http://127.0.0.1:3000`, and when you change `WITAN_PORT`, change `WITAN_PUBLIC_BASE_URL` with it. Only the health check, `/healthz`, answers under any name. A server with an `https` public address, or another host name, does not look at this.
+
+- Make the port reachable only from the same computer. The compose file does: it publishes it on `127.0.0.1`.
+- Set an `https` public base URL before you put a proxy or a tunnel in front. A proxy that rewrites `Host` to `localhost:3000`, as nginx does by default with the name of its upstream, gets past the check: the server cannot tell such a request from one made on this computer.
+
 The way to open it is the Caddy file, which adds Caddy on ports 80 and 443 (also on this machine only until you say otherwise). Caddy is defined only in `compose.caddy.yaml`, so the base file alone cannot start it.
 
 If you already started the plain stack, take it down first with `docker compose -f deploy/compose/compose.yaml down` (without `-v`, which would delete the database). Adding the second file to a running stack changes its network, and the server can then fail to find the database. A later change of `WITAN_PROXY_SUBNET` does the same: take the stack down with both files before you start it with the new value.
