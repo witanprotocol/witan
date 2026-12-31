@@ -9,9 +9,9 @@ import { ICONS, nameOf, notePath, type BrainPages, type BrainRequest, type Brain
 import { html, showText, titleHtml, type Html } from "./html.js";
 import { InvalidCursor, openPageCursor, sealPageCursor, type PageBinding, type PageCursor } from "./page-cursor.js";
 
-/** The one line under every waiting note, whether or not it applies to it (REQ-BRAIN-030 item 7, decision #378). */
+/** The one line under every waiting note, whether or not it applies to it (REQ-BRAIN-030 item 7, decision #392). */
 export const MAY_WAIT_LONGER =
-  "If you opened someone else's request before you wrote this note, your note may have to wait until that request is decided or taken back, and more people may then have to agree.";
+  "If you or your AI app saw notes from other places, or someone else's request, before writing a note, more people may have to agree to it first. Until then, the people who approve for the place you chose may not see it.";
 
 /** At most this many titles on one page (REQ-BRAIN-005). */
 export const PAGE = 25;

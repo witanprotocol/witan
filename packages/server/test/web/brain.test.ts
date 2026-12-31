@@ -272,7 +272,7 @@ describe("the Brain pages", () => {
       await shared(w().scopes.fin, "Alice shared", w().alice);
       await mine("Bob keeps", "bob");
       const t = text((await get(alice, "/brain/mine")).body);
-      expect(t).toMatch(/Shared notes you wrote Waiting for approval Alice asks Waiting you asked to share it with Finance , 3 December If you opened someone else&#39;s request before you wrote this note, your note may have to wait until that request is decided or taken back, and more people may then have to agree\. Only you/);
+      expect(t).toMatch(/Shared notes you wrote Waiting for approval Alice asks Waiting you asked to share it with Finance , 3 December If you or your AI app saw notes from other places, or someone else&#39;s request, before writing a note, more people may have to agree to it first\. Until then, the people who approve for the place you chose may not see it\. Only you/);
       expect(t).toMatch(/Only you can see these Alice got back Returned to you on 2 December\. Not shared\. Alice keeps Only you saved \d+ December Dates follow world time \(UTC\), so a date can be one day off from yours\.$/);
       for (const hidden of ["Alice shared", "Bob keeps", "carol"]) expect(t).not.toContain(hidden);
       expect(await logged()).toEqual([kept, back, asked].map((id) => `${id} ${w().scopes.priv.alice} listed`).sort());
@@ -290,13 +290,13 @@ describe("the Brain pages", () => {
       const pattern = (where: string) => new RegExp(`Zebra plan Waiting you asked to share it with ${where} ?, 3 December`);
       const [mineIn, searchIn, noteIn] = await pages();
       for (const t of [mineIn, searchIn]) expect(t).toMatch(pattern("Finance"));
-      expect(noteIn).toContain("Waiting for approval You asked to share it with Finance . For now, only you and the people who are asked to approve it can read it. If it is approved, everyone in Finance can read it. You see the answer here. If you opened");
+      expect(noteIn).toContain("Waiting for approval You asked to share it with Finance . For now, only you and the people who are asked to approve it can read it. If it is approved, everyone in Finance can read it. You see the answer here. If you or your AI app saw notes");
       await unmember(w().alice, "G-fin");
       try {
         const left = await pages();
         for (const t of left) expect(t).not.toContain("Finance");
         for (const t of left.slice(0, 2)) expect(t).toMatch(pattern("a place you are no longer in"));
-        expect(left[2]).toContain("Waiting for approval You asked to share it with a place you are no longer in. For now, only you and the people who are asked to approve it can read it. If you opened");
+        expect(left[2]).toContain("Waiting for approval You asked to share it with a place you are no longer in. For now, only you and the people who are asked to approve it can read it. If you or your AI app saw notes");
       } finally {
         await member(w().alice, "G-fin");
       }
@@ -573,7 +573,7 @@ describe("the Brain pages", () => {
       const back = await mine("Alice got back");
       await returned(back);
       const texts = await Promise.all([asked, blocked].map(async (id) => text((await get(alice, note(id))).body).replace(/Alice asks( too)?/, "")));
-      expect(texts[0]).toContain("Waiting for approval You asked to share it with Finance . For now, only you and the people who are asked to approve it can read it. If it is approved, everyone in Finance can read it. You see the answer here. If you opened someone else&#39;s request before you wrote this note,");
+      expect(texts[0]).toContain("Waiting for approval You asked to share it with Finance . For now, only you and the people who are asked to approve it can read it. If it is approved, everyone in Finance can read it. You see the answer here. If you or your AI app saw notes from other places, or someone else&#39;s request, before writing a note, more people may have to agree to it first. Until then, the people who approve for the place you chose may not see it.");
       expect(texts[1]).toBe(texts[0]);
       expect(text((await get(alice, note(back))).body)).toMatch(/Only you can see this Returned to you on 2 December\. Not shared\. Alice got back text Written by You Review No one has approved it for sharing/);
       const random = await get(alice, note("iv_00000000000000000000000000"));
