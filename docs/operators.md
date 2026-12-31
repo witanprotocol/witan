@@ -45,7 +45,7 @@ The server limits how many tool calls an agent can make, which slows down an age
 
 Each value is a whole number from 1 to 10000 (100000 for the two day limits), set in `deploy/compose/.env` and read at the start; the limit cannot be turned off. A minute, hour or day begins with the first call that is let through, and when it ends the full number is allowed again, so up to twice the number can fall close together around that moment. Every call that is let through counts the same, whatever it names and whatever it returns. A refused call counts nowhere, so an agent that keeps trying does not make the wait longer.
 
-A refused call gets HTTP status 429 with a `Retry-After` header in seconds. The answer is the same whatever the call named. No limit is shared between people, so nobody can see from it that others are busy. An agent can notice that the same person's other agents are.
+A refused call gets HTTP status 429 with a `Retry-After` header in seconds. The answer is the same whatever the call named. These limits are not shared between people, so nobody can see from them that others are busy; the places for searches below are shared. An agent can notice that the same person's other agents are.
 
 An older client can send several calls in one request. They are let through together or not at all, so a request with more calls than the limit never gets through, whatever `Retry-After` says. One request holds at most 10 messages of any kind.
 
@@ -57,6 +57,26 @@ Two agents that use up their numbers use up everything their person has, also fo
 - For everybody at once, clear the counts. Stop the server first, because it writes its counts again when it stops: `docker compose -f deploy/compose/compose.yaml stop witan`, then `docker compose -f deploy/compose/compose.yaml exec db psql -U witan -d witan -c "delete from tool_call_counts"`, then start the server again.
 
  Requests without a valid token are refused with 401 and count on no limit here; put a limit for them at the proxy.
+
+## Many searches at once
+
+At most 6 searches run at the same time; the others wait for their turn, and turns go round the people who wait. The other tools and the pages keep the rest of the server's 10 database connections, so they still answer during a burst.
+
+One server has places for 400 searches, waiting and running together, and for 60 of one person. A search without a place gets the answer of the limit above: HTTP status 429, with `Retry-After: 5`. It counts on no limit. One agent can use up the 60 places of its own person, and that person's other agents then get the same answer. The 400 places are shared by everybody on the server, so an agent that is refused with few searches of its own can tell that others are busy. A search that has waited 30 seconds for its turn answers `unavailable`, without a time to try again. After the wait the server decides again whether the call is allowed.
+
+A full queue needs about 14 searches a second to get through within those 30 seconds. On a slower server the searches at its end answer `unavailable`.
+
+These numbers are fixed. What you can size is the processor of the database: a burst takes about as long as its number of searches divided by the searches your server answers in a second.
+
+Measured on one developer machine (18 cores, in use by other work), with the local embedding model and one server:
+
+| Database | Notes | 100 at once | 200 at once | 400 at once |
+|---|---|---|---|---|
+| All cores | 1000 | 1 s | 1.5 s | 3 s |
+| Half a core | 1000 | 2 s | 4 s | 8 s |
+| 1 core | 10000 | 6 s | 12 s | not measured |
+
+Every search in the table was answered. If searches answer 429 with `Retry-After: 5` or the log says `context unavailable: search_queue`, give the database more processor time first.
 
 ## Opening it to the network
 

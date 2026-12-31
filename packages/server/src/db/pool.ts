@@ -11,7 +11,7 @@ export interface PoolOptions {
   queryTimeoutMs?: number;
   /** Server-side deadline per statement (error 57014). */
   statementTimeoutMs?: number;
-  /** Pool size. Default 10. The audit head pool uses 1. */
+  /** Pool size. Default 10, of which the searches take up to 6 (`SEARCHES_AT_ONCE` in `search/queue.ts`): change the two together. The audit head pool uses 1. */
   max?: number;
   /** How long a request waits for a free connection before it fails. Default 2000. */
   connectionTimeoutMs?: number;
