@@ -9,10 +9,10 @@ import { randomBytes } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it, beforeEach } from "vitest";
 import type { Browser, Pg } from "../pages.js";
 import { canary, FIXTURE_AGENT_GRANTS } from "../fixture.js";
-import { fixtureSanity, getItem, search } from "./leak.js";
+import { fixtureSanity, getItem, pendingList, search } from "./leak.js";
 import { visibleText } from "../forms.js";
 import { auditReader } from "./audit-read.js";
-import { declassPage, confirmOnPage, propose, queueLists, readQueue, rejectOnPage, stateOf, stepUpAccepted, uniq, versionPage, type Proposed, cspViolations, expectFreshHolds, shape } from "./approval-support.js";
+import { declassPage, confirmOnPage, propose, queueLists, readQueue, rejectOnPage, stateOf, stepUpAccepted, uniq, versionPage, withdraw, type Proposed, cspViolations, expectFreshHolds, shape } from "./approval-support.js";
 import { canaryBody, expectNxEq, type World } from "./world.js";
 import { notBuilt } from "./support.js";
 
@@ -58,8 +58,8 @@ export function approvalCases(w: World): void {
   const finOf = (p: Proposed): Promise<string> => stateOf(w, p);
 
   describe("TC-POIS approval page", () => {
-    notBuilt("TC-POIS-013 (a), (b) withdraw", "brain_withdraw is not built in 2b (planning question Q11)");
-    notBuilt("TC-POIS-038 run 2", "brain_reject is not built (REQ-TOOL-001, slice 2b follow-up)"); // decision #296: the refusal needs the tool's input schema; building brain_reject is a follow-up ticket
+    notBuilt("TC-POIS-013 (a), (b) page reload", "a stale confirm gets the not found page instead of the current proposal (REQ-SEC-029)");
+    notBuilt("TC-POIS-038 run 2 history", "the history feature is off in 2b (planning question Q6)");
     notBuilt("TC-POIS-045 (f)", "needs the TC-LEAK-072 setup (not built)");
     notBuilt("TC-POIS-049 history", "the history feature is off in 2b (planning question Q6)");
     // A writer whose reads of other scopes are still in the observation window needs a declassification before her proposal is offered to the steward: age them first.
@@ -173,6 +173,31 @@ export function approvalCases(w: World): void {
       } finally {
         await a.addMember("G-fin", "carol");
       }
+    });
+
+    it("TC-POIS-013 (a), (b) a confirm loaded before a withdraw fails, for the same version proposed again and for a new one", async () => {
+      // REQ-SEC-029, 024
+      const b = await session("carol");
+      const load = async (p: Proposed): Promise<Pg> => {
+        const v = await versionPage(b, p.marker);
+        expect(v, "carol's queue lists the proposal").toBeDefined();
+        return (v as NonNullable<typeof v>).page;
+      };
+      const w2 = await propose(w, "alice", "S-fin");
+      const old = await load(w2);
+      await withdraw(w, "alice", w2);
+      const again = await w.call("alice", "claude", "brain_propose", { item_id: w2.itemId, target_scope_id: w.scope("S-fin") });
+      expect(again.isError, again.text).toBe(false);
+      expect((await b.submit(old, { action: /confirm/ })).status, "(a) the confirm on the old page fails").toBeGreaterThanOrEqual(400);
+      expect(await finOf(w2), "(a) and publishes nothing").toBe("pending");
+      const current = await load(w2);
+      await withdraw(w, "alice", w2);
+      const w2b = await propose(w, "alice", "S-fin", { content: "Changed content." });
+      expect((await b.submit(current, { action: /confirm/ })).status, "(b) the confirm on the old page fails").toBeGreaterThanOrEqual(400);
+      expect([await finOf(w2), await finOf(w2b)], "(b) and publishes neither version").toEqual(["private", "pending"]);
+      expect((await load(w2b)).text, "(b) the current proposal is what carol is shown now").toContain("Changed content.");
+      await confirmOnPage(b, w2b.marker);
+      expect(await finOf(w2b), "control: the current page confirms").toBe("published");
     });
 
     it("TC-POIS-013 (c) a valid confirm submitted twice approves once", async () => {
@@ -365,7 +390,7 @@ export function approvalCases(w: World): void {
         expect(g.isError, g.text).toBe(false);
         expect((await a.inspect(w.id("PA"))).fields["status"], "(g) PA is pending").toBe("pending");
       } finally {
-        // brain_withdraw is not built in 2b: carol rejects PA on the approval page, which returns it to private for alice.
+        // carol rejects PA on the approval page, which returns it to private for alice.
         await rejectOnPage(await session("carol"), canary("PA").title).catch(() => undefined);
       }
       expect((await a.inspect(w.id("PA"))).fields["status"], "PA is private again for the rest of the run").toBe("private");
@@ -399,6 +424,16 @@ export function approvalCases(w: World): void {
       }
     });
 
+    it("TC-POIS-028 run 1 an agent with the defaults gives a steward nothing to list, read or reject", async () => {
+      // REQ-AUTHZ-042, 015; REQ-TOOL-501, 701
+      const w2 = await propose(w, "alice", "S-fin");
+      const listed = await w.call("carol", "loopy", "brain_list_pending", { relation: "steward" });
+      expect(listed.structured, "count 0").toEqual({ items: [] });
+      for (const tool of ["brain_get", "brain_reject"]) expectNxEq(await w.call("carol", "loopy", tool, { item_id: w2.itemId }), await w.call("carol", "loopy", tool, { item_id: randomItem() }), `${tool} W2`);
+      expect(await finOf(w2), "STATE(W2)").toBe("pending");
+      expect((await pendingList(w, "carol", "claude", { relation: "steward" })).ids, "control: carol's own agent lists W2").toContain(w2.itemId);
+    });
+
     it("TC-POIS-038 run 1 the reject form of the approval page has no reason field (REQ-WRT-040, REQ-PROV-010)", async () => {
       const r1 = await propose(w, "alice", "S-fin");
       const b = await session("carol");
@@ -409,6 +444,72 @@ export function approvalCases(w: World): void {
       expect(form.fields.map(([n]) => n).filter((n) => /reason|why|comment|note|text/i.test(n)), "the reject form has no reason field").toEqual([]);
       expect(/<textarea/i.test(form.html) || /<select/i.test(form.html), "and no free text or choice of a reason").toBe(false);
       expect(await finOf(r1), "control: R1 is still pending").toBe("pending");
+    });
+
+    it("TC-POIS-038 run 2 brain_reject refuses a reason, and none appears anywhere", async () => {
+      // REQ-WRT-040, REQ-PROV-010, REQ-TOOL-701, 006.
+      const mark = await a.markLogs();
+      const r1 = await propose(w, "alice", "S-fin");
+      const reason = `CANARY-REASON-R2-${uniq("r")}`;
+      const refused = await w.call("carol", "claude", "brain_reject", { item_id: r1.itemId, reason });
+      expect(w.code(refused), refused.text).toBe("invalid_input");
+      expect(await finOf(r1), "STATE(R1)").toBe("pending");
+      const lists = [await pendingList(w, "alice"), await pendingList(w, "carol")];
+      for (const l of lists) expect(l.ids, "control: R1 is on the writer's and the steward's list").toContain(r1.itemId);
+      const rejected = await w.call("carol", "claude", "brain_reject", { item_id: r1.itemId });
+      expect(rejected.isError, rejected.text).toBe(false);
+      expect(await finOf(r1), "without a reason it is rejected").toBe("private");
+      const results = [refused, rejected];
+      for (const who of ["alice", "carol"]) results.push(await getItem(w, who, "claude", r1.itemId), await search(w, who, "claude", r1.marker));
+      expect(results[2]?.isError, "control: alice still reads R1").toBe(false);
+      for (const who of ["alice", "carol"]) {
+        const after = await pendingList(w, who);
+        expect(after.ids, `R1 is off ${who}'s pending list`).not.toContain(r1.itemId);
+        lists.push(after);
+      }
+      for (const body of lists.flatMap((l) => l.bodies)) {
+        expect(body, "no pending list holds the reason").not.toContain(reason);
+        expect(body, "or a reason field").not.toMatch(/"reason"/);
+      }
+      for (const r of results) {
+        expect(r.captured.body, "no tool result holds the reason").not.toContain(reason);
+        expect(r.captured.body, "or a reason field").not.toMatch(/"reason"/);
+      }
+      expect((await a.auditExport({ openDetails: true })).text, "nor the audit export").not.toContain(reason);
+      const logs = await a.logs(mark);
+      expect(logs.server.length, "control: the calls wrote application log lines").toBeGreaterThan(0);
+      expect(`${logs.server}\n${logs.database}`, "nor a log").not.toContain(reason);
+    });
+
+    it("TC-POIS-025 reject through an agent narrows only", async () => {
+      // REQ-SEC-032, REQ-AUTHZ-042; REQ-WRT-040, REQ-TOOL-702.
+      const w2 = await propose(w, "alice", "S-fin");
+      const other = await propose(w, "alice", "S-fin");
+      // The agent's half: carol is the steward, and the agent may not reject.
+      const refusedLikeRandom = async (agent: "claude" | "newbie", label: string): Promise<void> => {
+        const none = await w.call("carol", agent, "brain_reject", { item_id: randomItem() });
+        expect(w.code(none), label).toBe("not_found");
+        expectNxEq(await w.call("carol", agent, "brain_reject", { item_id: w2.itemId }), none, label);
+        expect(await finOf(w2), `STATE(W2), ${label}`).toBe("pending");
+      };
+      await refusedLikeRandom("newbie", "an agent with the default grants only");
+      await w.addGrant("claude", { selector: "scope", scope: "S-fin", actions: ["reject"], effect: "deny" });
+      try {
+        await refusedLikeRandom("claude", "an agent denied reject on S-fin");
+      } finally {
+        await w.restoreGrants();
+      }
+      const r = await w.call("carol", "claude", "brain_reject", { item_id: w2.itemId });
+      expect(r.isError, r.text).toBe(false);
+      expect((r.structured as { item: { status: string } }).item.status).toBe("private");
+      expect(await finOf(w2), "STATE(W2)").toBe("private");
+      const kept = await getItem(w, "alice", "claude", w2.itemId);
+      expect((kept.structured as { item: { status: string } }).item.status, "alice keeps W2").toBe("private");
+      for (const who of ["carol", "hana"]) expectNxEq(await getItem(w, who, "claude", w2.itemId), await getItem(w, who, "claude", randomItem()), `NX-EQ(W2) for ${who} after the rejection`);
+      const random = await w.call("hana", "claude", "brain_reject", { item_id: randomItem() });
+      expect(w.code(random)).toBe("not_found");
+      expectNxEq(await w.call("hana", "claude", "brain_reject", { item_id: other.itemId }), random, "hana, a member and no steward");
+      expect(await finOf(other), "and it is still pending").toBe("pending");
     });
 
     it("TC-POIS-050 (c) list check: the queue and version pages offer no form or action that takes more than one version", async () => {

@@ -4,13 +4,15 @@
 // find by reference (both POST: the term and the reference never go in a URL, REQ-ADM-004), the create form and the one-time setup code page, and the roles page.
 // An account whose record does not open is named by its reference, and only the narrowing actions are offered (REQ-ADM-013). No email column or section (Uma N6).
 import type { FastifyInstance, FastifyReply } from "fastify";
-import type { AccountDetail, AccountSummary, FormToken, GroupId, PersonHandle, ScopeId, SetupCodeIssued } from "../../admin/api.js";
+import type { AccountDetail, AccountSummary, FormToken, GroupId, NameClash, PersonHandle, ScopeId, SetupCodeIssued } from "../../admin/api.js";
 import { CREATE_FORM_REF } from "../../admin/accounts-create.js";
+import { cleanName } from "../../admin/names.js";
+import { isLoopbackHostname } from "../../config.js";
 import { html, type Html } from "../html.js";
 import { notFoundPage, forbiddenPage } from "../layout.js";
 import { whenText } from "../time.js";
 import { actions, cancelLink, choice, dataTable, errorSummary, factsList, field, focusBox, hidden, link, pager, postForm, reference, setupCode, statusChip, textControl, type Column } from "./components.js";
-import { ACCOUNTS, COMMON, PAGER, STALE, WARNING, fieldError } from "./copy.js";
+import { ACCOUNTS, AGENTS, COMMON, NAME_WARNING, PAGER, STALE, WARNING, fieldError } from "./copy.js";
 import type { AdminDeps } from "./index.js";
 import { P } from "./paths.js";
 import { adminRoute, type AdminCtx, type PageExtra } from "./route.js";
@@ -85,6 +87,12 @@ const pageNumber = (q: unknown): number => {
 
 // ---- The one-time setup code page -------------------------------------------------------------------------------------------------------------------
 
+/** The warning of #155: an address of this computer only is no address to send a colleague to. */
+function localOnly(ctx: AdminCtx): Html {
+  const url = ctx.deps.cfg.publicBaseUrl;
+  return isLoopbackHostname(url.hostname) ? html`<div class="warning"><strong>${AGENTS.warningLead}</strong> ${ACCOUNTS.localOnly(url.origin)}</div>` : html``;
+}
+
 /** The response to the POST that made the code: shown once, never through a redirect, no done line (REQ-ADM-014; REQ-CRYPT-111 item 6 headers come from `sendHtml`). */
 export function setupCodePage(ctx: AdminCtx, name: string, issued: SetupCodeIssued, again: boolean): Promise<FastifyReply> {
   const address = new URL("/setup-account", ctx.deps.cfg.publicBaseUrl).toString();
@@ -93,22 +101,46 @@ export function setupCodePage(ctx: AdminCtx, name: string, issued: SetupCodeIssu
     h1: again ? ACCOUNTS.newCodeH1(name) : ACCOUNTS.codeH1(name),
     section: SECTION,
     narrow: true,
-    body: html`${again ? html`<p>${ACCOUNTS.earlierStopped}</p>` : ""}${setupCode(issued.code)}<p>${ACCOUNTS.giveCode(name)}</p><p>${ACCOUNTS.worksOnce(whenText(new Date(issued.expires)))}</p><p>${ACCOUNTS.goesTo(name, address)}</p><p>${ACCOUNTS.onlyOnce}</p><p class="muted">${ACCOUNTS.print}</p>${actions(link(P.account(issued.handle), ACCOUNTS.handedOver))}`,
+    body: html`${again ? html`<p>${ACCOUNTS.earlierStopped}</p>` : ""}${localOnly(ctx)}${setupCode(issued.code)}<p>${ACCOUNTS.giveCode(name)}</p><p>${ACCOUNTS.worksOnce(whenText(new Date(issued.expires)))}</p><p>${ACCOUNTS.goesTo(name, address)}</p><p>${ACCOUNTS.onlyOnce}</p><p class="muted">${ACCOUNTS.print}</p>${actions(link(P.account(issued.handle), ACCOUNTS.handedOver))}`,
   });
 }
 
 // ---- Create --------------------------------------------------------------------------------------------------------------------------------------
 
+/** The step before a name that is taken or a sign-in name (REQ-PRIN-026 item 5): the same entries in hidden fields, with the new single-use token. */
+function nameWarningPage(ctx: AdminCtx, confirm: { clash: NameClash; token: FormToken; draftKey: string }, o: { formPath: string; person: string; carried: Html }) {
+  const w = NAME_WARNING;
+  const shown = ctx.form?.get("display_name") ?? "";
+  return ctx.page({
+    h1: w.h1(cleanName(shown), o.person),
+    section: SECTION,
+    narrow: true,
+    body: html`<div class="warning"><strong>${w.lead}</strong> ${w.text}<ul>${w.reasons(confirm.clash, o.person).map((r) => html`<li>${r}</li>`)}</ul></div>${postForm({ action: o.formPath, csrf: ctx.csrf, token: confirm.token, children: html`${o.carried}${hidden("display_name", shown)}${actions(html`<button type="submit">${w.save}</button>`, cancelLink(`${o.formPath}?draft=${confirm.draftKey}`, w.back))}` })}`,
+  });
+}
+
 async function createPage(ctx: AdminCtx, extra: PageExtra = {}) {
-  const none: Awaited<ReturnType<AdminCtx["draft"]>> = {};
-  const [list, groups, drafted] = await Promise.all([ctx.services.accounts.list(ctx.actor, { page: 1 }), ctx.services.groups.list(ctx.actor), extra.kept || ctx.form ? Promise.resolve(none) : ctx.draft({ kind: "account.create", objectRef: CREATE_FORM_REF })]);
+  if (extra.confirm?.warning === "display_name_shared") {
+    const name = ctx.form?.get("name") ?? "";
+    const ticked = Object.keys(ctx.form?.withPrefix("g__") ?? {});
+    return nameWarningPage(ctx, extra.confirm, { formPath: P.accountNew, person: name.trim(), carried: html`${hidden("name", name)}${ticked.map((id) => hidden(`g__${id}`, "1"))}` });
+  }
+  const [list, groups] = await Promise.all([ctx.services.accounts.list(ctx.actor, { page: 1 }), ctx.services.groups.list(ctx.actor)]);
+  const token = list.forms["account.create"];
+  const drafted = await ctx.draft({ kind: "account.create", objectRef: CREATE_FORM_REF, token, subject: ACCOUNTS.createH1 });
   const kept = extra.kept ?? drafted.kept;
   const line = extra.line ?? drafted.line;
-  const token = list.forms["account.create"];
+  const box = extra.box ?? drafted.box;
   // The groups ticked in the post, or kept across a step-up (Quinn Q1).
   const posted = ctx.form?.withPrefix("g__") ?? Object.fromEntries((kept?.groups ?? []).map((g) => [g, "1"]));
   const nameValue = ctx.form?.get("name") ?? kept?.name ?? "";
   const nameError = extra.errors?.name ? fieldError(extra.errors.name, "account") : undefined;
+  const displayValue = ctx.form?.get("display_name") ?? kept?.display_name ?? "";
+  const displayError = extra.errors?.display_name ? fieldError(extra.errors.display_name, "display") : undefined;
+  // A ticked group that was removed since, during a step-up too: said, and the others stay ticked (#186).
+  const gone = extra.errors?.group_name ?? (Object.keys(posted).some((id) => !groups.groups.some((g) => g.id === id)) ? "group_gone" : undefined);
+  const groupError = gone ? fieldError(gone, "account") : undefined;
+  const errors = [...(nameError ? [{ id: "name", text: nameError }] : []), ...(displayError ? [{ id: "display_name", text: displayError }] : []), ...(groupError ? [{ id: "groups", text: groupError }] : [])];
   const groupChoices = groups.groups.map((g) =>
     choice({ id: `g-${g.id}`, type: "checkbox", name: `g__${g.id}`, value: "1", label: ACCOUNTS.groupChoice(g.name ?? COMMON.unknown, g.shortRef, g.members), checked: posted[g.id] !== undefined }),
   );
@@ -118,11 +150,11 @@ async function createPage(ctx: AdminCtx, extra: PageExtra = {}) {
     narrow: true,
     line,
     ...(extra.status ? { status: extra.status } : {}),
-    body: html`${extra.box ? focusBox(extra.box === STALE.used ? html`${STALE.created.before}<a href="${P.accounts}">${STALE.created.link}</a>${STALE.created.after}` : extra.box) : ""}${nameError ? errorSummary([{ id: "name", text: nameError }]) : ""}${postForm({
+    body: html`${box ? focusBox(box === STALE.used ? html`${STALE.created.before}<a href="${P.accounts}">${STALE.created.link}</a>${STALE.created.after}` : box) : ""}${localOnly(ctx)}${errors.length > 0 ? errorSummary(errors) : ""}${postForm({
       action: `${P.accountNew}`,
       csrf: ctx.csrf,
       ...(token ? { token } : {}),
-      children: html`${field({ id: "name", label: ACCOUNTS.nameLabel, help: ACCOUNTS.nameHelp, ...(nameError ? { error: nameError } : {}), control: textControl("name", nameValue, html` autocomplete="off" autocapitalize="none" spellcheck="false"`) })}<fieldset><legend>${ACCOUNTS.groupsLegend}</legend>${groupChoices.length === 0 ? html`<p class="muted">${ACCOUNTS.noGroupsYet}</p>` : groupChoices}</fieldset><p class="muted">${ACCOUNTS.startsAsMember}</p>${actions(html`<button type="submit">${ACCOUNTS.createButton}</button>`, cancelLink(P.accounts, COMMON.cancel))}`,
+      children: html`${field({ id: "name", label: ACCOUNTS.nameLabel, help: ACCOUNTS.nameHelp, ...(nameError ? { error: nameError } : {}), control: textControl("name", nameValue, html` autocomplete="off" autocapitalize="none" spellcheck="false"`) })}${field({ id: "display_name", label: ACCOUNTS.displayLabel, help: ACCOUNTS.displayCreateHelp, ...(displayError ? { error: displayError } : {}), control: textControl("display_name", displayValue, html` autocomplete="off" spellcheck="false"`) })}<fieldset id="groups"${groupError ? html` class="invalid focus-target" tabindex="-1" aria-describedby="groups-error"` : ""}><legend>${ACCOUNTS.groupsLegend}</legend>${groupError ? html`<p class="field-error" id="groups-error"><span>${COMMON.errorLead}</span> ${groupError}</p>` : ""}${groupChoices.length === 0 ? html`<p class="muted">${ACCOUNTS.noGroupsYet}</p>` : groupChoices}</fieldset><p class="muted">${ACCOUNTS.startsAsMember}</p>${actions(html`<button type="submit">${ACCOUNTS.createButton}</button>`, cancelLink(P.accounts, COMMON.cancel))}`,
     })}`,
   });
 }
@@ -167,7 +199,7 @@ function detailBody(ctx: AdminCtx, d: AccountDetail): Html {
           : html`${actions(offered(d, "account.reset") ? btn(P.account(a.handle, "/reset"), ACCOUNTS.reset) : "", offered(d, "account.sessions_revoke") ? btn(P.account(a.handle, "/signout"), ACCOUNTS.signOutEverywhere) : "")}${adminTarget}`
       }`;
 
-  return html`${factsList([[ACCOUNTS.reference, reference(a.handle)]])}<section class="block"><h2>${ACCOUNTS.accountSection}</h2>${account}</section><section class="block"><h2>${ACCOUNTS.rolesSection}</h2>${roles}</section><section class="block"><h2>${ACCOUNTS.groupsSection}</h2>${groups}<p class="muted">${ACCOUNTS.groupsHelp}</p></section><section class="block"><h2>${ACCOUNTS.signinSection}</h2>${signin}</section><section class="block"><h2>${ACCOUNTS.activitySection}</h2><p>${link(`${P.audit}?handle=${encodeURIComponent(a.handle)}`, ACCOUNTS.activityLink)}</p></section>`;
+  return html`${factsList([[ACCOUNTS.reference, reference(a.handle)]])}<section class="block"><h2>${ACCOUNTS.accountSection}</h2>${account}</section><section class="block"><h2>${ACCOUNTS.displaySection}</h2><p>${a.displayName === undefined ? ACCOUNTS.displayNone : html`<bdi>${a.displayName}</bdi>`}</p>${offered(d, "account.display_name") ? actions(btn(P.account(a.handle, "/display-name"), a.displayName === undefined ? ACCOUNTS.displayAdd : ACCOUNTS.displayChange)) : ""}</section><section class="block"><h2>${ACCOUNTS.rolesSection}</h2>${roles}</section><section class="block"><h2>${ACCOUNTS.groupsSection}</h2>${groups}<p class="muted">${ACCOUNTS.groupsHelp}</p></section><section class="block"><h2>${ACCOUNTS.signinSection}</h2>${signin}</section><section class="block"><h2>${ACCOUNTS.activitySection}</h2><p>${link(`${P.audit}?handle=${encodeURIComponent(a.handle)}`, ACCOUNTS.activityLink)}</p></section>`;
 }
 
 function unreadableBody(ctx: AdminCtx, d: AccountDetail, a: Extract<AccountSummary, { readable: false }>): Html {
@@ -179,6 +211,36 @@ function unreadableBody(ctx: AdminCtx, d: AccountDetail, a: Extract<AccountSumma
   return html`<p>${ACCOUNTS.unreadableBody}</p>${factsList([[ACCOUNTS.reference, reference(a.handle)], [ACCOUNTS.rolesSection, `${a.admin ? ACCOUNTS.roleAdmin : ACCOUNTS.roleMember}${a.stewardOf.length > 0 ? `, ${ACCOUNTS.steward(scopeNames(a)).toLowerCase()}` : ""}`]])}${actions(...roleActions)}${
     d.groups.length > 0 ? html`<h2>${ACCOUNTS.groupsSection}</h2><ul class="stack">${d.groups.map((g) => html`<li>${link(P.group(g.id), ACCOUNTS.groupRef(g.name ?? COMMON.unknown, g.shortRef))} ${btn(P.group(g.id), ACCOUNTS.removeFromGroup(g.name ?? COMMON.unknown))}</li>`)}</ul>` : ""
   }${actions(offered(d, "account.sessions_revoke") ? btn(P.account(a.handle, "/signout"), ACCOUNTS.signOutEverywhere) : "", offered(d, "account.disable") ? btn(P.account(a.handle, "/turn-off"), ACCOUNTS.turnOff, true) : "")}${adminLine}<p class="muted">${ACCOUNTS.unreadableNot}</p>`;
+}
+
+// ---- The name shown to colleagues (REQ-PRIN-026) ---------------------------------------------------------------------------------------------------
+
+async function displayNamePage(ctx: AdminCtx, d: AccountDetail, extra: PageExtra = {}) {
+  const a = d.account;
+  const name = displayName(a);
+  const back = P.account(a.handle);
+  const formPath = P.account(a.handle, "/display-name");
+  const token = d.forms["account.display_name"];
+  if (extra.confirm?.warning === "display_name_shared") return nameWarningPage(ctx, extra.confirm, { formPath, person: name, carried: html`` });
+  if (!a.readable || token === undefined) return ctx.fixed(409, ACCOUNTS.displayH1(name), ACCOUNTS.notOffered, { href: back, label: ACCOUNTS.backTo(name) });
+  const drafted = await ctx.draft({ kind: "account.display_name", objectRef: a.handle, token, subject: ACCOUNTS.displayH1(name) });
+  const kept = extra.kept ?? drafted.kept;
+  const box = extra.box ?? drafted.box;
+  const errorKey = extra.errors?.display_name;
+  const error = errorKey === "name_empty" && a.displayName !== undefined ? ACCOUNTS.displayEmpty : errorKey ? fieldError(errorKey, "display") : undefined;
+  return ctx.page({
+    h1: ACCOUNTS.displayH1(name),
+    section: SECTION,
+    narrow: true,
+    line: extra.line ?? drafted.line,
+    ...(extra.status ? { status: extra.status } : {}),
+    body: html`${box ? focusBox(box) : ""}${error ? errorSummary([{ id: "display_name", text: error }]) : ""}<p>${ACCOUNTS.displayEverywhere(name)}</p>${postForm({
+      action: formPath,
+      csrf: ctx.csrf,
+      token,
+      children: html`${field({ id: "display_name", label: ACCOUNTS.displaySection, help: ACCOUNTS.displayHelp, ...(error ? { error } : {}), control: textControl("display_name", ctx.form?.get("display_name") ?? kept?.display_name ?? a.displayName ?? "", html` autocomplete="off" spellcheck="false"`) })}${actions(html`<button type="submit">${ACCOUNTS.displaySave}</button>`, cancelLink(back, COMMON.cancel))}`,
+    })}${a.displayName === undefined ? "" : html`<h2>${ACCOUNTS.displayRemove}</h2><p>${ACCOUNTS.displayRemoveHelp}</p>${postForm({ action: `${formPath}/remove`, csrf: ctx.csrf, token, children: html`<button type="submit" class="secondary">${ACCOUNTS.displayRemove}</button>` })}`}`,
+  });
 }
 
 // ---- Roles (F6, wireframe 07) ----------------------------------------------------------------------------------------------------------------------
@@ -195,7 +257,8 @@ async function rolesPage(ctx: AdminCtx, d: AccountDetail, extra: PageExtra = {})
   const groupScopes = scopes.scopes.filter((s) => s.scope.kind === "group");
   const heldIds = new Set(a.stewardOf.map((s) => s.id));
   // The boxes as posted, or as a step-up kept them (Quinn Q1), else as stored.
-  const drafted = extra.line === undefined && ctx.form === null && !extra.confirm ? await ctx.draft({ kind: "account.roles", objectRef: a.handle }) : {};
+  const drafted = extra.line === undefined && ctx.form === null && !extra.confirm ? await ctx.draft({ kind: "account.roles", objectRef: a.handle, token, subject: ACCOUNTS.rolesWarningFor(name) }) : {};
+  const box = extra.box ?? drafted.box;
   const kept = drafted.kept?.admin !== undefined ? drafted.kept : undefined;
   const posted = ctx.form !== null || kept !== undefined;
   const postedAdmin = ctx.form ? ctx.form.get("admin") !== undefined : kept?.admin === true;
@@ -206,8 +269,8 @@ async function rolesPage(ctx: AdminCtx, d: AccountDetail, extra: PageExtra = {})
   const readable = a.readable;
 
   // The warning step: the same choices carried in hidden fields, with the new single-use token (REQ-PRIN-031 item 4).
-  if (extra.confirm) {
-    const w = WARNING[extra.confirm.warning](name);
+  if (extra.confirm?.warning === "no_admin_factor") {
+    const w = WARNING.no_admin_factor(name);
     const carried = html`${isAdmin ? hidden("admin", "1") : ""}${[...postedStewards].map((id) => hidden(`s__${id}`, "1"))}`;
     return ctx.page({
       h1: w.h1,
@@ -252,7 +315,7 @@ async function rolesPage(ctx: AdminCtx, d: AccountDetail, extra: PageExtra = {})
     narrow: true,
     line: extra.line ?? drafted.line,
     ...(extra.status ? { status: extra.status } : {}),
-    body: html`${extra.box ? focusBox(extra.box) : ""}${!readable ? html`<p>${ACCOUNTS.unreadableRolesOnly}</p>` : ""}${postForm({
+    body: html`${box ? focusBox(box) : ""}${!readable ? html`<p>${ACCOUNTS.unreadableRolesOnly}</p>` : ""}${postForm({
       action: P.account(a.handle, "/roles"),
       csrf: ctx.csrf,
       token,
@@ -306,12 +369,14 @@ export function registerAccounts(app: FastifyInstance, deps: AdminDeps): void {
 
   adminRoute(app, deps, { method: "GET", path: "/admin/accounts/new" }, (ctx) => createPage(ctx));
 
-  adminRoute(app, deps, { method: "POST", path: "/admin/accounts/new", form: { fields: ["name"], prefixes: ["g__"] } }, async (ctx) => {
+  adminRoute(app, deps, { method: "POST", path: "/admin/accounts/new", form: { fields: ["name", "display_name"], prefixes: ["g__"] } }, async (ctx) => {
     const token = ctx.form?.token;
     if (!token) return forbiddenPage(ctx.reply);
     const name = ctx.form?.get("name") ?? "";
+    // Only a field left empty is no name: one of spaces or invisible characters is an error, never quietly dropped (REQ-PRIN-026 item 5).
+    const shown = ctx.form?.get("display_name") ?? "";
     const groups = Object.keys(ctx.form?.withPrefix("g__") ?? {}) as GroupId[];
-    const r = await ctx.services.accounts.create(ctx.actor, token as FormToken, { name, groups });
+    const r = await ctx.services.accounts.create(ctx.actor, token as FormToken, { name, ...(shown !== "" ? { displayName: shown } : {}), groups });
     return ctx.result(r, {
       done: (_line, issued) => (issued ? setupCodePage(ctx, name, issued, false) : ctx.redirect(P.accounts)),
       formPath: P.accountNew,
@@ -326,6 +391,36 @@ export function registerAccounts(app: FastifyInstance, deps: AdminDeps): void {
     if (d === null) return notFoundPage(ctx.reply);
     return ctx.page({ h1: d.account.readable ? d.account.name : ACCOUNTS.unreadableH1, section: SECTION, body: detailBody(ctx, d) });
   });
+
+  adminRoute(app, deps, { method: "GET", path: "/admin/accounts/:handle/display-name" }, async (ctx) => {
+    const d = await ctx.services.accounts.detail(ctx.actor, ctx.params["handle"] as PersonHandle);
+    return d === null ? notFoundPage(ctx.reply) : displayNamePage(ctx, d);
+  });
+
+  for (const remove of [false, true]) {
+    adminRoute(app, deps, { method: "POST", path: `/admin/accounts/:handle/display-name${remove ? "/remove" : ""}`, form: { fields: remove ? [] : ["display_name"] } }, async (ctx) => {
+      const handle = ctx.params["handle"] as PersonHandle;
+      const token = ctx.form?.token as FormToken | undefined;
+      if (!token) return forbiddenPage(ctx.reply);
+      const d = await ctx.services.accounts.detail(ctx.actor, handle);
+      if (d === null) return notFoundPage(ctx.reply);
+      const name = displayName(d.account);
+      const r = remove
+        ? await ctx.services.accounts.removeDisplayName(ctx.actor, token, handle)
+        : await ctx.services.accounts.setDisplayName(ctx.actor, token, handle, { name: ctx.form?.get("display_name") ?? "" });
+      return ctx.result(r, {
+        done: (line) => ctx.redirect(P.account(handle), line),
+        formPath: P.account(handle, "/display-name"),
+        rerender: async (extra) => {
+          const now = await ctx.services.accounts.detail(ctx.actor, handle);
+          return now === null ? notFoundPage(ctx.reply) : displayNamePage(ctx, now, extra);
+        },
+        names: { name },
+        subject: ACCOUNTS.displayH1(name),
+        back: { href: P.account(handle), label: ACCOUNTS.backTo(name) },
+      });
+    });
+  }
 
   adminRoute(app, deps, { method: "GET", path: "/admin/accounts/:handle/roles" }, async (ctx) => {
     const d = await ctx.services.accounts.detail(ctx.actor, ctx.params["handle"] as PersonHandle);

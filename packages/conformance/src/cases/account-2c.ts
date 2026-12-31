@@ -7,7 +7,7 @@
 // harness), the admin page, the second deployment D2, and the runs that need the admin reset.
 import { argon2Sync, randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { DEFAULT_CLIENT, HttpAdapter, type Limits } from "../adapter.js";
 import { nextSource, recoveryCodesIn } from "../accounts.js";
 import { Browser, CONTRACT, type Pg } from "../pages.js";
@@ -16,6 +16,7 @@ import { grep, grepDirectory } from "../grep.js";
 import { auditReader, type AuditRec } from "./audit-read.js";
 import { confirmOnPage, cspViolations, propose, shape, stepUpAccepted, uniq } from "./approval-support.js";
 import { LONG_PASSWORD, dirSupport, holdsOf } from "./dir-support.js";
+import { OutboundWatch } from "../outbound.js";
 import { totpAt } from "../totp.js";
 import { ADMIN_PATH, outcomeOf } from "../admin-driver.js";
 import { UNREADABLE_WORDS } from "./admin-support.js";
@@ -26,9 +27,9 @@ import type { World } from "./world.js";
 /** A shipped blocklist entry the server documents (REQ-SEC-064); set WITAN_CONFORMANCE_BLOCKLIST_ENTRY to the one its documentation names. */
 const SHIPPED_ENTRY = process.env["WITAN_CONFORMANCE_BLOCKLIST_ENTRY"] ?? "password123456";
 /** An entry of the shipped list of at least 15 code points (REQ-SEC-064 refuses it by the list, not by its length); WITAN_CONFORMANCE_BLOCKLIST_ENTRY_15 names the one the documentation gives. */
-const SHIPPED_ENTRY_15 = process.env["WITAN_CONFORMANCE_BLOCKLIST_ENTRY_15"] ?? "password1234567";
+export const SHIPPED_ENTRY_15 = process.env["WITAN_CONFORMANCE_BLOCKLIST_ENTRY_15"] ?? "password1234567";
 /** The entry of the operator's local list the run script mounts into the main deployment (REQ-SEC-064, WITAN_PASSWORD_BLOCKLIST_FILE). */
-const OPERATOR_ENTRY = process.env["WITAN_CONFORMANCE_OPERATOR_LIST_ENTRY"] ?? "conformance-operator-listed-entry";
+export const OPERATOR_ENTRY = process.env["WITAN_CONFORMANCE_OPERATOR_LIST_ENTRY"] ?? "conformance-operator-listed-entry";
 const lit = (v: string): string => `'${v.replace(/'/g, "''")}'`;
 /** A PHC argon2id string for a password (the layout of the release before the upgrade stores one per account). */
 export const phc = (password: string): string => {
@@ -733,6 +734,21 @@ export function account2cCases(w: World): void {
       throw new Error(`no round applied the change, so no round tested the sessions: ${notes.join("; ")}`);
     });
 
+    let watch: OutboundWatch;
+    beforeAll(async () => {
+      watch = await OutboundWatch.start();
+    }, 180_000);
+    afterAll(() => watch?.stop());
+    /**
+     * TC-AUTH-031 (f): while a password is set and for a second after, a capture beside the server shows that its container sends nothing except to its database and as answers on its own port, and looks
+     * up no other name. That is stricter than a search for the password: a hash prefix or an encrypted request would not be found by one.
+     */
+    const nothingSent = async <T>(label: string, set: () => Promise<T>): Promise<T> => {
+      const { result, sent } = await watch.during(set);
+      expect(sent, `${label}: what the server sent out while the password was set`).toEqual([]);
+      return result;
+    };
+
     it("TC-AUTH-031 (a) to (d) and (f) on the holder's own change path (REQ-SEC-081): 14 characters, 14 code points of 15 units and 7 characters are refused, 15 are accepted, the account name and a shipped entry are refused with the blocklist reason", { timeout: 900_000 }, async () => {
       // (a), (b), (c): not applicable on the holder's change path for an account that may sign in with the password alone. REQ-SEC-081 item 2 asks for the freshness window and
       // REQ-SEC-027 item 3 says an account with no active second factor cannot meet it, so such an account changes its password only through first-run setup (and, from slice 3,
@@ -760,7 +776,7 @@ export function account2cCases(w: World): void {
         const m = await mark();
         const bf = await session(name, a0);
         const standing = (await bf.get("/account/password")).text;
-        const out = await change(bf, a0, next);
+        const out = await nothingSent(label, () => change(bf, a0, next));
         const said = newText(out.page, standing);
         expect(await changeRecords(m, handle), `${label}: refused, nothing changed`).toHaveLength(0);
         expect(said, `${label}: with the ${kind} reason (${said.slice(0, 400)})`).toMatch(reasons[kind]);
@@ -773,6 +789,12 @@ export function account2cCases(w: World): void {
       await change(await session(e.user, e.p0), e.p0, "sev-7xz");
       expect(await changeRecords(m2, e.handle), "(d) 7 characters are refused for an account with an active factor").toHaveLength(0);
       expect(await signsIn(e.user, e.p0), "(d) the previous password still works").toBe(true);
+      // A password no list holds: a lookup made only after the local lists would not show above.
+      const m3 = await mark();
+      const last = await session(e.user, e.p0);
+      await nothingSent("(f) an accepted password", () => change(last, e.p0, LONG_PASSWORD("on-no-list")));
+      expect(await changeRecords(m3, e.handle), "control: the password on no list was set").toHaveLength(1);
+      console.log("[not checked] TC-AUTH-031 (f): what the server sends out on the two removals of a factor that set a new password (POST /account/factors/:ref/remove and /recover/:ref/remove); the change page, the setup page and the setup command are watched");
     });
 
     it("TC-AUTH-031 (a) to (c) and (f) on the setup page (an admin creates the account, the holder sets the password): 14 characters and 14 code points are refused for length, V, V in the other case, E and the account name in upper case for the list, and 15 are accepted", { timeout: 900_000 }, async () => {
@@ -794,12 +816,15 @@ export function account2cCases(w: World): void {
         const name = `blocklist-tester${uniq("")}`;
         const made = await a.admin.createAccount(await a.admin.fresh("dave"), name);
         expect(made.code, `${label}: setup: the account is created with a setup code`).toBeDefined();
-        const refused = await a.admin.setup(acc.newBrowser(), name, made.code as string, pw(name));
+        // One window for the refused password and the accepted one after it.
+        const { refused, accepted } = await nothingSent(`${label}, then an accepted one`, async () => ({
+          refused: await a.admin.setup(acc.newBrowser(), name, made.code as string, pw(name)),
+          accepted: await a.admin.setup(acc.newBrowser(), name, made.code as string, "fifteen-chars-x"),
+        }));
         expect(refused.status, `${label}: refused`).toBeGreaterThanOrEqual(400);
         expect(refused.text, `${label}: with its reason`).toMatch(reason);
         if (reason === list) expect(refused.text, `${label}: a reason distinct from the length refusal`).not.toMatch(/Choose a password with at least/i);
-        const b = acc.newBrowser();
-        expect((await a.admin.setup(b, name, made.code as string, "fifteen-chars-x")).status, `${label}: the code still works and (c) 15 characters are accepted`).toBeLessThan(400);
+        expect(accepted.status, `${label}: the code still works and (c) 15 characters are accepted`).toBeLessThan(400);
         expect(await signsIn(name, "fifteen-chars-x", { factor: "none" }), `${label}: the 15-character password signs in`).toBe(true);
       }
       console.log("[not applicable] TC-AUTH-031 (d) on the setup page: an account awaiting setup has no second factor; and the email local part of (f): this build stores no email address");
@@ -982,6 +1007,41 @@ export function account2cCases(w: World): void {
         await D.started();
       }
       expect(await signsIn("frank", D.pwOf("frank")), "frank still signs in as frank").toBe(true);
+      expect(await signsIn("carol", D.pwOf("carol")), "carol signs in again once the entry is back").toBe(true);
+    });
+    it("TC-AUTH-049 (c) whose counter moves: sign-ins as carol, whose entry points at frank, neither disable his password at the cap, nor make him wait, nor end his own wait", { timeout: 1_200_000 }, async () => {
+      const carol = await w.handle("carol");
+      const frank = await w.handle("frank");
+      const entry = await D.entryOf(carol);
+      const unknown = await D.unknownName("carol");
+      /** A wrong password of frank's own; `waitsOut` waits out the wait before it, never the one it starts. */
+      const frankFails = (): Promise<unknown> => acc.signIn("frank", { password: `wrong-${uniq("c")}`, factor: "none", headers: via(nextSource()) });
+      const asCarol = async (label: string): Promise<void> => {
+        D.expectSameResponse((await acc.signIn("carol", { password: D.pwOf("carol"), factor: "none", headers: via(nextSource()) })).page, unknown, label);
+      };
+      expect(await signsIn("frank", D.pwOf("frank")), "control: frank signs in, so his count starts at zero").toBe(true);
+      await D.stopped();
+      await D.pointEntry(entry, frank);
+      await D.started();
+      try {
+        for (let i = 0; i < lim.L - 1; i++) await frankFails();
+        await wait();
+        const m = await mark();
+        for (let i = 1; i <= 3; i++) await asCarol(`(1) sign-in ${i} as carol answers like an unknown name`);
+        expect(await signsInAtOnce("frank", D.pwOf("frank")), `(1) frank signs in at once (${await a.guardState(frank)})`).toBe(true);
+        const disables = (await since(m)).filter((r) => r.action === "account.password_disable" && r.refs.some(([t, id]) => t === "person" && id === frank));
+        expect(disables, "(1) no account.password_disable record for frank").toHaveLength(0);
+
+        for (let i = 0; i < lim.N; i++) await frankFails();
+        await asCarol("(2) the sign-in as carol answers like an unknown name");
+        expect(await signsInAtOnce("frank", D.pwOf("frank")), `(2) frank's own wait still holds (${await a.guardState(frank)})`).toBe(false);
+        await wait();
+        expect(await signsIn("frank", D.pwOf("frank")), "(2) and he signs in after it").toBe(true);
+      } finally {
+        await D.stopped();
+        await D.pointEntry(entry, carol);
+        await D.started();
+      }
       expect(await signsIn("carol", D.pwOf("carol")), "carol signs in again once the entry is back").toBe(true);
     });
     notBuilt("TC-AUTH-049 (c) timing", "the informative median response times are reported by the harness's run log, not asserted by a case");

@@ -79,6 +79,32 @@ describe("audit log (wireframe 19)", () => {
     expect(t).not.toMatch(/erin[^.]*wrote/);
   });
 
+  // A withdrawn source reads as a removed one (REQ-AUD-070): the page does not tell an admin which of the two it was.
+  it.each(["source_removed", "source_withdrawn"])("a version the server returned (%s) has a sentence of its own, with its scope, under the server's name (#171)", async (cause) => {
+    const act = (action: string, actorKind: "person" | "system", refs: AuditRefView[], cause?: string): ActionView => ({
+      action, actorKind, ...(actorKind === "person" ? { actor: ref(H.sam, "sam") } : {}), attrs: cause ? { cause: [cause] } : {}, refs,
+    });
+    const inSales: AuditRefView = { type: "version", role: "returned", scope: scope("S1", "Sales") };
+    const target = (id: string, name: string): AuditRefView => ({ type: "scope", role: "target", scope: scope(id, name) });
+    const reject = act("version.reject", "person", [inSales, target("S1", "Sales")]);
+    const a = await auditApp(
+      pageOf([
+        entry({ actions: [reject, act("version.system_reject", "system", [inSales, target("S2", "Finance")], cause)] }),
+        entry({ actions: [reject, act("version.system_reject", "system", [inSales, { ...inSales, scope: scope("S1", "Sales") }, target("S2", "Finance"), target("S1", "Sales")], cause)] }),
+        entry({ actions: [act("version.system_reject", "system", [inSales, target("S2", "Finance")], "rollback")] }),
+        entry({ hasHidden: true, actions: [reject, act("version.system_reject", "system", [target("S2", "Finance")], cause)] }),
+      ]),
+    );
+    const t = textOf((await a.get("/admin/audit", "admin")).body);
+    expect(t).not.toContain("did:");
+    expect(t).toContain("sam, Witan rejected a version in Sales.");
+    expect(t).toContain("Witan returned a waiting version in Finance to its writer, because one of its sources is no longer available.");
+    expect(t).toContain("Witan returned waiting versions in the scopes Finance and Sales to their writers, because a source of each is no longer available.");
+    expect(t).toContain("UTC Witan Witan returned a waiting version in Finance to its writer, because of a rollback.");
+    expect(t).toContain("Witan returned versions or scopes you cannot see, because a source is no longer available.");
+    expect(t).not.toMatch(/cannot see[^.]*(Finance|waiting version)/);
+  });
+
   it("a scope action reads as a sentence whether the scope is named or not (Ivy)", async () => {
     const sam = ref(H.sam, "sam");
     const a = await auditApp(
@@ -97,6 +123,12 @@ describe("audit log (wireframe 19)", () => {
     expect(t).toMatch(/sam gave [^.]* access to a scope\./);
     expect(t).toMatch(/sam removed [^.]* from a scope\./);
     expect(t).not.toContain("the scope a scope");
+  });
+
+  it("a display name change says which, and for whom (#136)", async () => {
+    const act = (change: string) => entry({ actions: [{ action: "account.display_name", actorKind: "person", actor: ref(H.sam, "sam"), attrs: { change: [change] } }] });
+    const t = textOf((await (await auditApp(pageOf(["set", "changed", "removed"].map(act)))).get("/admin/audit", "admin")).body);
+    for (const change of ["set", "changed", "removed"]) expect(t).toContain(`sam ${change} the name shown to colleagues for dave.`);
   });
 
   it("a scope is named on an access entry, and several actions of one entry are listed together", async () => {
@@ -556,8 +588,8 @@ describe("settings (wireframe 21)", () => {
 
   // Remy R1-2 (REQ-ADM-005 item 3): a step-up keeps the reason; the replace and revoke pages tick it again and say the step-up worked.
   it.each([
-    ["replace", "/admin/settings/keys/rotate", { kind: "key.rotate", objectRef: "current" }],
-    ["revoke", "/admin/settings/keys/2KF9X7QAB3/revoke", { kind: "key.revoke", objectRef: "2KF9X7QAB3" }],
+    ["replace", "/admin/settings/keys/rotate", { kind: "key.rotate", objectRef: "current", token: "tok-rot" }],
+    ["revoke", "/admin/settings/keys/2KF9X7QAB3/revoke", { kind: "key.revoke", objectRef: "2KF9X7QAB3", token: "tok-rv1" }],
   ] as const)("the %s page refills the reason kept across a step-up and shows the stepped line", async (_name, path, target) => {
     const draft = vi.fn(async (_a: unknown, k: string) => (k === "dk" ? { reason: "host_compromised" } : null));
     const a = await app({ settings: { view: vi.fn(async () => view()) } as never, keys: { list: vi.fn(async () => keys()) } as never, draft: draft as never });
@@ -565,6 +597,23 @@ describe("settings (wireframe 21)", () => {
     expect(draft).toHaveBeenLastCalledWith(expect.anything(), "dk", target);
     expect(textOf(r.body)).toContain("You confirmed it is you");
     expect(r.body).toMatch(/value="host_compromised"[^>]*checked/);
+  });
+
+  // #110: another admin changed the object during the step-up, or before the submit.
+  it.each([
+    ["window", "/admin/settings", "/admin/settings/window", { window_hours: "23" }, /name="window_hours"[^>]*value="8"/],
+    ["organisation name", "/admin/settings/name", "/admin/settings/name", { name: "Kept Ltd" }, /name="name"[^>]*value="Example Ltd"/],
+    ["replace", "/admin/settings/keys/rotate", "/admin/settings/keys/rotate", { reason: "host_compromised" }, /value="host_compromised"(?![^>]*checked)/],
+    ["revoke", "/admin/settings/keys/2KF9X7QAB3/revoke", "/admin/settings/keys/2KF9X7QAB3/revoke", { reason: "host_compromised" }, /value="host_compromised"(?![^>]*checked)/],
+  ] as const)("the %s form shows the current state, never the entries, once its object changed", async (_name, page, action, entries, current) => {
+    const gone = vi.fn(async (): Promise<AdminResult> => ({ kind: "stale", why: "changed" }));
+    const a = await app({ settings: { view: vi.fn(async () => view()), setWindow: gone, setOrgName: gone } as never, keys: { list: vi.fn(async () => keys()), rotate: gone, revoke: gone } as never, draft: vi.fn(async () => "changed") as never });
+    for (const r of [await a.get(`${page}?draft=dk&stepped=1`, "admin"), await a.post(action, { token: "t", ...entries }, "admin")]) {
+      expect(textOf(r.body)).toContain("changed while you were looking at it. Nothing was changed.");
+      expect(textOf(r.body)).not.toContain("You confirmed it is you");
+      expect(r.body).toMatch(current);
+    }
+    expect(gone).toHaveBeenCalledOnce();
   });
 
   it("an action the server does not offer is said, and a member never reaches the page", async () => {

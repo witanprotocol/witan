@@ -15,7 +15,7 @@ import type { ActionId, AppendedHead, Audit, AuditEntry } from "../audit/index.j
 import { AuditUnavailable } from "../audit/errors.js";
 import { withAuditRetries } from "../audit/retries.js";
 import { FloorCollector, type AccountRecordStore } from "../accounts/store.js";
-import type { AdminActor, AdminResult, DoneKey, DraftKey, FormKind, WarningKey } from "./api.js";
+import type { AdminActor, AdminResult, DoneKey, DraftKey, FormKind, Warned } from "./api.js";
 import { consumeForm, issueForm, markFormUsed, type Bound } from "./forms.js";
 import { needsFresh } from "./freshness.js";
 
@@ -92,12 +92,12 @@ export async function withAdminTransaction<T>(deps: AdminTxDeps, opts: { locks: 
 
 /** Ends an admin action with a result and rolls its transaction back: nothing it did is kept. */
 export class AdminAbort extends Error {
-  constructor(readonly result: AdminResult<never> | { kind: "not_fresh" }) {
+  constructor(readonly result: AdminResult<never> | { kind: "not_fresh"; bound: Bound }) {
     super(`admin action ended: ${result.kind}`);
   }
 }
 
-export type BodyResult<T> = { kind: "done"; line: DoneKey; value?: T } | { kind: "confirm"; warning: WarningKey };
+export type BodyResult<T> = { kind: "done"; line: DoneKey; value?: T } | ({ kind: "confirm" } & Warned);
 
 export interface RunDeps extends AdminTxDeps {
   clock: Pick<Clock, "now">;
@@ -119,8 +119,8 @@ export interface RunOpts {
   check?: (tx: PoolClient, bound: Bound) => Promise<void>;
   /** For a `diff` row: whether the request widens, from the stored state at the bound generation (REQ-SEC-048, last paragraph). */
   widens?: (tx: PoolClient, bound: Bound) => Promise<boolean>;
-  /** Keeps the request's input across the step-up (REQ-ADM-005, Task 3). */
-  draft?: () => DraftKey;
+  /** Keeps the request's input across the step-up or behind a warning, with what the form token was bound to (REQ-ADM-005 items 1 and 6). */
+  draft?: (bound: Bound) => DraftKey;
 }
 
 const canonical = (v: unknown): string =>
@@ -129,6 +129,15 @@ const canonical = (v: unknown): string =>
 /** Whether two bound states are the same (key order ignored). */
 export const sameBound = (a: unknown, b: unknown): boolean => canonical(a) === canonical(b);
 
+/**
+ * Whether the object is still in the state a kept draft was submitted in, by what the two form tokens are bound to (REQ-ADM-005 item 6). The warning a
+ * token confirmed is not state, nor are the scopes the approval form shows: a scope made since changes nothing of the agent (REQ-AUTHZ-044 item 6.7).
+ */
+export function sameState(kind: FormKind, submitted: Bound, now: Bound): boolean {
+  const stateOf = ({ confirmed: _confirmed, scopes, ...state }: Bound): Bound => (kind === "agent.approve" || scopes === undefined ? state : { ...state, scopes });
+  return sameBound(stateOf(submitted), stateOf(now));
+}
+
 const isOutage = (e: unknown): boolean => e instanceof AuditUnavailable || e instanceof KeyServiceUnavailable || isDbUnavailable(e);
 
 /**
@@ -136,7 +145,7 @@ const isOutage = (e: unknown): boolean => e instanceof AuditUnavailable || e ins
  * object: `forbidden`; used: `stale` `used`); the actor's account status and admin role are read again (not an enabled admin: `not_admin`); the checks
  * against the token's own binding run (`check`); freshness comes from the table; the bound state is compared with the current one (`stale` `changed`); the form is marked used, `witan.admin_action` is set
  * (#277 item 7) and the body runs, its audit append last. A body result `confirm` uses the form and issues a new single-use one bound to the same state
- * (Kai M9). Every other ending rolls back, the form use included (REQ-AUD-023).
+ * (Kai M9), and keeps the input for the way back. Every other ending rolls back, the form use included (REQ-AUD-023).
  */
 export async function runAdminAction<T>(
   deps: RunDeps,
@@ -147,8 +156,9 @@ export async function runAdminAction<T>(
   opts: RunOpts,
   body: (tx: AdminTx, bound: Bound, collector: FloorCollector) => Promise<BodyResult<T>>,
 ): Promise<AdminResult<T>> {
+  let warned: Bound = {};
   try {
-    return await withAdminTransaction(deps, { locks: opts.locks }, async (tx, collector): Promise<AdminResult<T>> => {
+    const result = await withAdminTransaction(deps, { locks: opts.locks }, async (tx, collector): Promise<AdminResult<T>> => {
       const db = tx.client;
       const form = await consumeForm(db, actor.pageSessionId, token, kind, objectRef);
       if (form === "forbidden") throw new AdminAbort({ kind: "forbidden" });
@@ -173,7 +183,7 @@ export async function runAdminAction<T>(
       await opts.check?.(db, bound);
       const widens = opts.widens ? await opts.widens(db, bound) : undefined;
       if (needsFresh(kind, { isAdmin: targetIsAdmin, ...(widens !== undefined ? { widens } : {}) }) && !isFresh({ secondFactorAt: me.second_factor_at }, deps.clock.now())) {
-        throw new AdminAbort({ kind: "not_fresh" });
+        throw new AdminAbort({ kind: "not_fresh", bound });
       }
       if (opts.current) {
         const current = await opts.current(db);
@@ -186,12 +196,15 @@ export async function runAdminAction<T>(
       const out = await body(tx, bound, collector);
       if (out.kind === "confirm") {
         const next = await issueForm(db, actor.pageSessionId, kind, objectRef, { ...bound, confirmed: out.warning });
-        return { kind: "confirm", warning: out.warning, token: next };
+        warned = bound;
+        return { ...out, token: next, draftKey: "" as DraftKey };
       }
       return out.value === undefined ? { kind: "done", line: out.line } : { kind: "done", line: out.line, value: out.value };
     });
+    // Kept only once the warning's form is committed, so an attempt that is tried again leaves no draft behind.
+    return result.kind === "confirm" && opts.draft ? { ...result, draftKey: opts.draft(warned) } : result;
   } catch (e) {
-    if (e instanceof AdminAbort) return e.result.kind === "not_fresh" ? notFresh(deps, actor, opts) : e.result;
+    if (e instanceof AdminAbort) return e.result.kind === "not_fresh" ? notFresh(deps, actor, opts, e.result.bound) : e.result;
     if (isOutage(e)) return { kind: "unavailable" };
     throw e;
   }
@@ -204,11 +217,13 @@ class ChecksPassed extends Error {}
  * The checks of `runAdminAction` alone (the form, the role, freshness, the bound state), in a transaction that is always rolled back: null when the action
  * would go ahead, else its answer (a step-up keeps the draft as the action would). For an action that must write elsewhere first only when it is expected
  * to commit (the person key of an account create, Cass I3). The checks run again in the action itself; the seam's steps do not run here.
+ * With `warn`, a form that has not confirmed that warning is answered with it (the one ending that commits: the form is used and its successor issued).
  */
-export async function precheckAdminAction(deps: RunDeps, actor: AdminActor, token: string, kind: FormKind, objectRef: string, opts: RunOpts): Promise<AdminResult<never> | null> {
+export async function precheckAdminAction(deps: RunDeps, actor: AdminActor, token: string, kind: FormKind, objectRef: string, opts: RunOpts, warn?: Warned): Promise<AdminResult<never> | null> {
   const { step: _step, ...quiet } = deps;
   try {
-    return (await runAdminAction<never>(quiet, actor, token, kind, objectRef, opts, async () => {
+    return (await runAdminAction<never>(quiet, actor, token, kind, objectRef, opts, async (_tx, bound) => {
+      if (warn && bound["confirmed"] !== warn.warning) return { kind: "confirm", ...warn };
       throw new ChecksPassed();
     })) as AdminResult<never>;
   } catch (e) {
@@ -221,7 +236,7 @@ export async function precheckAdminAction(deps: RunDeps, actor: AdminActor, toke
  * The answer for an action that needs the freshness window from a session that is not fresh, decided after the transaction ended: no active second
  * factor gives `no_factor`; every active factor held (REQ-SEC-077 item 4) gives `held` with the earliest end, never a step-up; otherwise `stepup`.
  */
-async function notFresh<T>(deps: RunDeps, actor: AdminActor, opts: RunOpts): Promise<AdminResult<T>> {
+async function notFresh<T>(deps: RunDeps, actor: AdminActor, opts: RunOpts, bound: Bound): Promise<AdminResult<T>> {
   const r = await deps.records.openRecord(actor.handle);
   if (r.kind !== "ok") return { kind: "unavailable" };
   const now = deps.clock.now().getTime();
@@ -230,5 +245,5 @@ async function notFresh<T>(deps: RunDeps, actor: AdminActor, opts: RunOpts): Pro
   if (holds.length === 0) return { kind: "no_factor" };
   const ends = holds.map((h) => (h === undefined ? 0 : Date.parse(h)));
   if (ends.every((end) => end > now)) return { kind: "held", until: new Date(Math.min(...ends)).toISOString() };
-  return { kind: "stepup", draftKey: opts.draft?.() ?? ("" as DraftKey) };
+  return { kind: "stepup", draftKey: opts.draft?.(bound) ?? ("" as DraftKey) };
 }

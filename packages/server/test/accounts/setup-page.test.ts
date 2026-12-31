@@ -237,7 +237,8 @@ describe("the setup page service", () => {
       lapse.mockRestore();
     }
     // The wait is checked before the record (REQ-CRYPT-111 item 5), so the attempt counted first; nothing was checked, so it is given back.
-    expect(await guardRow(a.handle)).toEqual(before);
+    // The wait of the failure before had ended (or this attempt would have been refused), so no wait is left.
+    expect(await guardRow(a.handle)).toEqual({ ...before, su_wait_until: null });
     expect(await post(b, a.name, a.code)).toEqual({ kind: "done" });
   });
 

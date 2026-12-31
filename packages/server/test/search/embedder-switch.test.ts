@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import type { Embedder } from "../../src/search/embedder.js";
 import { createOpenAiEmbedder } from "../../src/search/openai-embedder.js";
-import { createProjection, type Projection } from "../../src/search/projection.js";
+import { createProjection, projectionId, type Projection } from "../../src/search/projection.js";
 import { search, SearchUnavailable } from "../../src/search/query.js";
 import { startSearchEnv, vectorOf, type SearchEnv } from "../helpers/search.js";
 
@@ -55,10 +55,10 @@ describe("changing the embedding model", () => {
   it("stores the dimension of the vectors with the model ID when a rebuild finishes (null for an empty projection)", async () => {
     const empty = projectionOf(new Sized("model-a", 8));
     expect((await empty.rebuild()).ready).toBe(true);
-    expect(await state()).toEqual([{ model_id: "model-a", dimension: null, row_count: 0 }]);
+    expect(await state()).toEqual([{ model_id: projectionId("model-a"), dimension: null, row_count: 0 }]);
     await seed();
     expect((await empty.rebuild()).ready).toBe(true);
-    expect(await state()).toEqual([{ model_id: "model-a", dimension: 8, row_count: 2 }]);
+    expect(await state()).toEqual([{ model_id: projectionId("model-a"), dimension: 8, row_count: 2 }]);
     expect(await dims()).toEqual([8]);
   });
 
@@ -73,7 +73,7 @@ describe("changing the embedding model", () => {
     expect(await b.healthy()).toBe(false); // not ready, and a rebuild starts in the background
     await b.idle();
     expect(await b.ready()).toBe(true);
-    expect(await state()).toEqual([{ model_id: "model-b", dimension: 12, row_count: 2 }]);
+    expect(await state()).toEqual([{ model_id: projectionId("model-b"), dimension: 12, row_count: 2 }]);
     expect(await dims()).toEqual([12]);
     // The old model is not ready any more: its vectors are gone.
     expect(await a.ready()).toBe(false);
@@ -125,7 +125,7 @@ describe("changing the embedding model", () => {
       await ctx.abort();
     }
     await p.idle();
-    expect(await state()).toEqual([{ model_id: "model-c", dimension: 20, row_count: 2 }]);
+    expect(await state()).toEqual([{ model_id: projectionId("model-c"), dimension: 20, row_count: 2 }]);
     const ctx2 = await e.ctxFor(e.w.alice);
     try {
       expect((await search(ctx2, { embedder: c, alarm: () => undefined }, { query: "car", limit: 5, scopeIds: null, after: null })).permits.length).toBeGreaterThan(0);
@@ -163,7 +163,7 @@ describe("changing the embedding model", () => {
         await ctx.abort();
       }
       await p.idle();
-      expect(await state()).toEqual([{ model_id: c.modelId, dimension: 20, row_count: 2 }]);
+      expect(await state()).toEqual([{ model_id: projectionId(c.modelId), dimension: 20, row_count: 2 }]);
       const ctx2 = await e.ctxFor(e.w.alice);
       try {
         expect((await search(ctx2, { embedder: c, alarm: () => undefined }, { query: "car", limit: 5, scopeIds: null, after: null })).permits.length).toBeGreaterThan(0);
@@ -181,7 +181,7 @@ describe("changing the embedding model", () => {
     const c = new Sized("model-g", 20);
     const p = projectionOf(c);
     await p.rebuild();
-    expect(await state()).toEqual([{ model_id: "model-g", dimension: null, row_count: 0 }]);
+    expect(await state()).toEqual([{ model_id: projectionId("model-g"), dimension: null, row_count: 0 }]);
     await seed(); // written with the test environment's embedder: another size than c answers
     expect(await dims()).not.toEqual([20]);
     const ctx = await e.ctxFor(e.w.alice);
@@ -193,7 +193,7 @@ describe("changing the embedding model", () => {
       await ctx.abort();
     }
     await p.idle();
-    expect(await state()).toEqual([{ model_id: "model-g", dimension: 20, row_count: 2 }]);
+    expect(await state()).toEqual([{ model_id: projectionId("model-g"), dimension: 20, row_count: 2 }]);
     const ctx2 = await e.ctxFor(e.w.alice);
     try {
       expect((await search(ctx2, { embedder: c, alarm: () => undefined }, { query: "car", limit: 5, scopeIds: null, after: null })).permits.length).toBeGreaterThan(0);
@@ -251,7 +251,7 @@ describe("changing the embedding model", () => {
     flaky.dims = 12;
     const again = await p.rebuild();
     expect(again.ready).toBe(true);
-    expect(await state()).toEqual([{ model_id: "model-i", dimension: 12, row_count: 2 }]);
+    expect(await state()).toEqual([{ model_id: projectionId("model-i"), dimension: 12, row_count: 2 }]);
     expect(await dims()).toEqual([12]);
   });
 

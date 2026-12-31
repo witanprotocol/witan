@@ -31,7 +31,7 @@ export interface AdminActor {
 
 // ---- Closed keys ---------------------------------------------------------------------------------------------------------------------------------
 
-/** Done lines (Uma's copy deck section 7.2, without `display_name_saved`, out of slice 3, and without the two form lines below). */
+/** Done lines (Uma's copy deck section 7.2, without the two form lines below, and `display_name_removed`). */
 export const DONE_KEYS = [
   "setup_cancelled",
   "factors_reset",
@@ -41,6 +41,8 @@ export const DONE_KEYS = [
   "account_on",
   "roles_saved",
   "admin_role_changed",
+  "display_name_saved",
+  "display_name_removed",
   "group_created",
   "group_renamed",
   "members_added",
@@ -97,6 +99,7 @@ export const FIELD_ERROR_KEYS = [
   "name_too_long",
   "name_taken",
   "group_name_taken",
+  "group_gone",
   "scope_name_taken",
   "name_reserved",
   "window_range",
@@ -108,12 +111,25 @@ export const FIELD_ERROR_KEYS = [
 ] as const;
 export type FieldErrorKey = (typeof FIELD_ERROR_KEYS)[number];
 
-/** A warning step before a save (REQ-ADM-042 for `a3_a4_widening`, REQ-PRIN-031 item 4 for `no_admin_factor`). */
-export const WARNING_KEYS = ["a3_a4_widening", "no_admin_factor"] as const;
+/** A warning step before a save (REQ-ADM-042 for `a3_a4_widening`, REQ-PRIN-031 item 4 for `no_admin_factor`, REQ-PRIN-026 item 5 for `display_name_shared`). */
+export const WARNING_KEYS = ["a3_a4_widening", "no_admin_factor", "display_name_shared"] as const;
 export type WarningKey = (typeof WARNING_KEYS)[number];
+/** What a save opens on shared scopes, from the stored access and the result of the save: every new allow, and every deny it removes. */
+export interface SharedWidening {
+  allowed: GrantCell[];
+  noLongerDenied: GrantCell[];
+}
+/** What a new display name is also: this person's own sign-in name, another person's (which one), the display name of others (how many, and one of them). */
+export interface NameClash {
+  ownSignIn: boolean;
+  signInOf?: string;
+  others?: { count: number; first: string };
+}
+/** A warning with what its page must list. */
+export type Warned = { warning: "no_admin_factor" } | { warning: "display_name_shared"; clash: NameClash } | { warning: "a3_a4_widening"; shared: SharedWidening };
 
 /** The fields a field error can name. */
-export const FIELD_NAMES = ["name", "group_name", "description", "reason", "reset_tick", "window_hours", "heads", "term", "people"] as const;
+export const FIELD_NAMES = ["name", "display_name", "group_name", "description", "reason", "reset_tick", "window_hours", "heads", "term", "people"] as const;
 export type FieldName = (typeof FIELD_NAMES)[number];
 
 /**
@@ -129,8 +145,6 @@ export interface KeptChoices {
   readonly access?: AccessOption;
   readonly cells?: readonly GrantSetting[];
   readonly giveAgain?: readonly GrantCell[];
-  /** What the approval form's starting values came from when its draft was kept (`startBasis`); the draft is shown again only while it is unchanged. */
-  readonly basis?: readonly string[];
 }
 
 /** The admin's own entries, given back to the page after a field error or a step-up so it can show them again. Never a secret (REQ-ADM-005 item 2). */
@@ -147,6 +161,7 @@ export const FORM_KINDS = [
   "account.disable",
   "account.enable",
   "account.roles",
+  "account.display_name",
   "account.sessions_revoke",
   "account.password_reenable",
   "account.reset",
@@ -192,8 +207,8 @@ export type AdminResult<T = undefined> =
   | { kind: "held"; until: string }
   /** No active second factor: the fixed "Add a second factor first" page. */
   | { kind: "no_factor" }
-  /** A warning step; the second POST uses the new single-use token and everything is computed again at commit (Kai M9). */
-  | { kind: "confirm"; warning: WarningKey; token: FormToken }
+  /** A warning step; the second POST uses the new single-use token and everything is computed again at commit (Kai M9). `draftKey` keeps the input for the way back to the form. */
+  | ({ kind: "confirm"; token: FormToken; draftKey: DraftKey } & Warned)
   | { kind: "invalid"; fields: Partial<Record<FieldName, FieldErrorKey>>; input: KeptInput }
   /** The object changed since the form was shown, or the form was already sent (REQ-SEC-049). The page shows the object's current state. */
   | { kind: "stale"; why: "changed" | "used"; current?: unknown }
@@ -299,6 +314,8 @@ export type AccountSummary =
       readable: true;
       handle: PersonHandle;
       name: string;
+      /** The name colleagues see (REQ-PRIN-026); absent when the account has none. */
+      displayName?: string;
       admin: boolean;
       stewardOf: ScopeRef[];
       status: "enabled" | "disabled";
@@ -334,6 +351,7 @@ export type AccountActionKind = Extract<
   | "account.disable"
   | "account.enable"
   | "account.roles"
+  | "account.display_name"
   | "account.sessions_revoke"
   | "account.password_reenable"
   | "account.reset"
@@ -612,12 +630,16 @@ export interface AdminServices {
     /** Exact full handle, spaces and case ignored, no prefix (REQ-ADM-011). */
     byHandle(actor: AdminActor, text: string): Promise<PersonHandle | null>;
     detail(actor: AdminActor, handle: PersonHandle): Promise<AccountDetail | null>;
-    create(actor: AdminActor, token: FormToken, input: { name: string; groups: GroupId[] }): Promise<AdminResult<SetupCodeIssued>>;
+    /** `displayName` is absent when the field was left empty; one that another account shows, or that is a sign-in name, is asked about first (REQ-PRIN-026 item 5). */
+    create(actor: AdminActor, token: FormToken, input: { name: string; displayName?: string; groups: GroupId[] }): Promise<AdminResult<SetupCodeIssued>>;
     issueSetupCode(actor: AdminActor, token: FormToken, handle: PersonHandle): Promise<AdminResult<SetupCodeIssued>>;
     cancelSetupCode(actor: AdminActor, token: FormToken, handle: PersonHandle): Promise<AdminResult>;
     disable(actor: AdminActor, token: FormToken, handle: PersonHandle): Promise<AdminResult>;
     enable(actor: AdminActor, token: FormToken, handle: PersonHandle): Promise<AdminResult>;
     saveRoles(actor: AdminActor, token: FormToken, handle: PersonHandle, input: { admin: boolean; stewardOf: ScopeId[] }): Promise<AdminResult>;
+    /** Sets or changes the name colleagues see (REQ-PRIN-026); an empty one is a field error: removing it is `removeDisplayName`. */
+    setDisplayName(actor: AdminActor, token: FormToken, handle: PersonHandle, input: { name: string }): Promise<AdminResult>;
+    removeDisplayName(actor: AdminActor, token: FormToken, handle: PersonHandle): Promise<AdminResult>;
     revokeSessions(actor: AdminActor, token: FormToken, handle: PersonHandle): Promise<AdminResult>;
     reenablePassword(actor: AdminActor, token: FormToken, handle: PersonHandle): Promise<AdminResult>;
     /** The reset tick is checked by the server as a field (REQ-ADM-015) and never drafted. */
@@ -674,8 +696,16 @@ export interface AdminServices {
     rotate(actor: AdminActor, token: FormToken, input: { reason: SigningKeyReason | null }): Promise<AdminResult>;
     revoke(actor: AdminActor, token: FormToken, keyId: SigningKeyId, input: { reason: SigningKeyReason | null }): Promise<AdminResult>;
   };
-  /** The values a step-up kept for this form (its kind and object), or null when none, expired or kept for another form (REQ-ADM-005, Task 3). */
-  draft(actor: AdminActor, key: DraftKey, form: { kind: FormKind; objectRef: string }): Promise<KeptInput | null>;
+  /**
+   * The values a step-up kept for this form (its kind and object), or null when none, expired or kept for another form (REQ-ADM-005, Task 3). `changed`: the
+   * object is no longer in the state they were submitted in, by what `token`, the form token the page is about to show, is bound to (item 6).
+   */
+  draft(actor: AdminActor, key: DraftKey, form: { kind: FormKind; objectRef: string; token: FormToken | undefined }): Promise<KeptInput | "changed" | null>;
+  /**
+   * Whether the object of a form shown again with a field error changed since `posted`, the token it was submitted with, was issued: by what that one and
+   * `token`, the one the page would show, are bound to; the submission is then stale (REQ-SEC-049). True too when `posted` is no token of this form, unless the form is bound to nothing.
+   */
+  moved(actor: AdminActor, form: { kind: FormKind; objectRef: string; token: FormToken; posted: FormToken }): Promise<boolean>;
 }
 
 // ---- The setup page service (Task 7; the page is track B) ---------------------------------------------------------------------------------------
@@ -722,6 +752,8 @@ export const ADMIN_METHODS = [
   "accounts.disable",
   "accounts.enable",
   "accounts.saveRoles",
+  "accounts.setDisplayName",
+  "accounts.removeDisplayName",
   "accounts.revokeSessions",
   "accounts.reenablePassword",
   "accounts.reset",
@@ -760,6 +792,7 @@ export const ADMIN_METHODS = [
   "keys.rotate",
   "keys.revoke",
   "draft",
+  "moved",
 ] as const;
 
 /** The dotted method paths of `AdminServices`, computed from the type, so `ADMIN_METHODS` cannot drift from it. */

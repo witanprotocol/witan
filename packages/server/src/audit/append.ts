@@ -71,6 +71,12 @@ export interface Audit {
   /** Reads the chain floor before the appending transaction takes its snapshot. Throws `AuditUnavailable`. */
   beginFloor(): Promise<FloorRead>;
   /**
+   * Throws `AuditUnavailable` when an append is already known to be refused: an integrity failure sticks, or the floor just read is missing or not
+   * valid. For an action that must not show whether it had anything to record (a withdraw, REQ-AUTHZ-033). Not a part of `beginFloor`: other callers go on when
+   * nothing has to be recorded.
+   */
+  assertAppendable(floorRead: FloorRead): void;
+  /**
    * Appends the records of one or more entries as the last statements of the action's transaction. Throws `AuditInputRefused` before any SQL for an
    * entry the vocabulary does not allow, `AuditUnavailable` for every other failure that is not a retryable collision (those pass through for
    * `withAuditedTx`), and `AuditOrderViolation` for any later statement on the client.
@@ -184,6 +190,11 @@ export function createAudit(d: AuditDeps): Audit & AuditControl {
         if (e instanceof AuditUnavailable) throw e;
         throw new AuditUnavailable("floor_read");
       }
+    },
+
+    assertAppendable(floorRead) {
+      if (stuck) throw new AuditUnavailable(stuck.reason);
+      if (!floorRead.floor || !floorRead.tagOk) throw new AuditUnavailable("floor_invalid");
     },
 
     async append(client, floorRead, input) {

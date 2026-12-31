@@ -274,6 +274,39 @@ describe("human pages", () => {
     expect(res.body).not.toContain("⁦");
   });
 
+  it("the consent page and the blocked page show a name in the server's voice only for a client the registry holds as pre-registered (#128, REQ-PRIN-013)", async () => {
+    const cookie = await signIn(env.app, "ana");
+    await registerClient(db.pool, { clientId: "dyn-7f3a", name: "Claude", redirectUris: [REDIRECT_URI] });
+    const open = async () => {
+      const p = pkce();
+      const url = authorizeUrl({ client_id: "dyn-7f3a", redirect_uri: REDIRECT_URI, code_challenge: p.challenge, code_challenge_method: "S256" });
+      return (await env.app.inject({ method: "GET", url, headers: { cookie } })).body;
+    };
+    const server = "<strong>Claude</strong> (registered with this server)";
+    const chosen = '<dt>Name chosen by the agent</dt><dd><bdi class="chosen">Claude</bdi></dd>';
+    // Before its first connection the registry holds no entry: only the operator's command registers such a client (REQ-PRIN-035).
+    expect(await open()).toContain(server);
+    await db.pool.query(
+      "insert into agents (client_id, org_id, registration, auth_method, redirect_hosts, level) select 'dyn-7f3a', org_id, 'pre_registered', 'none', '{}', 'A4' from org",
+    );
+    for (const [registration, status] of [["pre_registered", "new"], ["dynamic", "new"], ["pre_registered", "blocked"], ["dynamic", "blocked"]] as const) {
+      await db.pool.query("update agents set registration = $1, status = $2, return_status = $3 where client_id = 'dyn-7f3a'", [registration, status, status === "blocked" ? "new" : null]);
+      const body = await open();
+      const at = `${registration} ${status}`;
+      expect(body, at).toContain(status === "blocked" ? "<h1>This application is blocked</h1>" : "<h1>Allow this application?</h1>");
+      if (registration === "pre_registered") {
+        expect(body, at).toContain(server);
+        expect(body, at).not.toContain('class="chosen"');
+      } else {
+        expect(body, at).toContain("This application (client ID <strong>dyn-7f3a</strong>)");
+        expect(body, at).toContain(chosen);
+        expect(body, at).not.toContain("registered with this server");
+        expect(body.split("Claude").length - 1, at).toBe(1);
+        expect(body.indexOf("After approval it returns to") < body.indexOf(chosen), at).toBe(true);
+      }
+    }
+  });
+
   it("source rules: raw() is only in html.ts, no interpolation sits in an unquoted attribute, and only layout.ts sets an HTML content type", () => {
     const files = walk(SRC);
     const rawUsers = files.filter((f) => /\braw\(/.test(readFileSync(f, "utf8")) && !f.endsWith("web/html.ts"));

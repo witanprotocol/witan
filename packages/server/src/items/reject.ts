@@ -11,16 +11,18 @@
 //                          log only (`version.system_reject`) and never to a history (REQ-WRT-041). Withdrawal, delete and erasure of later slices call it too.
 // The audit records are the last statement of the transaction, through the audit interface's manual shape, as in `approve.ts`.
 import type { PoolClient } from "pg";
-import { memberOfScope } from "../authz/pdp.js";
-import { rlsSettingsOf } from "../authz/context.js";
-import { actions, pageActor, withAuditRetries, type ActionId, type AuditActor, type AuditEntry } from "../audit/index.js";
+import { createPdp, memberOfScope } from "../authz/pdp.js";
+import { checkReject, checkVersion } from "../authz/pep.js";
+import { rlsSettingsOf, type RequestCtx } from "../authz/context.js";
+import { actions, mcpActor, pageActor, withAuditRetries, type ActionId, type AuditActor, type AuditEntry } from "../audit/index.js";
 import type { Audit, AppendedHead } from "../audit/index.js";
 import type { PageSession } from "../auth/sessions.js";
 import type { Clock } from "../clock.js";
 import type { KeyService } from "../crypto/key-service.js";
-import type { Directory } from "../directory/types.js";
+import type { Directory, PersonHandle } from "../directory/types.js";
 import { stewardScopesOf } from "../directory/stewards.js";
 import type { KeyringStore } from "../keyring/store.js";
+import { record, type ReadEntry } from "./read-log.js";
 import type { SealedRow } from "./store.js";
 import { transitionVersion, type TransitionApplyCtx, type TransitionDeps } from "./transition.js";
 import type { WrapState } from "./wrap-spec.js";
@@ -34,14 +36,18 @@ export interface RejectDeps {
   audit: Pick<Audit, "beginFloor" | "append" | "afterCommit" | "newActionId">;
 }
 
-export interface RejectInput {
+interface RejectTarget {
   versionId: string;
-  /** The proposal reference the form carried. */
+  /** The proposal reference the form carried, or the one `brain_reject` read with its access check. */
   proposalRef: string;
-  session: PageSession;
   orgId: string;
   privateScopeId: string;
 }
+/**
+ * Who rejects comes from a verified context only: the page session, or the request context of `brain_reject`. The tool returns the version, so its read is
+ * recorded in the same transaction (REQ-SEC-070 item 1); a page returns none.
+ */
+export type RejectInput = RejectTarget & ({ session: PageSession } | { caller: RequestCtx; read: ReadEntry });
 
 export interface RejectDeclassificationInput {
   /** The request's own ID (the reference of the page). */
@@ -61,7 +67,7 @@ class RejectRefused extends Error {
   }
 }
 
-const privateState = (row: SealedRow): WrapState => ({ status: "private", scopeKind: "private", scopeId: row.scopeId, writerHandle: row.writerHandle, targetScopeId: null });
+export const privateState = (row: SealedRow): WrapState => ({ status: "private", scopeKind: "private", scopeId: row.scopeId, writerHandle: row.writerHandle, targetScopeId: null });
 
 // ---- The cascade (REQ-SEC-051) ----------------------------------------------------------------------------------------------------------------
 
@@ -77,7 +83,7 @@ const REWRAP_CONCURRENCY = 8;
 export async function systemRejectCascade(
   tx: PoolClient,
   ctx: TransitionApplyCtx,
-  input: { root: string; actionId: ActionId; cause: "source_removed" | "rollback"; at: Date },
+  input: { root: string; actionId: ActionId; cause: "source_removed" | "source_withdrawn" | "rollback"; at: Date },
 ): Promise<AuditEntry[]> {
   const plan = (await tx.query<PlanRow>("select id, org_id, scope_id, scope_kind, status, writer_handle, target_scope_id, dek_id from witan_system_reject_plan($1)", [input.root])).rows;
   if (plan.length === 0) return [];
@@ -119,9 +125,8 @@ export async function retryOnDeadlock<T>(attempt: () => Promise<T>): Promise<T> 
 export const rejectVersion = (deps: RejectDeps, input: RejectInput): Promise<RejectResult> => retryOnDeadlock(() => withAuditRetries(() => attemptReject(deps, input)));
 
 async function attemptReject(deps: RejectDeps, input: RejectInput): Promise<RejectResult> {
-  const { session } = input;
-  const person = session.handle;
-  const actor: AuditActor = pageActor(session);
+  const person = "session" in input ? input.session.handle : (input.caller.person as PersonHandle);
+  const actor: AuditActor = "session" in input ? pageActor(input.session) : mcpActor(input.caller);
   const floorRead = await deps.audit.beginFloor();
   let head: AppendedHead | undefined;
 
@@ -144,6 +149,11 @@ async function attemptReject(deps: RejectDeps, input: RejectInput): Promise<Reje
         // A steward of the target now, and a member of it (the rule the page was shown under). No window, no readiness: a reject is allowed for any open proposal.
         if (!(await stewardScopesOf(tx, person, input.orgId)).includes(target.id)) return null;
         if (!(await memberOfScope(tx, target, await deps.directory.facts(person, tx)))) return null;
+        // Through an agent: both principals again, on this transaction, so an agent blocked or stripped of a grant since the tool's check rejects nothing.
+        if ("caller" in input) {
+          const now = { ...input.caller, pdp: createPdp({ db: tx, directory: deps.directory, orgId: input.orgId }) };
+          if (!(await checkVersion(now, row)) || !(await checkReject(now, row))) return null;
+        }
         return privateState(row);
       },
       apply: async (tx, row, _to, ctx) => {
@@ -154,6 +164,7 @@ async function attemptReject(deps: RejectDeps, input: RejectInput): Promise<Reje
         const done = (await tx.query<{ ok: boolean }>("select witan_reject_version($1, $2) as ok", [row.id, at])).rows[0]?.ok;
         if (!done) throw new RejectRefused();
         const cascade = await systemRejectCascade(tx, ctx, { root: row.id, actionId, cause: "source_removed", at });
+        if ("read" in input) await record(tx, person, [input.read]);
         // The last statement on the client (the interface refuses any other after it, but the commit).
         head = await deps.audit.append(tx, floorRead, [actions.versionReject({ actor, actionId, returned: row.id, targetScope: row.targetScopeId as string }), ...cascade]);
       },

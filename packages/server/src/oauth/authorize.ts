@@ -2,7 +2,7 @@
 // Copyright 2026 The Witan Authors
 import type { FastifyInstance, FastifyReply } from "fastify";
 import type { Pool } from "pg";
-import { SESSION_COOKIE, type Sessions } from "../auth/sessions.js";
+import { SESSION_COOKIE, type PageSession, type Sessions } from "../auth/sessions.js";
 import type { Clock } from "../clock.js";
 import type { Config } from "../config.js";
 import { csrfOk, issueCsrf } from "../web/signin.js";
@@ -12,7 +12,9 @@ import type { AccountRecordStore } from "../accounts/store.js";
 import { html, nameBlock, text, type Html } from "../web/html.js";
 import { forbiddenPage, page, sendHtml } from "../web/layout.js";
 import { humanRoute } from "../web/pages.js";
-import { assuranceLevel } from "../agents/registry.js";
+import { assuranceLevel, getAgent, recordRedemption } from "../agents/registry.js";
+import type { Audit } from "../audit/index.js";
+import { getOrgId } from "../directory/org.js";
 import { resolveClient, UnknownClient, type Client } from "./clients.js";
 import type { CimdDeps } from "./cimd.js";
 import { matchRedirectUri } from "./redirect.js";
@@ -29,6 +31,7 @@ export interface AuthorizeDeps {
   /** The sealed person records: with them, a session without a verified factor is accepted only for an account with no bound factor (Kai PI6). */
   accounts?: AccountRecordStore;
   cimd?: CimdDeps;
+  audit?: Pick<Audit, "beginFloor" | "append" | "afterCommit" | "newActionId">;
 }
 
 const CODE_LIFETIME_MS = 60_000;
@@ -123,14 +126,28 @@ export function registerAuthorize(app: FastifyInstance, deps: AuthorizeDeps): vo
     // Unread notices are shown once before the flow continues (Task 4); Continue returns here.
     const noticePage = deps.notices ? await deps.notices.interstitialFor(session.id, session.handle, req.url) : null;
     if (noticePage) return reply.code(302).header("location", noticePage).send();
-    const { client, redirectUri } = r.v;
+    return consentStep(reply, session, r.v);
+  });
+
+  const isBlocked = async (clientId: string): Promise<boolean> => (await getAgent(pool, clientId))?.status === "blocked";
+
+  /**
+   * What a signed-in human is shown for a valid request: the consent form, or, for a blocked agent, the words that say so and a way back, with no approval
+   * (REQ-SEC-086). Both carry a nonce of their own: the way back is the form's `deny`, so the client gets `access_denied`.
+   */
+  async function consentStep(reply: FastifyReply, session: PageSession, v: Valid) {
+    const { client, redirectUri } = v;
+    const entry = await getAgent(pool, client.clientId);
+    const blocked = entry?.status === "blocked";
+    // No redemption can follow, so the reset of a changed entry happens here: an unblock must not be decided on old facts (REQ-PRIN-022).
+    if (blocked) await recordRedemption(pool, await getOrgId(pool), client, { now: clock.now(), ...(deps.audit ? { audit: deps.audit } : {}) });
     const csrf = issueCsrf(reply);
     const nonce = newSecret();
     // Expired rows can never be redeemed (the redeeming update requires expires_at > now), so they are pruned as new ones arrive.
     await pool.query("delete from oauth_consents where expires_at <= $1", [clock.now()]);
     await pool.query(
       "insert into oauth_consents (nonce_hash, page_session_id, request_hash, expires_at) values ($1, $2, $3, $4)",
-      [hashSecret(nonce), session.id, requestHash(r.v), new Date(clock.now().getTime() + CONSENT_LIFETIME_MS)],
+      [hashSecret(nonce), session.id, requestHash(v), new Date(clock.now().getTime() + CONSENT_LIFETIME_MS)],
     );
     const hidden = (name: string, value: string | undefined): Html => (value === undefined ? html`` : html`<input type="hidden" name="${name}" value="${value}">\n`);
     const redirectHost = new URL(redirectUri).host || new URL(redirectUri).protocol;
@@ -147,23 +164,41 @@ export function registerAuthorize(app: FastifyInstance, deps: AuthorizeDeps): vo
     // REQ-PRIN-013 item 4: every server fact (warning, host, registration note, return host) comes before a name the client chose, and the name ends the
     // block, in a term and description under the server's label (#93), the name alone in its own element: no quote characters wrap it, so nothing it holds can close a boundary. The heading never holds a name. A client with no name
     // (REQ-PRIN-034 item 4) is called "this application", never by a part of its host. A pre-registered client's name was given by an administrator and
-    // stays first.
-    const chosen = client.host !== null && client.declaredName !== undefined ? text(client.declaredName) : null;
+    // stays first. The registry's registration says which client that is, never the shape of the client ID (#128). Before a first connection there is no entry
+    // yet: then only the operator's command can have registered a client with no metadata document (REQ-PRIN-035).
+    const given = client.source === "registered" && (entry === null || entry.registration === "pre_registered");
+    const chosenName = given ? undefined : client.source === "cimd" ? client.declaredName : client.name;
+    const chosen = chosenName === undefined ? null : text(chosenName);
     const who =
       client.host !== null
         ? html`This application (client document at <strong>${text(client.host)}</strong>)`
-        : html`<strong>${text(client.name ?? "This application")}</strong> (${CONSENT_TEXT.registered})`;
+        : given
+          ? html`<strong>${text(client.name ?? "This application")}</strong> (${CONSENT_TEXT.registered})`
+          : html`This application (client ID <strong>${text(client.clientId)}</strong>)`;
+    const name = chosen === null ? html`` : html`${nameBlock(chosen)}\n`;
+    const form = html`<form method="post" action="/authorize">
+<input type="hidden" name="csrf" value="${csrf}">
+<input type="hidden" name="consent" value="${nonce}">
+${hidden("client_id", client.clientId)}${hidden("redirect_uri", redirectUri)}${hidden("code_challenge", v.challenge)}${hidden("code_challenge_method", "S256")}${hidden("state", v.state)}${hidden("resource", v.resource)}${hidden("response_type", "code")}${
+      blocked
+        ? html`<button type="submit" name="decision" value="deny">Return to the application</button>`
+        : html`<button type="submit" name="decision" value="approve">Approve</button>
+<button type="submit" class="secondary" name="decision" value="deny">Cancel</button>`
+    }
+</form>`;
+    if (blocked) {
+      const body = html`<h1>This application is blocked</h1>
+<p class="error" role="alert">An administrator has blocked this application, so it cannot connect to your Witan brain. Ask an administrator. Nothing was approved.</p>
+<p>${who} asked to connect. Returning goes to <strong>${text(redirectHost)}</strong>.</p>
+${name}${form}`;
+      return sendHtml(reply, 403, page("Application blocked", body, { brand: "plain" }), { formAction });
+    }
     const body = html`<h1>Allow this application?</h1>
 ${warning}<p>${who} asks to connect to your Witan brain. After approval it returns to <strong>${text(redirectHost)}</strong>.</p>
 <p>This application will act as you. It gets only the access an administrator has granted it in your organisation; approving does not widen that.</p>
-${chosen === null ? html`` : html`${nameBlock(chosen)}\n`}<form method="post" action="/authorize">
-<input type="hidden" name="csrf" value="${csrf}">
-<input type="hidden" name="consent" value="${nonce}">
-${hidden("client_id", client.clientId)}${hidden("redirect_uri", redirectUri)}${hidden("code_challenge", r.v.challenge)}${hidden("code_challenge_method", "S256")}${hidden("state", r.v.state)}${hidden("resource", r.v.resource)}${hidden("response_type", "code")}<button type="submit" name="decision" value="approve">Approve</button>
-<button type="submit" class="secondary" name="decision" value="deny">Cancel</button>
-</form>`;
+${name}${form}`;
     return sendHtml(reply, 200, page("Allow access", body, { brand: "plain" }), { formAction });
-  });
+  }
 
   humanRoute(app, { method: "POST", path: "/authorize", session: "page" }, async (req, reply) => {
     if (!csrfOk(req)) return forbiddenPage(reply);
@@ -190,6 +225,8 @@ ${hidden("client_id", client.clientId)}${hidden("redirect_uri", redirectUri)}${h
       return errorPage(reply, "This approval request is no longer valid. Start again from the application.");
     }
     if (body["decision"] !== "approve") return redirectBack(reply, 303, r.v, { error: "access_denied" });
+    // Blocked since the page was shown, or a forged approval: the same words, and no code.
+    if (await isBlocked(r.v.client.clientId)) return consentStep(reply, session, r.v);
     const code = newSecret();
     const { rowCount } = await pool.query(
       `insert into oauth_codes (code_hash, person_id, client_id, redirect_uri, code_challenge, resource, expires_at, page_session_id, auth_method)
