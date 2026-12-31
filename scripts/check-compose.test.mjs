@@ -27,6 +27,11 @@ test("the database has an init process, so a stopped health check cannot make Po
   assert.match(db, /^ {4}init: true$/m);
 });
 
+test("the database is asked over TCP, so its first setup does not count as healthy (#203)", () => {
+  const db = compose.split(/\n {2}db:\n/)[1].split(/\n {2}[\w-]+:\n/)[0];
+  assert.match(db, /"pg_isready -h 127\.0\.0\.1 /);
+});
+
 test("the Postgres image is pinned once, in compose.yaml, which Dependabot tracks", async () => {
   const { readdirSync } = await import("node:fs");
   const root = fileURLToPath(new URL("..", import.meta.url));
