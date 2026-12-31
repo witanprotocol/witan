@@ -150,9 +150,19 @@ describe("brain_delete", () => {
       expect(kept).not.toContain("Reason canary");
     }
     expect([await statusOf(v as string), await statusOf(old as string)]).toEqual(["published", "superseded"]);
-    // The published output takes an https link only.
+    // Over plain http only to the computer itself (REQ-WRT-025).
+    const at = (publicOrigin: string) => brainDelete({ ...a.e.depsFor(), publicOrigin }, a.e.token(w().carol, "ag-steward"), { item_id: v });
+    for (const origin of ["http://localhost:3000", "http://127.0.0.1:3000", "http://[::1]:3000", "http://localhost"]) {
+      const out = await at(origin);
+      expect((out.structured as { confirmation_url: string }).confirmation_url.startsWith(`${origin}/confirm/c_`), origin).toBe(true);
+      expect(validOutput("brain_delete", out.structured), origin).toBe(true);
+    }
     const links = (await pool.query("select 1 from delete_links")).rowCount;
-    expect(await brainDelete({ ...a.e.depsFor(), publicOrigin: "http://localhost:3000" }, a.e.token(w().carol, "ag-steward"), { item_id: v })).toEqual(UNAVAILABLE);
+    for (const origin of ["http://brain.example.com", "http://localhost.example.com", "http://127.0.0.1.example.com", "http://192.168.1.10:3000"]) {
+      expect(await at(origin), origin).toEqual(UNAVAILABLE);
+      const url = `${origin}/confirm/c_x`;
+      expect(validOutput("brain_delete", { item_id: v, outcome: "confirmation_required", confirmation_url: url, expires_at: new Date().toISOString(), message: "m" }), url).toBe(false);
+    }
     expect((await pool.query("select 1 from delete_links")).rowCount).toBe(links);
     // A steward who is no member of the group any more reads nothing there.
     const member = "group_id = md5('G-fin')::uuid and person_id = (select id from persons where person_handle = $1)";

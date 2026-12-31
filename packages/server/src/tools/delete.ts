@@ -11,6 +11,7 @@
 // all of it again on the locked row. `reason` is accepted and neither stored nor logged: a private scope has no steward to show it to, and the audit log takes no free text.
 import { failureClass } from "../authz/context.js";
 import { checkDelete, checkVersion } from "../authz/pep.js";
+import { isLoopbackHostname } from "../config.js";
 import { ID_PREFIXES, mintId } from "../ids.js";
 import { eraseVersion } from "../items/erase.js";
 import { DELETE_LINK_LIFE, deleteLinkHash } from "../items/withhold.js";
@@ -21,6 +22,13 @@ import { validInput } from "./schemas.js";
 import { establish, overtaken, type ToolDeps } from "./shared.js";
 
 const LINK_MESSAGE = `Nothing is deleted yet. The person must open this link and confirm. It works once, for ${DELETE_LINK_LIFE.words}, and only for them.`;
+
+/** A link goes over https, or over http to the computer it was made on, as in a trial (REQ-WRT-025). */
+function mayCarryLink(origin: string | undefined): origin is string {
+  if (origin === undefined) return false;
+  const { protocol, hostname } = new URL(origin);
+  return protocol === "https:" || (protocol === "http:" && isLoopbackHostname(hostname));
+}
 
 export async function brainDelete(d: ToolDeps, token: TokenContext, args: unknown, again = false): Promise<ToolOutcome> {
   if (!validInput("brain_delete", args)) return INVALID_INPUT;
@@ -36,9 +44,8 @@ export async function brainDelete(d: ToolDeps, token: TokenContext, args: unknow
     if (!ref || (own && ref.writerHandle !== ctx.person)) return NOT_FOUND;
     if (!(await checkVersion(ctx, ref)) || !(await checkDelete(ctx, ref))) return NOT_FOUND;
     if (!own) {
-      // The published output takes an https link only, so a server on plain http makes none.
-      if (!d.publicOrigin?.startsWith("https://")) {
-        d.log?.("brain_delete unavailable: the link to confirm a delete needs a public address with https");
+      if (!mayCarryLink(d.publicOrigin)) {
+        d.log?.("brain_delete unavailable: the link to confirm a delete needs a public address with https, or one on this computer");
         return UNAVAILABLE;
       }
       const link = mintId(ID_PREFIXES.deleteLink);

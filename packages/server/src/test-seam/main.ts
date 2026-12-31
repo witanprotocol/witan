@@ -89,7 +89,6 @@ async function main(): Promise<void> {
     ...(upgradeFaults.afterCutover ? { upgradeAfterCutover: upgradeFaults.afterCutover } : {}),
     ...(upgradeFaults.credentialBackfill ? { credentialBackfillFault: upgradeFaults.credentialBackfill } : {}),
     wrapHealth: wrapHealth(faults),
-    ...(env["WITAN_PUBLIC_BASE_URL"] ? { publicOrigin: new URL(env["WITAN_PUBLIC_BASE_URL"]).origin.replace(/^http:/, "https:") } : {}),
     log: operationalLog,
     notice: "Test build: this server has test-only routes and is not for production use.",
   });
