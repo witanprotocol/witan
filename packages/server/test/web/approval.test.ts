@@ -874,8 +874,9 @@ describe("the approval page", () => {
       // Both now wait for a declassification, so nothing in Finance is reviewable.
       await pool().query("insert into declassifications (proposal_version_id, recorded_scope_id) select id, $1 from item_versions where status = 'pending'", [a.e.w.scopes.other]);
       const empty = await carol.req("GET", `/approvals?scope=${a.e.w.scopes.fin}`);
-      expect(empty.body).toContain("Nothing is waiting for you in Finance.");
-      expect(empty.body).toContain(`<a href="/approvals">Show all my scopes.</a>`);
+      // Something may wait outside the filter, so the page speaks of the filter only.
+      expect(empty.body).toContain(`Nothing to approve with this filter. <a href="/approvals">Show all my scopes.</a>`);
+      expect(empty.body).not.toContain("Nothing is waiting for you");
     });
   });
 

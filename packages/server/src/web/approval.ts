@@ -354,8 +354,8 @@ export function registerApprovals(app: FastifyInstance, deps: ApprovalDeps): voi
       const next =
         filled.later && last ? html`<a href="${queueHref(f, sealPageCursor(tools.keys, clock, binding, { dir: "after", pos: [last.t, last.id] }))}">Next page</a>` : html`<span>This is the last page.</span>`;
       const empty =
-        f.scope !== null
-          ? html`<p>Nothing is waiting for you in ${show(names.get(f.scope) ?? "this scope")}. <a href="/approvals">Show all my scopes.</a></p>`
+        f.scope !== null || f.agent !== null
+          ? html`<p>Nothing to approve with this filter. <a href="/approvals">Show all my scopes.</a></p>`
           : html`<p>${offered.length > 0 ? "Nothing to approve." : "Nothing is waiting for you."}</p>`;
       // The band takes connections of its own: the page's connection goes back to the pool first. Its number, the one of the heading and the one
       // of Home are the same: every version to approve and every request to declassify, whatever filter the list wears.
