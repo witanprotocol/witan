@@ -161,7 +161,7 @@ TC-AUTH TC-AUTH-029 client authentication matches metadata (interim part) TC-AUT
 TC-AUTH TC-AUTH-029 client authentication matches metadata (interim part) TC-AUTH-029 app (pre-registered confidential) wrong secret, wrong method, correct authentication
 TC-AUTH TC-AUTH-029 client authentication matches metadata (interim part) TC-AUTH-029 only `none` is listed, and the pre-registered public client that presents another method gets invalid_client
 TC-AUTH TC-AUTH-031 minimum password length (the first-admin setup path) TC-AUTH-031 (a) 14 ASCII characters and (b) 14 code points (15 UTF-16 units) are refused; (c) 15 ASCII characters is accepted
-TC-AUTH TC-AUTH-032 a change of client authentication method or redirect URI hosts resets the agent TC-AUTH-032 [not built yet: runs 1, 2 and 4 need private_key_jwt for chatgpt, which is not built (decision #62); runs 3 and 5 are in admin-clauses.ts]
+TC-AUTH TC-AUTH-032 a change of client authentication method or redirect URI hosts resets the agent TC-AUTH-032 [not built yet: runs 1, 2 and 4 need private_key_jwt for chatgpt, which is not built (decision #62); runs 3, 5, 7 and 8 are in admin-clauses.ts]
 TC-AUTH TC-AUTH-032 a change of client authentication method or redirect URI hosts resets the agent TC-AUTH-032 sixth run [not built yet: the harness listener always has a port, so claude's document cannot be served from an HTTPS URL with no port (the spec requires this run reported as skipped then, never as passed); it also builds on runs 1 to 4, which are not built]
 TC-AUTH TC-AUTH-033 organisation identifiers are random per deployment TC-AUTH-033 the org claim is a stable random value, not a name or a constant
 TC-AUTH TC-AUTH-033 organisation identifiers are random per deployment TC-AUTH-033 two fresh deployments D3 and D4 with the same public origin differ; the value survives a restart and a configuration change
@@ -178,7 +178,9 @@ TC-AUTH admin page clauses of earlier cases TC-AUTH-011 admin revoke: after dave
 TC-AUTH admin page clauses of earlier cases TC-AUTH-013 admin page: dave sees the new agent on the admin page, with the status new (REQ-AUTHZ-012)
 TC-AUTH admin page clauses of earlier cases TC-AUTH-030 (c), (g) account comparison and audit: dave's re-enable leaves erin's factors, roles and groups as they were and creates no account, and is in the audit log; the re-enable with no session or with erin's own session is refused (REQ-SEC-062 items 1 and 4)
 TC-AUTH admin page clauses of earlier cases TC-AUTH-030 admin re-enable: after the sign-in failures disable password sign-in dave turns it back on and the account signs in with the same factors (REQ-SEC-062 item 1, 080)
+TC-AUTH admin page clauses of earlier cases TC-AUTH-032 eighth run: the same with claude blocked before its document changes and unblocked after it (REQ-PRIN-022, REQ-AUTHZ-044)
 TC-AUTH admin page clauses of earlier cases TC-AUTH-032 fifth run: only the port of claude's redirect URI changes: the same reset, and the admin page shows both hosts with the port (REQ-PRIN-012, 022)
+TC-AUTH admin page clauses of earlier cases TC-AUTH-032 seventh run: a deny on private survives the reset of claude, in force while it is new and after an approval that changes nothing (REQ-PRIN-022, REQ-AUTHZ-012, 016, 044)
 TC-AUTH admin page clauses of earlier cases TC-AUTH-032 third run: a redirect URI on a new host resets claude: status new, no read of F1, the admin page lists the earlier grant, and approval alone grants nothing (REQ-PRIN-022)
 TC-AUTH admin page clauses of earlier cases TC-AUTH-037 (a) admin page: dave, on the admin page, binds no factor or passkey for carol2, and every page and form that takes her handle offers none (REQ-SEC-076, 078)
 TC-AUTH factor actions leave their audit records TC-AUTH-037 (b) to (d) audit: a TOTP binding, a passkey binding and a passkey removal each leave one record
@@ -381,7 +383,6 @@ TC-AUTH-060 the setup page does not delay password sign-in TC-AUTH-060 (f) the s
 TC-AUTH-060 the setup page does not delay password sign-in TC-AUTH-060 (g) a new code ends the setup wait, also after a cancel; it does not reset the source counter
 TC-CRYPT TC-CRYPT-001 no directory string in the item store or the keyring (directory strings; the fixture gives alice no display name or email, so only her account name is searched)
 TC-CRYPT TC-CRYPT-001 no plaintext in the item store (item canaries)
-TC-CRYPT TC-CRYPT-002 [not built yet: backups, restore and erasure are not built (slices 4 and 5)]
 TC-CRYPT TC-CRYPT-003 [not built yet: backups, restore and erasure are not built (slices 4 and 5)]
 TC-CRYPT TC-CRYPT-004 [not built yet: backups, restore and erasure are not built (slices 4 and 5)]
 TC-CRYPT TC-CRYPT-005 [not built yet: backups, restore and erasure are not built (slices 4 and 5)]
@@ -412,8 +413,8 @@ TC-CRYPT TC-CRYPT-014 confirmation links [not built yet: confirmation links and 
 TC-CRYPT TC-CRYPT-014 opaque values are sealed (cursors)
 TC-CRYPT TC-CRYPT-015 [not built yet: the HTTPS route and HSTS are not built; declared so it is not forgotten]
 TC-CRYPT TC-CRYPT-016 KEK not with the data (item store, keyring, projection, read log store, logs)
-TC-CRYPT TC-CRYPT-016 backups [not built yet: backups are not built (slice 4)]
-TC-CRYPT TC-CRYPT-017 backup [not built yet: backups are not built (slice 4)]
+TC-CRYPT TC-CRYPT-016 backups
+TC-CRYPT TC-CRYPT-017 backup
 TC-CRYPT TC-CRYPT-017 crash run: a crash loses no read
 TC-CRYPT TC-CRYPT-017 read log expires; observed sources persist (expiry)
 TC-CRYPT TC-CRYPT-017 rollback [not built yet: rolling back SA1 moves the proposal to withheld; rollback is not built (slice 5)]
@@ -446,6 +447,7 @@ TC-CRYPT TC-CRYPT-030 (f) [not built yet: needs a server restart with the read l
 TC-CRYPT TC-CRYPT-031 [not built yet: needs harness-generated signing key pairs, tokens signed by them with the claim set of a real access token, and storage access that adds or changes keyring records (restart supports key file and keyring states only); runs (c) to (e) also need signing-key rotation (REQ-SEC-067) and org key rotation, which are not built; not built in 2a]
 TC-CRYPT TC-CRYPT-039 no item content in the projection's statistics (ANALYZE, then a physical copy with its WAL, the logical dump and the WAL written since Setup)
 TC-CRYPT authenticator strings, second-factor logs and the rewrap and approval runs TC-CRYPT-001 authenticator strings: no secret, code, hash or credential in the item store or the keyring
+TC-CRYPT authenticator strings, second-factor logs and the rewrap and approval runs TC-CRYPT-002 no plaintext in backups
 TC-CRYPT authenticator strings, second-factor logs and the rewrap and approval runs TC-CRYPT-006 approval run: after carol confirms, a storage change back to pending leaves the version unreadable
 TC-CRYPT authenticator strings, second-factor logs and the rewrap and approval runs TC-CRYPT-006 rewrap run (supersede) [not built yet: the last steps of the first run need brain_supersede, which is not built]
 TC-CRYPT authenticator strings, second-factor logs and the rewrap and approval runs TC-CRYPT-006 rewrap run, reject run: carol rejects PF on the approval page and alice reads it
