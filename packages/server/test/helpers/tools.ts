@@ -79,6 +79,8 @@ export interface ToolEnv extends SearchEnv {
   transitionStep: { current: ((name: TransitionStep) => void | Promise<void>) | undefined };
   /** The audit append path of the tools that may write a record (`brain_withdraw`, `brain_reject`); set by the environments that start one. */
   audit: { current: ToolDeps["audit"] };
+  /** Where the tools read display names; unset, no result carries one. */
+  accounts: { current: ToolDeps["accounts"] };
   depsFor(wrapPdp?: (pdp: Pdp) => Pdp, wrapRing?: Who["wrapRing"]): ToolDeps;
   token(person: string, agent?: string): TokenContext;
   call(tool: ToolName, args: unknown, who: Who): Promise<ToolOutcome>;
@@ -123,10 +125,12 @@ export async function startToolEnv(): Promise<ToolEnv> {
   const spiedChangePool: Pick<Pool, "query"> = { query: ((sql: string, params?: unknown[]) => (changeQueries.push(sql), changePool.query(sql, params))) as Pool["query"] };
   const transitionStep: ToolEnv["transitionStep"] = { current: undefined };
   const audit: ToolEnv["audit"] = { current: undefined };
+  const accounts: ToolEnv["accounts"] = { current: undefined };
   const token = (person: string, agent = "ag-all"): TokenContext => ({ handle: person as PersonHandle, clientId: agent, sessionId: "sess-1", orgId: e.w.orgId, tokenId: `jti-${agent}` });
   const depsFor = (wrapPdp?: (pdp: Pdp) => Pdp, wrapRing?: Who["wrapRing"]): ToolDeps => ({
     changePool: spiedChangePool,
     ...(audit.current ? { audit: audit.current } : {}),
+    ...(accounts.current ? { accounts: accounts.current } : {}),
     context: {
       pool: e.k.db.app,
       directory: e.w.directory,
@@ -153,6 +157,7 @@ export async function startToolEnv(): Promise<ToolEnv> {
     changeQueries,
     transitionStep,
     audit,
+    accounts,
     depsFor,
     token,
     call: (tool, args, who) => RUN[tool](depsFor(who.wrapPdp, who.wrapRing), token(who.person, who.agent), args),

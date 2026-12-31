@@ -37,8 +37,10 @@ import {
   reenableAccountPassword,
   resetAccount,
   revokeAccountSessions,
+  removeDisplayName,
   saveRoles,
   searchAccounts,
+  setDisplayName,
 } from "./accounts.js";
 import { agentDetail, approveAgent, blockAgent, giveAgentGrantAgain, listAgents, saveAgentGrants, unblockAgent } from "./agents.js";
 import { listKeys, revokeKey, ROTATE_REF, rotateKey } from "./keys.js";
@@ -102,6 +104,8 @@ export function buildAdminServices(d: AdminServiceDeps): AdminServices {
   s.accounts.saveRoles = submitted("account.roles", first, (actor, token, handle: PersonHandle, input: Parameters<AdminServices["accounts"]["saveRoles"]>[3]) =>
     saveRoles(d, actor, token, handle, input),
   );
+  s.accounts.setDisplayName = submitted("account.display_name", first, (actor, token, handle: PersonHandle, input: { name: string }) => setDisplayName(d, actor, token, handle, input));
+  s.accounts.removeDisplayName = submitted("account.display_name", first, (actor, token, handle: PersonHandle) => removeDisplayName(d, actor, token, handle));
   s.accounts.revokeSessions = (actor, token, handle) => revokeAccountSessions(d, actor, token, handle);
   s.accounts.reenablePassword = (actor, token, handle) => reenableAccountPassword(d, actor, token, handle);
   s.accounts.reset = submitted("account.reset", first, (actor, token, handle: PersonHandle, input: Parameters<AdminServices["accounts"]["reset"]>[3]) =>

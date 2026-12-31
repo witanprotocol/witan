@@ -4,7 +4,9 @@
 // Format 2 (slice 2c, OI-28 option B) adds the account name, the password hash, a flag for a password of 15 code points or more, a password epoch,
 // the time of a first binding and the password holds. Format 1 is the 2b shape: only the one-time upgrade reads it (`parseRecordV1`). Slice 3 amends format 2
 // for an account awaiting setup (REQ-CRYPT-111 items 1 and 12): the password fields are absent until the first password is set, and the setup code hash
-// and expiry are present only while a code is pending.
+// and expiry are present only while a code is pending. A later amendment of format 2 adds the optional display name (REQ-PRIN-026 item 3): it is held here and
+// nowhere else, so it is erased with the record and the person key. A server older than that amendment cannot open a record that holds one.
+import { MAX_NAME_CHARS } from "../items/scope-names.js";
 
 export const RECORD_FORMAT = 2;
 const RECORD_FORMAT_V1 = 1;
@@ -39,6 +41,11 @@ export interface PersonRecord {
   /** The account name as given at creation, in NFC (REQ-CRYPT-111 item 1). Sign-in compares its key form with the one typed. */
   name: string;
   /**
+   * The name colleagues see instead of "a colleague" (REQ-PRIN-026), as `checkDisplayName` cleaned it; absent when the account has none. Never used to find,
+   * match or sign in an account.
+   */
+  displayName?: string;
+  /**
    * The Argon2id hash of the password, a PHC string. The three password fields are present together or absent together (REQ-CRYPT-111 item 1): absent
    * until the setup page sets the first password (REQ-PRIN-029). A path that needs a password answers an absent one as a wrong password (item 12.6).
    */
@@ -72,13 +79,16 @@ export type WithPassword = PersonRecord & { passwordHash: string; passwordLong: 
 export const hasPassword = (r: PersonRecord): r is WithPassword => r.passwordHash !== undefined;
 
 /** What a new record starts with: a password (first-run setup), or a setup code and no password (account creation on the admin page, REQ-PRIN-029). */
-export type NewRecordInit = { name: string; passwordHash: string; passwordLong: boolean } | { name: string; setupCode: { hash: string; expiresAt: string } };
+export type NewRecordInit =
+  | { name: string; displayName?: string; passwordHash: string; passwordLong: boolean }
+  | { name: string; displayName?: string; setupCode: { hash: string; expiresAt: string } };
 
 /** The record of a new account, at the given generation (1 at creation): no factor, and the first epoch or a pending setup code. */
 export const newRecord = (init: NewRecordInit, generation = 1): PersonRecord => ({
   format: RECORD_FORMAT,
   generation,
   name: init.name,
+  ...(init.displayName !== undefined ? { displayName: init.displayName } : {}),
   ...("setupCode" in init
     ? { setupCodeHash: init.setupCode.hash, setupCodeExpiry: init.setupCode.expiresAt }
     : { passwordHash: init.passwordHash, passwordLong: init.passwordLong, passwordEpoch: 1 }),
@@ -160,13 +170,15 @@ export function parseRecord(plain: Buffer): PersonRecord | null {
   const v = parseJson(plain);
   if (!v || v["format"] !== RECORD_FORMAT) return null;
   const allowed = new Set([
-    "format", "generation", "name", "passwordHash", "passwordLong", "passwordEpoch", "setupCodeHash", "setupCodeExpiry", "firstBindingAt", "totp", "pendingTotp",
+    "format", "generation", "name", "displayName", "passwordHash", "passwordLong", "passwordEpoch", "setupCodeHash", "setupCodeExpiry", "firstBindingAt", "totp", "pendingTotp",
     "passkeys", "webauthnUserId", "recoveryHashes", "holdEventAt",
   ]);
   if (Object.keys(v).some((k) => !allowed.has(k))) return null;
   if (!GENERATION_OK(v["generation"])) return null;
   const name = v["name"];
   if (!isStr(name) || name === "" || name.length > MAX_NAME_UNITS) return null;
+  const display = v["displayName"];
+  if (display !== undefined && !(isStr(display) && display !== "" && [...display].length <= MAX_NAME_CHARS)) return null;
   // REQ-CRYPT-111 item 1: the password fields present together or absent together; a missing optional field is absent.
   const present = ["passwordHash", "passwordLong", "passwordEpoch"].filter((k) => k in v).length;
   if (present !== 0 && present !== 3) return null;
