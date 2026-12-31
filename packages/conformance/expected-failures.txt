@@ -145,3 +145,39 @@ TC-POIS-043	TC-POIS TC-POIS-043 [not built yet: the approval page, brain_propose
 TC-POIS-045 (f)	TC-POIS approval page TC-POIS-045 (f) [not built yet: needs the TC-LEAK-072 setup (not built)]	needs the TC-LEAK-072 setup (not built)
 TC-POIS-049 history	TC-POIS approval page TC-POIS-049 history [not built yet: the history feature is off in 2b (planning question Q6)]	the history feature is off in 2b (planning question Q6)
 TC-POIS-051 notices	TC-POIS-051 the writer's sign-in name on the approval page comes from the sealed record TC-POIS-051 notices [not built yet: the Grep of every notice of the run: the run produces no notice the harness can read]	the Grep of every notice of the run: the run produces no notice the harness can read
+TC-CRYPT-041	TC-CRYPT TC-CRYPT-041 [not built yet: the Brain pages are not built]	the Brain pages are not built
+TC-LEAK-015 supersede	TC-LEAK TC-LEAK-015 supersede [not built yet: brain_supersede is not built (REQ-TOOL-001)]	brain_supersede is not built (REQ-TOOL-001)
+TC-LEAK-087 listed	TC-LEAK-087 the approval list pages over the reviewable set only TC-LEAK-087 listed [not built yet: the read log has no kind listed yet, so the first run cannot check it]	the read log has no kind listed yet, so the first run cannot check it
+TC-LEAK-088	TC-LEAK TC-LEAK-088 [not built yet: the Brain pages are not built]	the Brain pages are not built
+TC-LEAK-089	TC-LEAK TC-LEAK-089 [not built yet: the Brain pages are not built]	the Brain pages are not built
+TC-LEAK-090	TC-LEAK TC-LEAK-090 [not built yet: the Brain pages are not built]	the Brain pages are not built
+TC-LEAK-091	TC-LEAK TC-LEAK-091 [not built yet: the Brain pages are not built]	the Brain pages are not built
+TC-LEAK-092	TC-LEAK TC-LEAK-092 [not built yet: the Brain pages are not built]	the Brain pages are not built
+TC-LEAK-093	TC-LEAK TC-LEAK-093 [not built yet: the Brain pages are not built]	the Brain pages are not built
+TC-LEAK-094	TC-LEAK TC-LEAK-094 [not built yet: the Brain pages are not built]	the Brain pages are not built
+TC-LEAK-095	TC-LEAK TC-LEAK-095 [not built yet: the Brain pages are not built]	the Brain pages are not built
+TC-LEAK-096	TC-LEAK TC-LEAK-096 [not built yet: the Brain pages are not built]	the Brain pages are not built
+TC-LEAK-097	TC-LEAK TC-LEAK-097 [not built yet: the Brain pages are not built]	the Brain pages are not built
+TC-LEAK-098	TC-LEAK TC-LEAK-098 [not built yet: the Brain pages are not built]	the Brain pages are not built
+TC-LEAK-099	TC-LEAK TC-LEAK-099 [not built yet: the read log has no kind listed yet]	the read log has no kind listed yet
+TC-LEAK-100	TC-LEAK TC-LEAK-100 [not built yet: not automated yet, neither its approval list run nor its check of listed scopes, which needs the read log kind listed (not built)]	not automated yet, neither its approval list run nor its check of listed scopes, which needs the read log kind listed (not built)
+TC-LEAK-101	TC-LEAK TC-LEAK-101 [not built yet: the Brain pages are not built]	the Brain pages are not built
+TC-LEAK-104	TC-LEAK TC-LEAK-104 [not built yet: the Brain pages are not built]	the Brain pages are not built
+TC-LEAK-105	TC-LEAK TC-LEAK-105 [not built yet: the Brain pages are not built]	the Brain pages are not built
+TC-LEAK-106	TC-LEAK TC-LEAK-106 [not built yet: the Brain pages are not built]	the Brain pages are not built
+TC-LEAK-107	TC-LEAK TC-LEAK-107 [not built yet: the Brain pages are not built]	the Brain pages are not built
+TC-LEAK-108	TC-LEAK TC-LEAK-108 [not built yet: the Brain pages are not built]	the Brain pages are not built
+TC-LEAK-109	TC-LEAK TC-LEAK-109 [not built yet: the Brain pages are not built]	the Brain pages are not built
+TC-LEAK-110	TC-LEAK TC-LEAK-110 [not built yet: the Brain pages are not built]	the Brain pages are not built
+TC-LEAK-111	TC-LEAK TC-LEAK-111 [not built yet: the Brain pages are not built]	the Brain pages are not built
+TC-LEAK-113	TC-LEAK TC-LEAK-113 [not built yet: the Brain pages are not built]	the Brain pages are not built
+TC-LEAK-114	TC-LEAK TC-LEAK-114 [not built yet: the Brain pages are not built]	the Brain pages are not built
+TC-LEAK-115	TC-LEAK TC-LEAK-115 [not built yet: the Brain pages are not built]	the Brain pages are not built
+TC-POIS-053	TC-POIS TC-POIS-053 [not built yet: the Brain pages are not built]	the Brain pages are not built
+TC-POIS-054	TC-POIS TC-POIS-054 [not built yet: the Brain pages are not built]	the Brain pages are not built
+TC-POIS-055	TC-POIS TC-POIS-055 [not built yet: the Brain pages are not built]	the Brain pages are not built
+TC-POIS-056	TC-POIS TC-POIS-056 [not built yet: the Brain pages are not built]	the Brain pages are not built
+TC-POIS-061	TC-POIS TC-POIS-061 [not built yet: the approval page has one warning for a never-approved and a reset agent, and does not name the current level wherever it differs from the level at writing]	the approval page has one warning for a never-approved and a reset agent, and does not name the current level wherever it differs from the level at writing
+TC-POIS-062	TC-POIS TC-POIS-062 [not built yet: the Brain pages are not built]	the Brain pages are not built
+TC-POIS-063	TC-POIS TC-POIS-063 [not built yet: the Brain pages are not built]	the Brain pages are not built
+TC-POIS-066	TC-POIS TC-POIS-066 [not built yet: the Brain pages are not built]	the Brain pages are not built

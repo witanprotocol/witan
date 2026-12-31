@@ -132,6 +132,8 @@ export function adminLeakCases(w: World): void {
       await fixtureSanity(w, "TC-LEAK-087 end");
     }, 240_000);
 
+    notBuilt("TC-LEAK-087 listed", "the read log has no kind listed yet, so the first run cannot check it");
+
     it("TC-LEAK-087 every reviewable S-fin proposal appears once across the pages; bob's and U appear on none, U raises the alert, the filters and a foreign cursor behave (REQ-WRT-029, 024, REQ-AUTHZ-022, 031)", { timeout: 1_800_000 }, async () => {
       const carol = (await acc.pageSession("carol")).browser;
       expect(stepUpAccepted(await acc.stepUpTotp(carol, "carol")), "carol steps up").toBe(true);
