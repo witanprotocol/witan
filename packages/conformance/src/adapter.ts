@@ -467,6 +467,8 @@ export interface ServerAdapter {
    * build's own high limit back (null). A window begins with its first call.
    */
   setToolCallLimit(calls: number | null): Promise<void>;
+  /** The same route with `{deletesPerHour}`: the calls of `brain_delete` of one person through one agent in an hour (TC-POIS-070). null: the test build's own value. */
+  setDeleteLimit(calls: number | null): Promise<void>;
   /** `GET /__test/agent-texts`: the declared text of each fact about an agent, for each kind of page (TC-AUTH-016, 059). */
   agentTexts(): Promise<AgentTexts>;
   /** `POST /__test/sweep` (204): runs one `guardedSweep` pass with its three guards. */
@@ -1165,6 +1167,9 @@ export class HttpAdapter implements ServerAdapter {
   }
   setToolCallLimit(calls: number | null): Promise<void> {
     return this.json("/__test/tool-limits", "POST", calls === null ? {} : { callsPerMinute: calls }, 204);
+  }
+  setDeleteLimit(calls: number | null): Promise<void> {
+    return this.json("/__test/tool-limits", "POST", calls === null ? {} : { deletesPerHour: calls }, 204);
   }
   agentTexts(): Promise<AgentTexts> {
     return this.json<AgentTexts>("/__test/agent-texts", "GET");

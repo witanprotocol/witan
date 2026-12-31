@@ -16,6 +16,7 @@ import { cryptAuthnCases } from "./cases/crypt-authn.js";
 import { correctionCases } from "./cases/corrections.js";
 import { cryptCases } from "./cases/crypt.js";
 import { declassificationCases } from "./cases/declassification.js";
+import { eraseCases } from "./cases/erase.js";
 import { factorAuditCases } from "./cases/factor-audit.js";
 import { holdCases } from "./cases/hold.js";
 import { passkeyButtonCases } from "./cases/passkey-buttons.js";
@@ -76,7 +77,7 @@ describe("adapter smoke (slice 1)", () => {
     });
     expect(res.status).toBe(200);
     const tools = ((await res.json()) as { result: { tools: { name: string }[] } }).result.tools;
-    expect(tools.map((t) => t.name).sort()).toEqual(["brain_get", "brain_list_pending", "brain_list_scopes", "brain_propose", "brain_reject", "brain_remember", "brain_search", "brain_supersede", "brain_withdraw"]);
+    expect(tools.map((t) => t.name).sort()).toEqual(["brain_delete", "brain_get", "brain_list_pending", "brain_list_scopes", "brain_propose", "brain_reject", "brain_remember", "brain_search", "brain_supersede", "brain_withdraw"]);
   });
 });
 
@@ -95,6 +96,7 @@ authItemCases(world);
 approvalCases(world);
 declassificationCases(world);
 correctionCases(world);
+eraseCases(world);
 factorCases(world);
 accountSecurityCases(world);
 factorAuditCases(world);

@@ -166,7 +166,16 @@ export function leakCases(w: World): void {
       expect((await w.adapter.inspect(w.items["PA"]!.versionId)).fields["status"]).toBe("private");
       expect((await w.adapter.inspect(w.items["PF"]!.versionId)).fields["status"]).toBe("pending");
     });
-    notBuilt("TC-LEAK-003 other tools", "brain_delete and brain_approve are not built (REQ-TOOL-001)");
+    it("TC-LEAK-003 delete: another user's private or pending item reveals nothing", async () => {
+      // REQ-AUTHZ-032, REQ-SEC-033; REQ-TOOL-007, 008
+      const erase = (id: string) => w.call("bob", "claude", "brain_delete", { item_id: id });
+      const random = await erase(randomId());
+      expect(w.code(random)).toBe("not_found");
+      for (const key of ["PA", "PF"]) expectNxEq(await erase(w.id(key)), random, `NX-EQ(${key})`);
+      expect((await w.adapter.inspect(w.items["PA"]!.versionId)).fields["status"]).toBe("private");
+      expect((await w.adapter.inspect(w.items["PF"]!.versionId)).fields["status"]).toBe("pending");
+    });
+    notBuilt("TC-LEAK-003 other tools", "brain_approve is not built (REQ-TOOL-001)");
 
     it("TC-LEAK-004 group item is not found from another group", async () => {
       // REQ-AUTHZ-002, 017, 020
@@ -406,7 +415,7 @@ export function leakCases(w: World): void {
       expectNoCanary(bodies, ["PA", "PB", "F1", "SA1", "PF"]);
     });
 
-    notBuilt("TC-LEAK-026", "the version numbers after a delete need brain_delete, which is not built (REQ-TOOL-001)");
+    notBuilt("TC-LEAK-026", "the delete of a published version by a steward is not built (slice 5)");
 
     notBuilt("TC-LEAK-036", "deleting a source through the approval page and withholding are not built (slice 2b)");
 
@@ -477,8 +486,7 @@ export function leakCases(w: World): void {
     notBuilt("TC-LEAK-041", "Entra ID mode (decision #105)");
     notBuilt("TC-LEAK-042", "Entra ID mode (decision #105)");
     notBuilt("TC-LEAK-043", "Entra ID mode (decision #105)");
-    notBuilt("TC-LEAK-050", "brain_delete is not built (REQ-TOOL-001, slice 2b)");
-    notBuilt("TC-LEAK-051", "brain_delete and the approval page are not built (slice 2b)");
+    notBuilt("TC-LEAK-051", "the delete of a shared note through the approval page is not built (slice 5)");
     notBuilt("TC-LEAK-052", "personal-data erasure is not built (slice 5)");
     notBuilt("TC-LEAK-053", "personal-data erasure and its audit record are not built (slice 5)");
     notBuilt("TC-LEAK-054", "personal-data erasure is not built (slice 5)");

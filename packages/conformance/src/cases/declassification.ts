@@ -636,11 +636,12 @@ export function declassificationCases(w: World): void {
     });
 
     /** Runs 2 and 3: Z goes back to private, and Y and Y2 with it; Y2 is proposed again. */
-    const zGoesBack = async (back: (z: Proposed, frank: Browser) => Promise<unknown>): Promise<void> => {
+    const zGoesBack = async (back: (z: Proposed, frank: Browser) => Promise<unknown>, zIs: "private" | "erased" = "private"): Promise<void> => {
       await withMembers(SETUP_084, async () => {
         const { z, y, y2, carol, frank } = await openedRequest();
         await back(z, frank);
-        for (const p of [z, y, y2]) expect(await stateOf(w, p), "returned to private").toBe("private");
+        expect(await stateOf(w, z)).toBe(zIs);
+        for (const p of [y, y2]) expect(await stateOf(w, p), "returned to private").toBe("private");
         const again = await w.call("carol", "claude", "brain_propose", { item_id: y2.itemId, target_scope_id: w.scope("org") });
         expect(again.isError, again.text).toBe(false);
         await confirmDeclass(carol, y2.marker);
@@ -663,7 +664,35 @@ export function declassificationCases(w: World): void {
       await zGoesBack((z) => withdraw(w, "alice", z));
     });
 
-    notBuilt("TC-LEAK-084 run 3 (erasure)", "alice erases Z: erasure is not built (slice 5)");
+    const eraseZ = async (z: Proposed): Promise<void> => {
+      const r = await w.call("alice", "claude", "brain_delete", { item_id: z.itemId });
+      expect(r.isError, r.text).toBe(false);
+      expect((await a.inspect(z.versionId)).stores, "Z is erased").toMatchObject({ ciphertext: false, data_key: false });
+    };
+
+    it("TC-LEAK-084 run 3: after alice erases Z, a version proposed again still waits for every scope Z drew on", { timeout: 120000 }, async () => {
+      // REQ-SEC-070 item 5, 036, 037, 051, 052; REQ-ERA-011
+      await zGoesBack(eraseZ, "erased");
+    });
+
+    it("TC-CRYPT-042 (b) a damaged wrap of a version drawn from Z holds back neither the erase of Z nor its return", { timeout: 300_000 }, async () => {
+      // REQ-CRYPT-032 items 2 and 4, 034; REQ-ERA-011
+      await withMembers(SETUP_084, async () => {
+        const { z, y2 } = await openedRequest();
+        const dek = (await a.sql("item", `select dek_id from item_versions where id = '${y2.versionId}'`)).trim();
+        await a.stopServer();
+        try {
+          await a.sql("keyring", `update item_data_keys set wrapped = set_byte(wrapped, length(wrapped) - 1, get_byte(wrapped, length(wrapped) - 1) # 1) where dek_id = '${dek}'`);
+        } finally {
+          expect((await a.startServer()).listening, "the server starts again").toBe(true);
+          await a.resetTime();
+          w.forget();
+        }
+        await eraseZ(z);
+        expect(await stateOf(w, y2)).toBe("private");
+      });
+    });
+
     notBuilt("TC-LEAK-084 run 4", "SA1 is deleted through the approval page: deletion is not built (slice 5)");
     notBuilt("TC-LEAK-084 run 5", "M is withheld and then erased: deletion and erasure are not built (slice 5)");
 
