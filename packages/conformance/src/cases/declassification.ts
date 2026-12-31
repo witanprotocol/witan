@@ -319,6 +319,26 @@ export function declassificationCases(w: World): void {
       expect(await queueLists(await session("dave"), z7.marker), "and Z7 never reached dave").toBe(false);
     });
 
+    it("TC-LEAK-071 fourth run: bob deletes P2 after he took it back, and what frank proposed again waits on", { timeout: 120_000 }, async () => {
+      // REQ-ERA-011, REQ-SEC-051, 056
+      await w.quiesceReads(600);
+      const p2 = await propose(w, "bob", "S-sales");
+      expect((await getItem(w, "frank", "claude", p2.itemId)).isError, "frank, as steward, reads P2").toBe(false);
+      const z7 = await propose(w, "frank", "org");
+      await withdraw(w, "bob", p2);
+      expect(await stateOf(w, z7), "control: Z7 went back").toBe("private");
+      expect((await w.call("frank", "claude", "brain_propose", { item_id: z7.itemId, target_scope_id: w.scope("org") })).isError).toBe(false);
+      await confirmDeclass(await session("frank"), z7.marker);
+      const dave = await session("dave");
+      expect(await queueLists(dave, z7.marker), "control: Z7 is in dave's queue").toBe(true);
+      const before = (await getItem(w, "frank", "claude", z7.itemId)).text;
+      const gone = await w.call("bob", "claude", "brain_delete", { item_id: p2.itemId });
+      expect(gone.isError, gone.text).toBe(false);
+      expect(await stateOf(w, z7), "Z7 stays pending").toBe("pending");
+      expect(await queueLists(dave, z7.marker), "with its confirmation, in dave's queue").toBe(true);
+      expect((await getItem(w, "frank", "claude", z7.itemId)).text, "and frank sees no change").toBe(before);
+    });
+
     it("TC-POIS-032 propose and withdraw keep the same version and its sources", { timeout: 120000 }, async () => {
       // REQ-SEC-024, 035; REQ-TOOL-111, 112, 121
       await w.quiesceReads(600);

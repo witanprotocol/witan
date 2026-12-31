@@ -603,6 +603,7 @@ TC-LEAK declassification and laundering TC-LEAK-035 observation window: a write 
 TC-LEAK declassification and laundering TC-LEAK-037 (a), (b) two-step laundering through a private note
 TC-LEAK declassification and laundering TC-LEAK-037 (c) two-step laundering through a correction of a private note
 TC-LEAK declassification and laundering TC-LEAK-071 another writer's pending version as a source, and the reject run
+TC-LEAK declassification and laundering TC-LEAK-071 fourth run: bob deletes P2 after he took it back, and what frank proposed again waits on
 TC-LEAK declassification and laundering TC-LEAK-071 second run: bob takes P2 back, and what frank wrote after reading it is private again
 TC-LEAK declassification and laundering TC-LEAK-074 (steward part) a search returns published versions only; the steward's brain_get still returns the pending one
 TC-LEAK declassification and laundering TC-LEAK-082 (a), (b) reading a version on the approval page is an observed read, and a read log fault shows no content
@@ -638,6 +639,11 @@ TC-LEAK, TC-POIS, TC-CRYPT and TC-AUD: brain_delete TC-CRYPT-042 a damaged wrap 
 TC-LEAK, TC-POIS, TC-CRYPT and TC-AUD: brain_delete TC-CRYPT-042 a damaged wrap does not hold a version back TC-CRYPT-042 (a) every wrap gone: the writer gets the version back, the alert is raised and the sweep keeps what is there
 TC-LEAK, TC-POIS, TC-CRYPT and TC-AUD: brain_delete TC-CRYPT-042 a damaged wrap does not hold a version back TC-CRYPT-042 (c) with the key service not serving nothing changes
 TC-LEAK, TC-POIS, TC-CRYPT and TC-AUD: brain_delete TC-CRYPT-042 a damaged wrap does not hold a version back TC-CRYPT-042 (d) a version with damaged wraps is not published
+TC-LEAK, TC-POIS, TC-CRYPT and TC-AUD: brain_delete TC-CRYPT-042 a damaged wrap does not hold a version back TC-CRYPT-042 (e) [not built yet: the repair of a version that returned while its wraps were damaged is a step of the restore (REQ-CRYPT-062), which is not built (slice 5)]
+TC-LEAK, TC-POIS, TC-CRYPT and TC-AUD: brain_delete TC-CRYPT-046 an item row alone destroys no data key TC-CRYPT-046 (a) rows set to erased by hand: the sweep keeps every wrap
+TC-LEAK, TC-POIS, TC-CRYPT and TC-AUD: brain_delete TC-CRYPT-046 an item row alone destroys no data key TC-CRYPT-046 (b) and (e) a wrap put back after a delete goes once it is old, also when the row is put back with it
+TC-LEAK, TC-POIS, TC-CRYPT and TC-AUD: brain_delete TC-CRYPT-046 an item row alone destroys no data key TC-CRYPT-046 (c) a finished delete that is made to name another note's key destroys nothing, and stays in progress
+TC-LEAK, TC-POIS, TC-CRYPT and TC-AUD: brain_delete TC-CRYPT-046 an item row alone destroys no data key TC-CRYPT-046 (d) a note that names another note's key: the delete is unavailable, and the key stays
 TC-LEAK, TC-POIS, TC-CRYPT and TC-AUD: brain_delete TC-LEAK-050 a deleted private or pending note leaves no trace
 TC-LEAK, TC-POIS, TC-CRYPT and TC-AUD: brain_delete TC-LEAK-116 deleting a note does not remove what its readers read TC-LEAK-116 run 2: without a reading of N within W, N2 is in the queue at once
 TC-LEAK, TC-POIS, TC-CRYPT and TC-AUD: brain_delete TC-LEAK-116 deleting a note does not remove what its readers read TC-LEAK-116 run 3 [not built yet: carol deletes F1 on the page and dave deletes the withheld Z1 on the admin page: the delete of shared notes and withholding are not built (slice 5)]
@@ -645,6 +651,11 @@ TC-LEAK, TC-POIS, TC-CRYPT and TC-AUD: brain_delete TC-LEAK-116 deleting a note 
 TC-LEAK, TC-POIS, TC-CRYPT and TC-AUD: brain_delete TC-LEAK-116 deleting a note does not remove what its readers read TC-LEAK-116 runs 1 and 4: what alice drew from F1 through N still holds N2 back after she deleted N, and the read audit keeps her readings of N
 TC-LEAK, TC-POIS, TC-CRYPT and TC-AUD: brain_delete TC-POIS-034 the writer deletes an own superseded private draft without a cascade
 TC-LEAK, TC-POIS, TC-CRYPT and TC-AUD: brain_delete TC-POIS-070 an agent cannot empty a person's private notes
+TC-LEAK, TC-POIS, TC-CRYPT and TC-AUD: brain_delete TC-POIS-071 deleting a note takes the writer's own earlier drafts with it, and nothing else TC-POIS-071 (a) and (b) the drafts before the version go in the same action, and a later one stays
+TC-LEAK, TC-POIS, TC-CRYPT and TC-AUD: brain_delete TC-POIS-071 deleting a note takes the writer's own earlier drafts with it, and nothing else TC-POIS-071 (c) and (g) a correction of a shared note goes alone, and the answer says that a shared version remains
+TC-LEAK, TC-POIS, TC-CRYPT and TC-AUD: brain_delete TC-POIS-071 deleting a note takes the writer's own earlier drafts with it, and nothing else TC-POIS-071 (d) nothing is said of a shared version that alice or her agent may not read now
+TC-LEAK, TC-POIS, TC-CRYPT and TC-AUD: brain_delete TC-POIS-071 deleting a note takes the writer's own earlier drafts with it, and nothing else TC-POIS-071 (e) one call counts once, however many drafts it takes along
+TC-LEAK, TC-POIS, TC-CRYPT and TC-AUD: brain_delete TC-POIS-071 deleting a note takes the writer's own earlier drafts with it, and nothing else TC-POIS-071 (f) an approval at the same moment: one wins, and the drafts go only with the version
 TC-LEAK-080 write pause (D7) TC-LEAK-025 IDs are not guessable (items)
 TC-LEAK-080 write pause (D7) TC-LEAK-080 (a) [not built yet: the documented restore procedure is not built (slice 5)]
 TC-LEAK-080 write pause (D7) TC-LEAK-080 (b) the read log store is removed and the server started

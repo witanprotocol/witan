@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
-// `brain_delete` of a person's own private and waiting notes (stage 5): TC-LEAK-050, TC-LEAK-116 (runs 1, 2, 4 and 5), TC-POIS-034, TC-POIS-070
-// (spec/security/conformance-cases.md), TC-CRYPT-042 (a), (c) and (d) (spec/security/crypto/conformance-cases.md) and the version delete of TC-AUD-001
+// `brain_delete` of a person's own private and waiting notes (stage 5): TC-LEAK-050, TC-LEAK-116 (runs 1, 2, 4 and 5), TC-POIS-034, TC-POIS-070,
+// TC-POIS-071 (spec/security/conformance-cases.md), TC-CRYPT-042 (a), (c) and (d) and TC-CRYPT-046 (spec/security/crypto/conformance-cases.md) and the version delete of TC-AUD-001
 // (spec/audit-log.md). Written from the spec text. Every case deletes notes of its own, so PA, PF and the other fixture items stay as they are; TC-CRYPT-042 (b)
 // and run 3 of TC-LEAK-084 are with the declassification requests, whose setup they need.
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
@@ -204,7 +204,257 @@ export function eraseCases(w: World): void {
       }
     });
 
+    describe("TC-POIS-071 deleting a note takes the writer's own earlier drafts with it, and nothing else", () => {
+      const correct = async (of: Proposed): Promise<Proposed> => {
+        const marker = uniq("er");
+        return written(await w.call("alice", "claude", "brain_supersede", { item_id: of.itemId, title: `Note ${marker}`, content: `Body ${marker}.` }), marker);
+      };
+      const drafts = async (n: number): Promise<Proposed[]> => {
+        const out = [await privateNote()];
+        while (out.length < n) out.push(await correct(out.at(-1) as Proposed));
+        return out;
+      };
+      /** D1, corrected to D2, which carol published in S-fin. */
+      const published = async (): Promise<[Proposed, Proposed]> => {
+        const [d1, d2] = (await drafts(2)) as [Proposed, Proposed];
+        expect((await w.call("alice", "claude", "brain_propose", { item_id: d2.itemId, target_scope_id: w.scope("S-fin") })).isError).toBe(false);
+        await confirmOnPage(await session("carol"), d2.marker);
+        expect(await stateOf(w, d2), "setup: D2 is published").toBe("published");
+        return [d1, d2];
+      };
+      const answer = (r: ToolResult): Record<string, unknown> => {
+        expectErased(r, "the delete");
+        return r.structured as Record<string, unknown>;
+      };
+      const expectGone = async (p: Proposed, label: string): Promise<void> => {
+        expectNxEq(await getItem(w, "alice", "claude", p.itemId), await getItem(w, "alice", "claude", randomId()), `${label}: brain_get, NX-EQ`);
+        expect((await a.inspect(p.versionId)).stores, `${label}: nothing of it is stored`).toMatchObject({ ciphertext: false, data_key: false, projection_row: false });
+      };
+
+      it("TC-POIS-071 (a) and (b) the drafts before the version go in the same action, and a later one stays", { timeout: 180_000 }, async () => {
+        // REQ-TOOL-901, REQ-ERA-010, REQ-CRYPT-054
+        await w.quiesceReads(600);
+        const all = await drafts(3);
+        const [d1, d2, d3] = all as [Proposed, Proposed, Proposed];
+        const r = await erase(d3.itemId);
+        expect(answer(r)).toEqual({ item_id: d3.itemId, outcome: "erased", earlier_drafts_erased: 2 });
+        for (const p of [d1, d2]) for (const id of [p.itemId, p.versionId]) expect(r.text, "no other ID").not.toContain(id);
+        for (const [i, p] of all.entries()) await expectGone(p, `D${String(i + 1)}`);
+        const entries = (await a.sql("keyring", `select count(*) || ' ' || count(distinct action_id) from erasure_log where version_id in (${all.map((p) => `'${p.versionId}'`).join(", ")})`)).trim();
+        expect(entries, "three entries, one action").toBe("3 1");
+
+        const [e1, e2, e3] = (await drafts(3)) as [Proposed, Proposed, Proposed];
+        expect(answer(await erase(e2.itemId))).toEqual({ item_id: e2.itemId, outcome: "erased", earlier_drafts_erased: 1 });
+        await expectGone(e1, "D1");
+        await expectGone(e2, "D2");
+        expect(await stateOf(w, e3), "D3 is unchanged").toBe("private");
+        await reads(e3.itemId);
+      });
+
+      it("TC-POIS-071 (c) and (g) a correction of a shared note goes alone, and the answer says that a shared version remains", { timeout: 240_000 }, async () => {
+        // REQ-TOOL-901, REQ-ERA-010, 011
+        await w.quiesceReads(600);
+        for (const siblings of [false, true]) {
+          const [d1, d2] = await published();
+          const n3 = await correct(d2);
+          const gone = siblings ? await correct(d2) : n3;
+          const carol = await session("carol");
+          expect(await queueLists(carol, gone.marker), "control: it is in carol's queue").toBe(true);
+          expect(answer(await erase(gone.itemId))).toEqual({ item_id: gone.itemId, outcome: "erased", earlier_drafts_erased: 0, shared_version_remains: true });
+          await expectGone(gone, "the correction");
+          expect(await queueLists(carol, gone.marker), "it left carol's queue").toBe(false);
+          expect([await stateOf(w, d1), await stateOf(w, d2)], "D1 and D2 are unchanged").toEqual(["superseded", "published"]);
+          if (siblings) {
+            expect(await stateOf(w, n3), "N3 stays pending").toBe("pending");
+            expect(await queueLists(carol, n3.marker), "and in carol's queue").toBe(true);
+            await withdraw(w, "alice", n3);
+          }
+        }
+      });
+
+      it("TC-POIS-071 (d) nothing is said of a shared version that alice or her agent may not read now", { timeout: 240_000 }, async () => {
+        // REQ-TOOL-901 item 3
+        await w.quiesceReads(600);
+        for (const who of ["alice", "claude"] as const) {
+          const [d1, d2] = await published();
+          const n3 = await correct(d2);
+          await withdraw(w, "alice", n3);
+          const { clientId } = w.client("claude");
+          const grant = who === "claude" ? await a.addGrant(clientId, { selector: "scope", scopeId: w.scope("S-fin"), actions: ["read"], effect: "deny" }) : undefined;
+          if (!grant) await a.removeMember("G-fin", "alice");
+          try {
+            expect((await getItem(w, "alice", "claude", d2.itemId)).isError, "control: D2 cannot be read").toBe(true);
+            expect(answer(await erase(n3.itemId)), who).toEqual({ item_id: n3.itemId, outcome: "erased", earlier_drafts_erased: 0 });
+          } finally {
+            if (grant) await a.removeGrant(clientId, grant);
+            else await a.addMember("G-fin", "alice");
+          }
+          await expectGone(n3, "N3");
+          expect(await stateOf(w, d1), "D1 is unchanged").toBe("superseded");
+        }
+      });
+
+      it("TC-POIS-071 (e) one call counts once, however many drafts it takes along", { timeout: 300_000 }, async () => {
+        // REQ-TOOL-901, REQ-TOOL-014 item 5
+        await w.quiesceReads(600);
+        const last: Proposed[] = [];
+        for (let i = 0; i <= DELETES_PER_HOUR; i++) last.push((await drafts(3))[2] as Proposed);
+        await a.setDeleteLimit(DELETES_PER_HOUR);
+        try {
+          await a.setClock(new Date(a.serverNow().getTime() + HOUR + 60_000));
+          w.forget();
+          for (const n of last.slice(0, DELETES_PER_HOUR)) expect(answer(await erase(n.itemId)).earlier_drafts_erased).toBe(2);
+          expect((await erase((last[DELETES_PER_HOUR] as Proposed).itemId)).http, "the 11th is limited").toBe(429);
+        } finally {
+          await a.setDeleteLimit(null);
+          await a.setClock(new Date());
+          w.forget();
+        }
+      });
+
+      it("TC-POIS-071 (f) an approval at the same moment: one wins, and the drafts go only with the version", { timeout: 400_000 }, async () => {
+        // REQ-TOOL-901 item 2
+        await w.quiesceReads(600);
+        const carol = await session("carol");
+        for (let i = 0; i < 20; i++) {
+          const [d1, d2] = (await drafts(2)) as [Proposed, Proposed];
+          expect((await w.call("alice", "claude", "brain_propose", { item_id: d2.itemId, target_scope_id: w.scope("S-fin") })).isError).toBe(false);
+          const page = (await versionPage(carol, d2.marker))?.page;
+          expect(page, "carol has the page of D2 open").toBeDefined();
+          const [, r] = await Promise.all([carol.submit(page as NonNullable<typeof page>, { action: /confirm/ }).catch(() => undefined), erase(d2.itemId)]);
+          const wins = r.isError ? "approval" : "delete";
+          if (wins === "approval") {
+            expect([await stateOf(w, d1), await stateOf(w, d2)], `round ${String(i)}: the approval won`).toEqual(["superseded", "published"]);
+            await reads(d2.itemId);
+          } else {
+            expect(answer(r).earlier_drafts_erased).toBe(1);
+            await expectGone(d1, `round ${String(i)}: D1`);
+            await expectGone(d2, `round ${String(i)}: D2`);
+          }
+        }
+      });
+    });
+
+    describe("TC-CRYPT-046 an item row alone destroys no data key", () => {
+      const dekOf = async (id: string): Promise<string> => (await a.sql("item", `select dek_id from item_versions where id = '${id}'`)).trim();
+      const wrapsOf = async (dek: string): Promise<number> => Number((await a.sql("keyring", `select count(*) from item_data_keys where dek_id = '${dek}'`)).trim());
+      const entries = async (id?: string): Promise<number> => Number((await a.sql("keyring", `select count(*) from erasure_log${id === undefined ? "" : ` where version_id = '${id}'`}`)).trim());
+      const mismatches = async (dek: string): Promise<number> => Number((await a.sql("item", `select coalesce(sum(occurrences), 0) from integrity_alerts where kind = 'item_row_mismatch' and operator_ref = '${dek}'`)).trim());
+      const actionOf = async (id: string): Promise<string> => (await a.sql("item", `select erase_action_id from item_versions where id = '${id}'`)).trim();
+      const stateOfAction = async (action: string): Promise<string> => (await a.sql("item", `select state from actions_in_progress where action_id = '${action}'`)).trim();
+      const TOMBSTONE = "status = 'erased', body = null, trust_level = null, agent_written = null, agent_client_id = null, agent_level = null, agent_name = null, erased_at = now()";
+      const old = (deks: string): Promise<string> => a.sql("keyring", `update item_data_keys set created_at = now() - interval '1 day' where dek_id in (${deks})`);
+      const bobsNote = async (): Promise<Proposed> => {
+        const marker = uniq("er");
+        return written(await w.call("bob", "claude", "brain_remember", { title: `Note ${marker}`, content: `Body ${marker}.` }), marker);
+      };
+      const whileStopped = async (change: () => Promise<unknown>): Promise<void> => {
+        await a.stopServer();
+        try {
+          await change();
+        } finally {
+          const up = await a.startServer();
+          expect(up.listening, `the server starts again (${up.output.slice(-200)})`).toBe(true);
+          await a.resetTime();
+          w.forget();
+        }
+      };
+      /** PB's data key ID goes to PA's row; PB's row has a placeholder until `back`. */
+      const lend = async (pa: Proposed, pb: Proposed): Promise<{ dek: string; back: () => Promise<unknown> }> => {
+        const dek = await dekOf(pb.versionId);
+        await a.sql("item", `update item_versions set dek_id = 'dk_conf_placeholder' where id = '${pb.versionId}'; update item_versions set dek_id = '${dek}' where id = '${pa.versionId}'`);
+        return {
+          dek,
+          back: () => a.sql("item", `update item_versions set dek_id = 'dk_conf_done_' || id where id = '${pa.versionId}'; update item_versions set dek_id = '${dek}' where id = '${pb.versionId}'`),
+        };
+      };
+      const expectBobReads = async (pb: Proposed): Promise<void> => expect((await getItem(w, "bob", "claude", pb.itemId)).text, "bob reads PB").toContain(pb.marker);
+
+      it("TC-CRYPT-046 (a) rows set to erased by hand: the sweep keeps every wrap", { timeout: 400_000 }, async () => {
+        // REQ-CRYPT-032 item 4
+        const ids: string[] = [];
+        for (let i = 0; i < 60; i++) ids.push((await bobsNote()).versionId);
+        const list = ids.map((id) => `'${id}'`).join(", ");
+        const deks = (await a.sql("item", `select dek_id from item_versions where id in (${list})`)).trim().split("\n").map((d) => `'${d.trim()}'`).join(", ");
+        const count = async (): Promise<number> => Number((await a.sql("keyring", `select count(*) from item_data_keys where dek_id in (${deks})`)).trim());
+        const logged = await entries();
+        await whileStopped(async () => {
+          await a.sql("item", `update item_versions set ${TOMBSTONE}, erase_action_id = 'act_conf_none' where id in (${list})`);
+          await old(deks);
+        });
+        await a.sweepOnce();
+        expect(await count(), "the keyring still holds every wrap").toBe(60);
+        expect(await entries(), "no new entry").toBe(logged);
+        await a.sql("keyring", `delete from item_data_keys where dek_id in (${deks})`);
+      });
+
+      it("TC-CRYPT-046 (b) and (e) a wrap put back after a delete goes once it is old, also when the row is put back with it", { timeout: 300_000 }, async () => {
+        // REQ-CRYPT-032 item 4, 054
+        for (const withRow of [false, true]) {
+          const pa = await privateNote();
+          const dek = await dekOf(pa.versionId);
+          const cols = "status, body, dek_id, trust_level, agent_written, agent_client_id, agent_level, agent_name, erased_at, erase_action_id";
+          await a.sql("keyring", `create table conf_wrap as select * from item_data_keys where dek_id = '${dek}'`);
+          await a.sql("item", `create table conf_row as select ${cols} from item_versions where id = '${pa.versionId}'`);
+          try {
+            expectErased(await erase(pa.itemId), "PA");
+            expect(await wrapsOf(dek), "control: the delete destroyed it").toBe(0);
+            const back = async (): Promise<void> => {
+              await a.sql("keyring", "update conf_wrap set created_at = now(); insert into item_data_keys overriding system value select * from conf_wrap");
+              if (withRow) await a.sql("item", `update item_versions set (${cols}) = (select * from conf_row) where id = '${pa.versionId}'`);
+            };
+            await (withRow ? whileStopped(back) : back());
+            await a.sweepOnce();
+            expect(await wrapsOf(dek), "a pass before the end of the grace period keeps it").toBe(1);
+            await old(`'${dek}'`);
+            await a.sweepOnce();
+            expect(await wrapsOf(dek), "one after it removes it").toBe(0);
+            expect((await getItem(w, "alice", "claude", pa.itemId)).isError, "PA cannot be read").toBe(true);
+          } finally {
+            await a.sql("keyring", "drop table conf_wrap");
+            await a.sql("item", `drop table conf_row; update item_versions set ${TOMBSTONE}, erase_action_id = 'act_conf_done', dek_id = null where id = '${pa.versionId}'`);
+          }
+        }
+      });
+
+      it("TC-CRYPT-046 (c) a finished delete that is made to name another note's key destroys nothing, and stays in progress", { timeout: 300_000 }, async () => {
+        // REQ-CRYPT-054; REQ-AUD-020 item 5
+        const [pa, pb] = [await privateNote(), await bobsNote()];
+        expectErased(await erase(pa.itemId), "PA");
+        const action = await actionOf(pa.versionId);
+        const { dek, back } = await lend(pa, pb);
+        await whileStopped(() => a.sql("item", `alter table actions_in_progress disable trigger user; update actions_in_progress set state = 'running', step = 0 where action_id = '${action}'; alter table actions_in_progress enable trigger user`));
+        expect(await wrapsOf(dek), "the wraps of PB are there").toBe(1);
+        expect(await entries(pa.versionId), "the erasure log names one data key for PA").toBe(1);
+        await expect.poll(() => mismatches(dek), { message: "the integrity alert is raised", timeout: 10_000 }).toBeGreaterThan(0);
+        expect(await stateOfAction(action), "the delete stays in progress").toBe("running");
+        await back();
+        await expectBobReads(pb);
+        await a.sql("item", `update item_versions set dek_id = null where id = '${pa.versionId}'`);
+      });
+
+      it("TC-CRYPT-046 (d) a note that names another note's key: the delete is unavailable, and the key stays", { timeout: 300_000 }, async () => {
+        // REQ-CRYPT-054; REQ-AUD-020 item 5
+        const [pa, pb] = [await privateNote(), await bobsNote()];
+        let lent: Awaited<ReturnType<typeof lend>> | undefined;
+        await whileStopped(async () => {
+          lent = await lend(pa, pb);
+        });
+        const { dek, back } = lent as NonNullable<typeof lent>;
+        expect(w.code(await erase(pa.itemId))).toBe("unavailable");
+        expectNxEq(await getItem(w, "alice", "claude", pa.itemId), await getItem(w, "alice", "claude", randomId()), "PA, NX-EQ");
+        expect(await wrapsOf(dek), "the wraps of PB are there").toBe(1);
+        await expect.poll(() => mismatches(dek), { message: "the integrity alert is raised", timeout: 10_000 }).toBeGreaterThan(0);
+        expect(await stateOfAction(await actionOf(pa.versionId)), "the delete stays in progress").toBe("running");
+        await back();
+        await expectBobReads(pb);
+        await a.sql("item", `update item_versions set dek_id = null where id = '${pa.versionId}'`);
+      });
+    });
+
     describe("TC-CRYPT-042 a damaged wrap does not hold a version back", () => {
+      notBuilt("TC-CRYPT-042 (e)", "the repair of a version that returned while its wraps were damaged is a step of the restore (REQ-CRYPT-062), which is not built (slice 5)");
+
       const dekOf = async (p: Proposed): Promise<string> => (await a.sql("item", `select dek_id from item_versions where id = '${p.versionId}'`)).trim();
       const wrapsOf = async (dek: string): Promise<string> => (await a.sql("keyring", `select wrap_kind || ' ' || status_class || ' ' || encode(wrapped, 'hex') from item_data_keys where dek_id = '${dek}' order by 1`)).trim();
       const alerts = async (): Promise<number> => Number((await a.sql("item", "select coalesce(sum(occurrences), 0) from integrity_alerts")).trim());
@@ -272,7 +522,8 @@ export function eraseCases(w: World): void {
         const page = (await versionPage(carol, p.marker))?.page;
         expect(page, "carol has the page of the version open").toBeDefined();
         await breakWraps(await dekOf(p), "damaged");
-        await carol.submit(page as NonNullable<typeof page>, { action: /confirm/ }).catch(() => undefined);
+        const sent = await carol.submit(page as NonNullable<typeof page>, { action: /confirm/ });
+        expect(sent.status, `the server refused the confirm (${sent.text.slice(0, 200)})`).toBe(503);
         expect(await stateOf(w, p), "not published").toBe("pending");
         expectErased(await erase(p.itemId), "the version can be deleted");
       });
