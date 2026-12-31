@@ -2,6 +2,7 @@
 // Copyright 2026 The Witan Authors
 import pg, { type PoolClient } from "pg";
 import type { Config } from "../config.js";
+import { surviveLostConnections } from "../db/lost-connection.js";
 import type { WrapValues } from "../items/wrap-spec.js";
 import { writeKeyLog, type KeyLogEntry, type KeyLogRow } from "./key-log.js";
 
@@ -168,7 +169,7 @@ export class KeyringStore {
 
   static connect(url: string, opts: { max?: number } = {}): KeyringStore {
     const pool = new pg.Pool({ connectionString: url, max: opts.max ?? 4, connectionTimeoutMillis: 2000, statement_timeout: 10_000, query_timeout: 12_000 });
-    pool.on("error", () => undefined);
+    surviveLostConnections(pool);
     return new KeyringStore(pool);
   }
 
@@ -704,7 +705,7 @@ export class KeyringStore {
 export class KeyringOwner extends KeyringStore {
   static connectOwner(url: string, opts: { max?: number } = {}): KeyringOwner {
     const pool = new pg.Pool({ connectionString: url, max: opts.max ?? 4, connectionTimeoutMillis: 2000, statement_timeout: 10_000, query_timeout: 12_000 });
-    pool.on("error", () => undefined);
+    surviveLostConnections(pool);
     return new KeyringOwner(pool);
   }
 
