@@ -43,6 +43,16 @@ RUN case "$(dpkg --print-architecture)" in amd64) ort=x64 ;; arm64) ort=arm64 ;;
       && find "$d/linux" -mindepth 1 -maxdepth 1 ! -name "$ort" -exec rm -rf {} + ; \
     done
 
+# PostgreSQL's own dump and restore tools for `witan backup` and `witan load`. They come from the Debian trixie variant of the very image that deploy/compose
+# runs as the database, so they always match its version (scripts/check-compose.test.mjs keeps the two tags together; `pg_dump` refuses a newer server), and
+# trixie is the Debian release of the Node.js image below.
+FROM pgvector/pgvector:0.8.7-pg18-trixie AS pgtools
+RUN mkdir -p /out/bin /out/lib /out/licenses \
+ && cp /usr/lib/postgresql/18/bin/pg_dump /usr/lib/postgresql/18/bin/pg_restore /out/bin/ \
+ && cp -L /usr/lib/*-linux-gnu/libpq.so.5 /out/lib/ \
+ && cp /usr/share/doc/postgresql-client-18/copyright /out/licenses/postgresql-client-18.txt \
+ && cp /usr/share/doc/libpq5/copyright /out/licenses/libpq5.txt
+
 FROM node:26.15.0-slim
 # Set by the release workflow with --build-arg; a local build says so instead of claiming a release.
 ARG WITAN_VERSION=0.0.0-local
@@ -60,12 +70,18 @@ LABEL org.opencontainers.image.title="Witan reference server" \
 # The onnxruntime binary has a telemetry client that uploads when a CA bundle exists; the server also switches it off in process.
 ENV NODE_ENV=production ORT_DISABLE_TELEMETRY=1
 WORKDIR /app
+# The two PostgreSQL tools with their client library; the libraries that one needs are Debian's own packages. Running both here fails the build when one is missing.
+RUN apt-get update && apt-get install -y --no-install-recommends libgssapi-krb5-2 libldap2 && rm -rf /var/lib/apt/lists/*
+COPY --from=pgtools /out/bin /usr/local/bin/
+COPY --from=pgtools /out/lib /usr/local/lib/
+RUN ldconfig && pg_dump --version && pg_restore --version
 COPY --from=build /out /app
 # The embedding model with its licence and attribution next to the weights, and the third-party licence texts (THIRD_PARTY_NOTICES.md names them).
 COPY --from=model /models /opt/witan/models
 COPY deploy/third-party/tokenizers/LICENSE /opt/witan/models/all-MiniLM-L6-v2/LICENSE
 COPY deploy/third-party /opt/witan/licenses
 COPY LICENSE LICENSE-CC-BY-4.0 NOTICE THIRD_PARTY_NOTICES.md /opt/witan/licenses/
+COPY --from=pgtools /out/licenses /opt/witan/licenses/postgresql
 COPY --from=build /licenses/npm-licenses.txt /opt/witan/licenses/
 # The `witan` command (BP-32): the operator commands of the docs run as written, `docker compose exec witan witan audit verify`. A one-line wrapper on PATH,
 # made here as root; the image's package.json keeps its `bin` entry but nothing links it, because the files are copied and not installed.

@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
-// TC-CRYPT-001 (authenticator strings), TC-CRYPT-011 (the second-factor session) and TC-CRYPT-006 (rewrap run, approval run); spec/security/crypto/conformance-cases.md
+// TC-CRYPT-001 (authenticator strings), TC-CRYPT-002, TC-CRYPT-011 (the second-factor session) and TC-CRYPT-006 (rewrap run, approval run); spec/security/crypto/conformance-cases.md
 // sections 1 and 2; REQ-CRYPT-013, 014, 024, 070, 071, 111 items 1, 6, 8, 9, REQ-CRYPT-032 item 1. Built-in directory mode. The strings are the ones the spec lists:
 // each factor the fixture binds for carol and frank, and the secret of the TOTP binding erin starts and leaves unconfirmed. Grep searches each byte value as raw
 // bytes, hex in either case, base64, base64url without padding and base32 in either case with and without padding (`grep.ts`). Not built here (they need slice 3 or
 // BP-27): the audit log in TC-CRYPT-011's collection, and the admin reset step.
 import { createHash } from "node:crypto";
 import { afterAll, afterEach, beforeAll, describe, expect, it, beforeEach } from "vitest";
-import { grep } from "../grep.js";
+import { canary, directoryStrings, FIXTURE_DIRECTORY } from "../fixture.js";
+import { grep, grepDirectory } from "../grep.js";
 import type { Browser } from "../pages.js";
 import { otpauthUris } from "../totp.js";
 import { confirmOnPage, propose, rejectOnPage, stateOf, stepUpAccepted, uniq, withdraw } from "./approval-support.js";
@@ -86,6 +87,28 @@ export function cryptAuthnCases(w: World): void {
         expect(grep(target, strings), `${label}: none of the authenticator strings`).toEqual([]);
       }
       expect(d.keyring.length, "control: the keyring dump is not empty").toBeGreaterThan(1000);
+    });
+
+    it("TC-CRYPT-002 no plaintext in backups", { timeout: 300_000 }, async () => {
+      // REQ-CRYPT-012, 060. `witan backup` is the only backup the server makes. The canaries, the directory strings (alice has no display name or email in the fixture, so
+      // her identity string is her account name) and the authenticator strings are searched in both files without the backup key, and again in what the key opens.
+      await acc.startTotp((await acc.pageSession("erin")).browser, "erin");
+      const canaries = ["PA", "PB", "F1", "SA1", "ORG1", "PF"].flatMap((k) => [canary(k).title, canary(k).body]);
+      const strings = [...canaries, ...(await authenticatorStrings())];
+      const accounts = [...new Set([...FIXTURE_DIRECTORY.users.map((u) => u.username), "conformance-setup-admin", ...a.accountNames()])];
+      const dir = directoryStrings(accounts, FIXTURE_DIRECTORY.groups.map((g) => g.name));
+      const b = await a.backup();
+      for (const [name, f] of [["item store backup", b.items], ["keyring backup", b.keyring]] as const) {
+        expect(f.sealed.subarray(0, 22).toString(), `${name}: the file is an age file`).toBe("age-encryption.org/v1\n");
+        expect(grep(f.sealed, strings), `${name}, sealed`).toEqual([]);
+        expect(grep(f.dump, strings), `${name}, opened`).toEqual([]);
+        expect(grep(Buffer.from(f.sql), strings), `${name}, as SQL`).toEqual([]);
+        // The directory strings are searched in the uncompressed text only: most are shorter than 8 bytes, and encrypted or compressed bytes hold short strings by chance.
+        expect(grepDirectory(Buffer.from(f.sql), dir), `${name}, as SQL: directory strings`).toEqual([]);
+      }
+      expect(b.items.sql, "no search projection data and no read log entries").not.toMatch(/^(COPY|INSERT INTO) "?(search|readlog)"?\./m);
+      expect(b.items.sql.includes(w.scope("S-fin")), "control: the opened item store backup holds class M fields").toBe(true);
+      expect(b.keyring.sql.length, "control: the opened keyring backup is not empty").toBeGreaterThan(1000);
     });
 
     it("TC-CRYPT-011 second-factor session: no authenticator string, otpauth URI or token in any log", { timeout: 600_000 }, async () => {
