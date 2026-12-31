@@ -2,6 +2,7 @@
 // Copyright 2026 The Witan Authors
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import type { Pdp } from "../../src/authz/pdp.js";
+import { wholeForms } from "../../src/search/projection.js";
 import { search, SearchUnavailable, type SearchRequest } from "../../src/search/query.js";
 import { startSearchEnv, type SearchEnv } from "../helpers/search.js";
 
@@ -101,11 +102,28 @@ describe("search: filtering before ranking", () => {
   it("counts a word once for each time it is written, joined by a sign or not, so joining words does not change the rank", async () => {
     const rank = async (title: string) => {
       const id = await e.put({ scope: org(), kind: "org", writer: e.w.carol, title, content: "x" });
-      return (await e.k.db.pool.query<{ r: number }>("select ts_rank_cd(tsv, to_tsquery('simple', 'brakes | gears')) as r from search.entries where version_id = $1", [id])).rows[0]?.r;
+      return (await e.k.db.pool.query<{ r: number }>("select ts_rank(tsv, to_tsquery('simple', 'brakes | gears')) as r from search.entries where version_id = $1", [id])).rows[0]?.r;
     };
     const apart = await rank("brakes gears gears");
     expect(await rank("brakes/gears gears")).toBe(apart);
     expect(await rank("brakes-gears gears")).toBe(apart);
+  });
+
+  // #190, review R1: the parts of an address are words of their own now, and a rank that adds up every occurrence put a list of other people's addresses first.
+  it.each([
+    ["anna.smith@example.com", (n: string) => `${n}@example.com`],
+    ["who is anna.smith@example.com", (n: string) => `${n}@example.com`],
+    ["https://shop.example.com/bikes/orders", (n: string) => `https://shop.example.com/bikes/${n}`],
+  ])("a search for %j puts the note that holds that address before notes with several others", async (query, address) => {
+    const typed = query.split(" ").at(-1) as string;
+    const right = await e.put({ scope: org(), kind: "org", writer: e.w.carol, title: "Contact for the yearly order", content: `Use this one: ${typed}.` });
+    const others = ["tom.baker", "lena.fox", "omar.diaz", "ines.roy", "piet.maes", "sara.lind"];
+    for (let i = 0; i < 4; i++) await e.put({ scope: org(), kind: "org", writer: e.w.carol, title: `Team list ${i}`, content: others.map((n) => address(`${n}${i}`)).join("\n") });
+    expect((await run(e.w.bob, { query })).ids[0]).toBe(right);
+  });
+
+  it("takes addresses and codes as whole forms, and not two words that a sign joins in ordinary writing", () => {
+    expect(wholeForms("Don't and/or e.g. follow-up: <https://shop.io/>, anna@x.io. AB-1234 (v1.2) brakes/gears")).toEqual(["shop.io", "anna@x.io", "ab-1234", "v1.2"]);
   });
 
   it("a projection row cannot widen the result: a withheld version, a missing version and another person's private note stay out", async () => {

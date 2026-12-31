@@ -27,7 +27,7 @@ export function vectorLiteral(v: readonly number[]): string {
  * rebuild must never fail because of it. The cap is far above the longest title and content `brain_remember` accepts (16,384 code points), so today
  * it changes nothing; it holds if that limit is raised. The embedder always gets the whole text.
  */
-export const KEYWORD_TEXT_CAP = 100_000;
+export const KEYWORD_TEXT_CAP = 50_000;
 /**
  * PostgreSQL text cannot hold U+0000, and a note may carry one (the schema allows any code point), so the keyword index sees a space in its place.
  * Every path that feeds the keyword index goes through here: the write and the rebuild. The stored text is not touched.
@@ -41,14 +41,34 @@ export const keywordText = (text: string): string => {
 export const wordsIn = (text: string): string[] => text.match(/[\p{L}\p{N}]+/gu) ?? [];
 
 /**
- * The keyword index of one version, from the parameters of `tsvParams` (#190). PostgreSQL's parser keeps some signs inside a word ("brakes/gears" is one file
- * name to it), so the words are cut first, and each one counts as often as it is written. The parser's own forms of the whole text are added without positions:
- * they can be matched and take no part in the rank.
+ * The addresses and codes of a text or a search, as written: a piece of three words or more, one of two or more with a digit ("AB-1234"), or a domain
+ * name. So "don't", "and/or" and "e.g." are not among them. Signs at its ends and the scheme of an address are left out, so the full stop after a web
+ * address does not make it another one (the database's parser keeps that stop).
  */
-const tsvSql = (words: string, text: string): string => `to_tsvector('simple', ${words}) || strip(to_tsvector('simple', ${text}))`;
-const tsvParams = (text: string): [words: string, text: string] => {
+export const wholeForms = (text: string): string[] => {
+  const forms = text
+    .toLowerCase()
+    .split(/[\s<>()[\]{}"'`|,;*]+/u)
+    .map((piece) => (/[\p{L}\p{N}](?:.*[\p{L}\p{N}])?/su.exec(piece)?.[0] ?? "").replace(/^(?:[a-z][a-z0-9+.-]*:\/\/|mailto:)/, ""))
+    .filter((form) => {
+      const words = wordsIn(form).length;
+      const marked = words > 2 || (words === 2 && (/\p{N}/u.test(form) || /\p{L}{2}\.\p{L}{2}/u.test(form)));
+      // The database refuses a longer word in a tsvector.
+      return marked && Buffer.byteLength(form) <= 2000;
+    });
+  return [...new Set(forms)];
+};
+
+/**
+ * The keyword index of one version, from the parameters of `tsvParams` (#190). PostgreSQL's parser keeps some signs inside a word ("brakes/gears" is one file
+ * name to it), so the words are cut first, and each one counts as often as it is written. Added without positions, to be matched and not counted: the
+ * parser's own forms of the whole text, and the pieces of `wholeForms`, by which a search for a whole address finds the version that holds it.
+ */
+export const tsvSql = (words: string, text: string, forms: string): string =>
+  `to_tsvector('simple', ${words}) || strip(to_tsvector('simple', ${text})) || array_to_tsvector(string_to_array(${forms}, ' '))`;
+export const tsvParams = (text: string): [words: string, text: string, forms: string] => {
   const kept = keywordText(text);
-  return [wordsIn(kept).join(" "), kept];
+  return [wordsIn(kept).join(" "), kept, wholeForms(kept).join(" ")];
 };
 
 /**
@@ -59,7 +79,7 @@ export const projectionId = (modelId: string): string => `${modelId}#words-2`;
 
 /** Adds the projection row of one version: on the request's transaction at write time, so the item and its row commit or roll back together. */
 export async function index(db: Db, versionId: string, text: string, vector: readonly number[]): Promise<void> {
-  await db.query(`insert into search.entries (version_id, tsv, embedding) values ($1, ${tsvSql("$2", "$3")}, $4::vector)`, [versionId, ...tsvParams(text), vectorLiteral(vector)]);
+  await db.query(`insert into search.entries (version_id, tsv, embedding) values ($1, ${tsvSql("$2", "$3", "$4")}, $5::vector)`, [versionId, ...tsvParams(text), vectorLiteral(vector)]);
 }
 
 /** Removes the projection row of one version (the indexer role or the owner; the app role cannot). */
@@ -155,11 +175,12 @@ export function createProjection(d: ProjectionDeps): Projection {
         if (ok.length > 0) {
           const vectors = await d.embedder.embed(ok.map((o) => o.text));
           if (vectors.length !== ok.length) throw new Error("the embedder returned a different number of vectors");
+          const params = ok.map((o) => tsvParams(o.text));
           await d.indexer.query(
             `insert into search.entries (version_id, tsv, embedding)
-             select id, ${tsvSql("w", "t")}, v::vector from unnest($1::text[], $2::text[], $3::text[], $4::text[]) as x(id, w, t, v)
+             select id, ${tsvSql("w", "t", "f")}, v::vector from unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::text[]) as x(id, w, t, f, v)
              on conflict (version_id) do nothing`,
-            [ok.map((o) => o.id), ok.map((o) => tsvParams(o.text)[0]), ok.map((o) => keywordText(o.text)), vectors.map(vectorLiteral)],
+            [ok.map((o) => o.id), params.map((p) => p[0]), params.map((p) => p[1]), params.map((p) => p[2]), vectors.map(vectorLiteral)],
           );
         }
       }

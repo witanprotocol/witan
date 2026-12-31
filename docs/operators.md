@@ -205,7 +205,7 @@ Volume snapshots and copies of whole WAL files (`pg_basebackup -X fetch`) taken 
 
 ## The search index after an upgrade
 
-The server keeps each word of an item in its search index, also a word joined to another by a sign ("brakes/gears", an e-mail address, a web address). An index built by a release without this is rebuilt once, by the server itself, on the first start of a release that has it. You do not run a command. Until the rebuild has finished, `brain_search` answers `unavailable`; with a remote embedding provider the rebuild sends it the text of every item again. A release from before the change that starts again on the new index rebuilds it too, with the same pause.
+The server keeps each word of an item in its search index, also a word joined to another by a sign ("brakes/gears", an e-mail address, a web address). You do not run a command to get this: the server builds the index again at every start, and after an upgrade from a release without this the first start does it too. Until a build has finished, `brain_search` answers `unavailable`; with a remote embedding provider each build sends it the text of every item. Stop every server of the old release before you start the new one: two releases on one database keep rebuilding each other's index, and an item written by the old one can be missing words while search says it is ready.
 
 ## Replicated PostgreSQL
 

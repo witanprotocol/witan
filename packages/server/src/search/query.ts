@@ -12,13 +12,16 @@
 // THE MATCHING RULE of slice 2a: every version the caller may see that has a projection row is a candidate and a match (REQ-RET-012 lets a vector
 // ranker treat every candidate as a match). The keyword half ranks those whose text holds at least one word of the query; the rest are ranked by
 // the vector half alone. Nothing is dropped for lacking a keyword.
+// A version that holds an address or a code of the query as written ("anna.smith@example.com", "AB-1234"; `wholeForms`) comes before every version that
+// does not: its score is above anything the two ranks can add up to. The keyword rank is `ts_rank`, in which a word counts for less each time it is
+// repeated, so the parts that many addresses share do not outweigh the words a version lacks (#190).
 import type { RequestCtx } from "../authz/context.js";
 import { checkVersions } from "../authz/pep.js";
 import type { Permit } from "../authz/permit.js";
 import type { Position } from "./cursor.js";
 import { canonicalScopeIds } from "./cursor.js";
 import type { Embedder } from "./embedder.js";
-import { readiness, vectorLiteral, wordsIn } from "./projection.js";
+import { readiness, vectorLiteral, wholeForms, wordsIn } from "./projection.js";
 
 /** The search cannot answer for reasons that depend on the request context only: the projection, the embedder or the database (REQ-RET-004). */
 export class SearchUnavailable extends Error {
@@ -73,11 +76,12 @@ with candidates as (
 ), vec as (
   select version_id, row_number() over (order by embedding <=> $5::vector, version_id collate "C") as r from candidates
 ), kw as (
-  select c.version_id, row_number() over (order by ts_rank_cd(c.tsv, q.tsq) desc, c.version_id collate "C") as r
+  select c.version_id, row_number() over (order by ts_rank(c.tsv, q.tsq) desc, c.version_id collate "C") as r,
+         tsvector_to_array(c.tsv) && $10::text[] as whole
     from candidates c, (select to_tsquery('simple', $6::text) as tsq) q
    where $6::text is not null and c.tsv @@ q.tsq
 ), fused as (
-  select vec.version_id, (1000000000 / (60 + vec.r)) + coalesce(1000000000 / (60 + kw.r), 0) as score
+  select vec.version_id, (1000000000 / (60 + vec.r)) + coalesce(1000000000 / (60 + kw.r), 0) + case when kw.whole then 1000000000 else 0 end as score
     from vec left join kw using (version_id)
 )
 select version_id, score::text as score from fused
@@ -123,6 +127,7 @@ export async function search(ctx: RequestCtx, deps: SearchDeps, req: SearchReque
       req.after?.score ?? null,
       req.after?.versionId ?? null,
       req.limit + 1,
+      wholeForms(req.query).slice(0, 32),
     ]));
   } catch (e) {
     // pgvector refuses to compare vectors of two sizes. The projection then holds a size other than the query's (the column has no fixed size, and the
