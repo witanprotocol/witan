@@ -816,7 +816,7 @@ export const ALERT_KIND: Record<string, { short: string; text: (subject: string,
   },
   item: {
     short: "stored note could not be opened",
-    text: () => "A stored note could not be opened. It is hidden from everyone until this is fixed. The person who runs the server can find which note with the command line.",
+    text: () => "A stored note could not be opened. It is hidden from everyone until this is fixed. The person who runs the server can find out which note it is with the command \"witan alerts\".",
   },
   status_scope: {
     short: "note in a state that is not allowed",
