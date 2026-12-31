@@ -1216,10 +1216,13 @@ export class HttpAdapter implements ServerAdapter {
     // In this deployment's own server container (D8 for TC-AUD-007).
     const c = this.container("WITAN_CONFORMANCE_APP_CONTAINER");
     try {
-      const { stdout, stderr } = await run("docker", ["exec", c, "node", `dist/cli/${tool}.js`, ...args]);
+      // `witan read-audit` prints one line for each read of the whole run, more than the 1 MiB that execFile allows by default.
+      const { stdout, stderr } = await run("docker", ["exec", c, "node", `dist/cli/${tool}.js`, ...args], { maxBuffer: 256 * 1024 * 1024 });
       return { code: 0, stdout, stderr };
     } catch (e) {
-      const x = e as { code?: number; stdout?: string; stderr?: string };
+      const x = e as { code?: number | string; stdout?: string; stderr?: string };
+      // Output cut by the harness itself is not an answer of the command.
+      if (x.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") throw e;
       return { code: typeof x.code === "number" ? x.code : 1, stdout: x.stdout ?? "", stderr: x.stderr ?? "" };
     }
   }

@@ -284,7 +284,14 @@ export function crypt2bCases(w: World): void {
     }
     const command = async (...args: string[]): Promise<{ code: number; text: string; lines: ReadLine[] }> => {
       const r = await a.operator("witan", ["read-audit", ...args]);
-      return { code: r.code, text: r.stdout, lines: r.stdout.split("\n").filter((l) => l !== "").map((l) => JSON.parse(l) as ReadLine) };
+      const parsed = (l: string): ReadLine => {
+        try {
+          return JSON.parse(l) as ReadLine;
+        } catch (e) {
+          throw new Error(`witan read-audit wrote a line that is not JSON; exit code ${String(r.code)}, ${String(Buffer.byteLength(r.stdout))} bytes on stdout`, { cause: e });
+        }
+      };
+      return { code: r.code, text: r.stdout, lines: r.stdout.split("\n").filter((l) => l !== "").map(parsed) };
     };
     /** The two records of run (a), for run (b). */
     let kept: { ids: string[]; keyIds: string[] } | undefined;
