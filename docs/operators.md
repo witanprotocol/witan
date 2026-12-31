@@ -305,7 +305,9 @@ A restore from an older backup also undoes every change made after that backup. 
 
 **"Witan could not finish this" on the delete page:** the server was busy, or too many notes were built on the note. When the link still shows the note, nothing was changed. The log says where it stopped. "delete of a shared note did not finish" says how many notes it had to hide and send back, or "number not known" when it ended before the list was complete; a line "delete confirm unavailable" follows it. "delete page unavailable" means that already the page could not be made. A line that ends in `time_limit`, `db_57014`, `db_25P03` or `db_25P04` means that it took too long.
 
-What takes long is a chain of notes in which each one was built on the one before it, much more than many notes built on the same one. On a laptop a chain of 5000 took 12 seconds, and one of 10000 could not be deleted: trying again does not help then. In that case let a steward first delete a note about halfway along the chain. The notes after it are hidden by that, and the next delete passes over them.
+What takes long is a chain of notes in which each one was built on the one before it, much more than many notes built on the same one. On a laptop a chain of 1500 took 6 seconds, one of 2000 took 9 seconds or did not finish, and one of 3000 did not finish: trying again does not help then. In that case let a steward first delete a note about halfway along the chain, or nearer to its end when that does not finish either. The notes after it are hidden by that, and the next delete passes over them.
+
+While a large delete runs, other changes can wait for it, and some can be answered with "unavailable" for a few seconds. Reading goes on. Trying again after the delete works.
 
 **A keyring that was damaged or incomplete for a time.** Notes that were withdrawn, rejected or sent back in that time can stay unreadable after you put the right keyring back. Their text and their keys are still there. Do not delete them: a later release of `witan restore` makes them readable again.
 
