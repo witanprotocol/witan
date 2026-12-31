@@ -154,7 +154,9 @@ docker compose -f deploy/compose/compose.yaml exec witan witan alerts
 
 If the server does not run, use `run --rm --no-deps witan witan alerts` instead of `exec witan witan alerts`, with the database started. The command changes nothing. It lists every stored alert with its kind, the times it first and last happened, and how often. For a note (a kind that starts with `item_`, and `status_scope`) it adds the version ID and the data key ID, never a title, a place or a person. "No stored note has this ID now" means that the row is gone or that its ID was changed. An alert stays in the list for 90 days after it last happened, also when its cause is gone, and it happens again only when something tries to open the note.
 
-The note stays hidden from everyone, and the other notes are not affected. Do not repair the row by hand. The way back is a restore from a backup made before the damage, and that takes the whole brain back to that time (see "Backups"); the damage can be older than the first time in the list. Keep the output to yourself: it says which note is damaged, and that is not for every admin to know.
+**An alert alone is no reason to restore.** The cause can be gone, and alerts from before a backup come back with it. First ask somebody who may read the note to open it. If it opens, there is nothing to do. If it does not, and the last time in the list moves on, the note is damaged.
+
+A damaged note stays hidden from everyone, and the other notes are not affected. Do not repair the row by hand. The way back is a restore from a backup made before the damage, and that takes the whole brain back to that time (see "Backups"); the damage can be older than the first time in the list. Keep the output to yourself: it says which note is damaged, and that is not for every admin to know.
 
 **Drafts.** What an admin typed before a step-up is kept in the server's memory only, for 30 minutes. A restart loses it, and it may end up in a core dump or in swap; turn off core dumps for the server process and use encrypted swap where you can.
 
