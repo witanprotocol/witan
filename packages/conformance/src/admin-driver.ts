@@ -80,7 +80,7 @@ const WORDS = {
   invalid: /There is a problem/i,
   refused: /Nothing was changed\./i,
   // The warning step before a save (REQ-ADM-042, the last-factor warning): the page asks again and has saved nothing.
-  confirm: /access to every shared scope\?|No administrator would have a working second factor/i,
+  confirm: /access to shared scopes\?|No administrator would have a working second factor/i,
 };
 
 /** The classes of REQ-SEC-082 items 2 and 3 and the results of an admin POST, decided from the page alone. */

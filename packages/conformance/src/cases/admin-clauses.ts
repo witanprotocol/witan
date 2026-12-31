@@ -334,11 +334,11 @@ export function adminClauseCases(w: World): void {
       ];
       for (const [t, base] of tries) expect(keyForm(t), `control: ${JSON.stringify(t)} has the key form of ${JSON.stringify(base)}`).toBe(keyForm(base));
       const d = await S.fresh("dave");
-      // The create page issues a form token each time it is loaded and dave's session is touched: those two tables are left out of the comparison. "The keyring
+      // The create page issues a form token each time it is loaded and dave's session is touched: those two tables are left out of the comparison, as are the counts of tool calls, which the server saves every few seconds. "The keyring
       // gains no entry" is read as the seam and first-run setup paths read it (crypt-034.ts, crypt-034-setup.ts): no built-in lookup entry.
       const snap = async (): Promise<{ item: string; keyring: string }> => {
         const x = await a.dumps();
-        return { item: withoutTable(x.itemStore, "admin_forms", "page_sessions").toString("latin1"), keyring: (await a.sql("keyring", "select count(*) from builtin_lookup")).trim() };
+        return { item: withoutTable(x.itemStore, "admin_forms", "page_sessions", "tool_call_counts").toString("latin1"), keyring: (await a.sql("keyring", "select count(*) from builtin_lookup")).trim() };
       };
       const before = await snap();
       const m = await S.mark();

@@ -6,6 +6,7 @@
 import type { Pool } from "pg";
 import { establishContext, ContextRejected, failureClass, type ContextDeps, type Needs, type RequestCtx } from "../authz/context.js";
 import { checkVersions } from "../authz/pep.js";
+import type { Permit } from "../authz/permit.js";
 import type { Audit } from "../audit/index.js";
 import type { Clock } from "../clock.js";
 import type { Config } from "../config.js";
@@ -13,8 +14,8 @@ import type { TransitionDeps } from "../items/transition.js";
 import type { KeyService } from "../crypto/key-service.js";
 import { makeIntegrityReporter } from "../items/integrity.js";
 import { raiseAlert } from "../alerts/raise.js";
-import { openScopeNames, wrapsAuthenticate, type IntegrityReason, type ItemBody, type OpenContext } from "../items/sealing.js";
-import { loadSealedRows, type SealedRow, type VersionLinks, type VersionMeta } from "../items/store.js";
+import { openScopeNames, openVersions, wrapsAuthenticate, type IntegrityReason, type ItemBody, type OpenContext } from "../items/sealing.js";
+import { loadSealedRows, loadVersionLinks, loadVersionMeta, type SealedRow, type VersionLinks, type VersionMeta } from "../items/store.js";
 import type { TokenContext } from "../oauth/tokens.js";
 import type { Embedder } from "../search/embedder.js";
 import type { SearchAlarm } from "../search/query.js";
@@ -157,4 +158,25 @@ export async function renderItems(ctx: RequestCtx, d: ToolDeps, items: readonly 
       labels: d.labels,
     }),
   );
+}
+
+/** The wire items of these permitted versions, in the same order. One that fails its integrity checks, or that cannot be shown, is left out. */
+export async function openItems(ctx: RequestCtx, d: ToolDeps, permits: readonly Permit[]): Promise<Array<{ permit: Permit; item: WireItem }>> {
+  const opened = await openVersions(permits, { keys: d.keys, ring: d.ring, audit: ctx.audit, loadRows: rowsOf(d, ctx), report: reporterOf(d, ctx), unchanged: unchangedOf(d) });
+  const shown = permits.filter((p) => opened.opened.has(p.id));
+  const ids = shown.map((p) => p.id);
+  const metas = new Map((await loadVersionMeta(ctx.client, ids)).map((m) => [m.id, m]));
+  const links = await loadVersionLinks(ctx.client, ids);
+  const prepared: Array<{ permit: Permit; item: Prepared }> = [];
+  for (const permit of shown) {
+    const meta = metas.get(permit.id);
+    const body = opened.opened.get(permit.id);
+    const l = links.get(permit.id);
+    if (meta && body && l) prepared.push({ permit, item: { meta, body, links: l } });
+  }
+  const rendered = await renderItems(ctx, d, prepared.map((p) => p.item));
+  return prepared.flatMap((p, i) => {
+    const item = rendered[i];
+    return item ? [{ permit: p.permit, item }] : [];
+  });
 }

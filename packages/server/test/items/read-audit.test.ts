@@ -108,6 +108,14 @@ describe("the read audit", () => {
       expect(await records()).toMatchObject([{ person: a.e.w.alice, agent: agRef, versions: [{ id, shown: "content" }] }]);
     });
 
+    it("brain_list_pending: the versions of the page, not the one after it", async () => {
+      const id = await a.proposal();
+      await pool().query("update item_versions set created_at = created_at - interval '1 minute' where id = $1", [id]);
+      await a.proposal({ title: "Second" });
+      expect((await a.e.call("brain_list_pending", { limit: 1 }, { person: a.e.w.alice })).isError).toBe(false);
+      expect(await records()).toMatchObject([{ person: a.e.w.alice, agent: agRef, versions: [{ id, shown: "content" }] }]);
+    });
+
     it("brain_reject: the version it returns; one it refuses to open is not recorded", async () => {
       const id = await a.proposal();
       expect((await reject(id)).isError).toBe(false);

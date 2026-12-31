@@ -6,6 +6,9 @@ import { defaultLookup, resolvePublicAddress, UnsafeTarget, type Lookup } from "
 export const CIMD_MAX_BYTES = 64 * 1024;
 export const CIMD_TIMEOUT_MS = 5000;
 
+/** The longest client ID URL (REQ-SEC-005): it is stored with every note and every record that names the agent. */
+export const CLIENT_ID_URL_MAX = 512;
+
 /** The limit of a client's display name, in Unicode code points (REQ-PRIN-034 item 1). */
 export const CLIENT_NAME_MAX = 200;
 
@@ -125,11 +128,11 @@ function parseDocument(url: URL, body: Buffer): ClientMetadata {
 }
 
 /**
- * client_id URL shape: https, normalised, a path other than the root, no userinfo, no fragment.
+ * client_id URL shape: at most CLIENT_ID_URL_MAX characters, https, normalised, a path other than the root, no userinfo, no fragment.
  * The fragment test uses the raw string because URL.href drops an empty "#".
  */
 export function isValidClientIdUrl(clientId: string): boolean {
-  if (!URL.canParse(clientId)) return false;
+  if (clientId.length > CLIENT_ID_URL_MAX || !URL.canParse(clientId)) return false;
   const u = new URL(clientId);
   return (
     u.protocol === "https:" &&

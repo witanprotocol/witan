@@ -406,6 +406,21 @@ describe("the Brain pages", () => {
       expect(await found("' | !! & :* \\")).toEqual([]);
     });
 
+    it("finds every word that a sign joins to another one, and puts the note with the searched address first (#190)", async () => {
+      const [rack, season] = ["Front/rear light rules", "Opening in the winter/spring season"];
+      await shared(w().scopes.fin, rack, w().carol, "Pick up/drop off at the side door. Check brakes/gears. Invoice INV-2026/0042.");
+      await shared(w().scopes.fin, season, w().carol, "Bring a coat/gloves. Ask sales/support.");
+      await shared(w().scopes.fin, "Order form", w().carol, "It is at https://shop.example.com/bikes/orders.");
+      await shared(w().scopes.fin, "Links", w().carol, "https https shop.example.com/bikes shop.example.com/orders orders.example.com/shop bikes.example.com/orders");
+      const found = async (q: string) => {
+        await later(1);
+        return [...(await search(alice, { q })).body.matchAll(/<li><h2><a[^>]*><span class="written">([^<]*)/g)].map((m) => m[1]);
+      };
+      for (const q of ["front", "rear", "front/rear", "drop", "brakes", "gears", "0042", "INV-2026/0042"]) expect(await found(q), q).toEqual([rack]);
+      for (const q of ["winter", "spring", "coat", "gloves", "support"]) expect(await found(q), q).toEqual([season]);
+      for (const q of ["https://shop.example.com/bikes/orders", "shop.example.com/bikes/orders"]) expect(await found(q), q).toEqual(["Order form", "Links"]);
+    });
+
     it("takes the text from its own form alone, and puts it in no address and no log", async () => {
       await shared(w().scopes.fin, "Price list", w().carol, "zebra");
       const [typed, forged] = [await get(alice, "/brain/search?q=zebra"), await alice.req("POST", "/brain/search", { csrf: "x", q: "zebra" }, own)];

@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Pdp } from "../../src/authz/pdp.js";
+import { wholeForms } from "../../src/search/projection.js";
 import { search, SearchUnavailable, type SearchRequest } from "../../src/search/query.js";
 import { startSearchEnv, type SearchEnv } from "../helpers/search.js";
 
@@ -80,6 +81,83 @@ describe("search: filtering before ranking", () => {
     expect(r.ids).toEqual([withWord, near, far]);
     // A query with no word at all still returns what is visible.
     expect((await run(e.w.bob, { query: "???" })).ids.sort()).toEqual([withWord, near, far].sort());
+  });
+
+  // #190: the database's parser keeps some signs inside a word ("brakes/gears" is one file name to it), and the query is cut at every sign.
+  it.each([
+    ["Check brakes/gears", ["brakes", "gears"]],
+    ["Invoice INV-2026/0042", ["inv", "2026", "0042"]],
+    ["Release v1.2.3 on 2026-12-31", ["v1", "2", "3", "2026", "12", "31"]],
+    ["Ask anna.smith@example.co.uk", ["anna", "smith", "example", "co", "uk"]],
+    ["See https://shop.example.com/bikes/disc-brakes?size=29#top", ["shop", "example", "com", "bikes", "disc", "brakes", "size", "29", "top"]],
+    ["Order AB-1234 at 19.95 from <parts> by 9/11", ["ab", "1234", "19", "95", "parts", "9", "11"]],
+  ])("holds every word of %j on its own, and still the whole form", async (title, words) => {
+    const id = await e.put({ scope: org(), kind: "org", writer: e.w.carol, title, content: "x" });
+    const holds = async (fn: "to_tsquery" | "plainto_tsquery", q: string) =>
+      (await e.k.db.pool.query<{ hit: boolean }>(`select tsv @@ ${fn}('simple', $2) as hit from search.entries where version_id = $1`, [id, q])).rows[0]?.hit;
+    for (const w of words) expect(await holds("to_tsquery", `'${w}'`), w).toBe(true);
+    expect(await holds("plainto_tsquery", title)).toBe(true); // the database's own forms of the text
+  });
+
+  it("counts a word once for each time it is written, joined by a sign or not, so joining words does not change the rank", async () => {
+    const rank = async (title: string) => {
+      const id = await e.put({ scope: org(), kind: "org", writer: e.w.carol, title, content: "x" });
+      return (await e.k.db.pool.query<{ r: number }>("select ts_rank(tsv, to_tsquery('simple', 'brakes | gears')) as r from search.entries where version_id = $1", [id])).rows[0]?.r;
+    };
+    const apart = await rank("brakes gears gears");
+    expect(await rank("brakes/gears gears")).toBe(apart);
+    expect(await rank("brakes-gears gears")).toBe(apart);
+  });
+
+  // #190, review R1: the parts of an address are words of their own now, and a rank that adds up every occurrence put a list of other people's addresses first.
+  it.each([
+    ["anna.smith@example.com", (n: string) => `${n}@example.com`],
+    ["who is anna.smith@example.com", (n: string) => `${n}@example.com`],
+    ["https://shop.example.com/bikes/orders", (n: string) => `https://shop.example.com/bikes/${n}`],
+  ])("a search for %j puts the note that holds that address before notes with several others", async (query, address) => {
+    const typed = query.split(" ").at(-1) as string;
+    const right = await e.put({ scope: org(), kind: "org", writer: e.w.carol, title: "Contact for the yearly order", content: `Use this one: ${typed}.` });
+    const others = ["tom.baker", "lena.fox", "omar.diaz", "ines.roy", "piet.maes", "sara.lind"];
+    for (let i = 0; i < 4; i++) await e.put({ scope: org(), kind: "org", writer: e.w.carol, title: `Team list ${i}`, content: others.map((n) => address(`${n}${i}`)).join("\n") });
+    expect((await run(e.w.bob, { query })).ids[0]).toBe(right);
+  });
+
+  it("takes addresses and codes as whole forms, and not two words that a sign joins in ordinary writing", () => {
+    expect(wholeForms("Don't and/or e.g. follow-up: <https://shop.io/>, anna@x.io. AB-1234 (v1.2) brakes/gears")).toEqual(["shop.io", "anna@x.io", "ab-1234", "v1.2"]);
+    // Three words or more joined by hyphens alone are ordinary writing too (review R6).
+    expect(wholeForms("up-to-date step-by-step a-t-il PO-2026-0042 INV-2026/0042 v1.2.3 disc-brakes.example.com")).toEqual(["po-2026-0042", "inv-2026/0042", "v1.2.3", "disc-brakes.example.com"]);
+    // The same with the curly apostrophe and the other dashes that phones and word processors type.
+    expect(wholeForms("c’est-à-dire don’t-know-how Mon–Tue–Wed up‑to‑date PO‑2026‑0042 anna-maria.smith@x.io")).toEqual(["po‑2026‑0042", "anna-maria.smith@x.io"]);
+  });
+
+  // Review R5: a planner that expects few rows joined the keyword half again for every version, so the time grew with the square of their number.
+  it("computes each half of the rank once, also when the database has no statistics and expects few of them", async () => {
+    await e.bulk(300, { scope: org(), kind: "org", writer: e.w.carol, text: (i) => `car note number ${i}` });
+    const ctx = await e.ctxFor(e.w.bob);
+    try {
+      const sent = vi.spyOn(ctx.client, "query");
+      await search(ctx, e.deps, { query: "car", limit: 10, scopeIds: null, after: null });
+      const [sql, params] = sent.mock.calls.find(([q]) => String(q).includes("kw as")) as unknown as [string, unknown[]];
+      sent.mockRestore();
+      // The plan a planner without good estimates may choose, whatever autovacuum has collected by now.
+      await ctx.client.query("set local enable_hashjoin = off");
+      await ctx.client.query("set local enable_mergejoin = off");
+      const plan = (await ctx.client.query<{ "QUERY PLAN": unknown }>(`explain (analyze, format json) ${sql}`, params)).rows[0]?.["QUERY PLAN"];
+      const loops: unknown[] = [];
+      JSON.stringify(plan, (_key, node) => {
+        if (node?.["Node Type"] === "WindowAgg") loops.push(node["Actual Loops"]);
+        return node;
+      });
+      // The third is how rare each word is, for a search of the Brain pages; a tool does not ask for it.
+      expect(loops).toEqual([1, 1, 0]);
+    } finally {
+      await ctx.abort();
+    }
+  });
+
+  it("answers a search with U+0000 inside an address", async () => {
+    const id = await e.put({ scope: org(), kind: "org", writer: e.w.carol, title: "Contact", content: "anna.smith@example.com" });
+    expect((await run(e.w.bob, { query: "anna.smith\u0000@example.com" })).ids).toEqual([id]);
   });
 
   it("a projection row cannot widen the result: a withheld version, a missing version and another person's private note stay out", async () => {

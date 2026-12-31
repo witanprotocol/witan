@@ -6,19 +6,23 @@
 //  - both the vector ranking and the keyword ranking are computed over that one filtered set, with no LIMIT on either half, so no hidden version
 //    can sit in either half's top ranks, change a rank, or fill a page;
 //  - reciprocal rank fusion of the two ranks orders the result, ties by version ID in code point order;
+//  - the keyword half is materialized: a planner that expects few rows would otherwise compute it again for every version (#190);
 //  - the cursor's keyset applies only in the outer query, after fusion, so every page ranks the same filtered set; only the outer query has a LIMIT.
 // No approximate vector index and no corpus-wide statistics: whether a version matches is a function of the query and that version alone.
 //
 // THE MATCHING RULE of slice 2a: every version the caller may see that has a projection row is a candidate and a match (REQ-RET-012 lets a vector
 // ranker treat every candidate as a match). The keyword half ranks those whose text holds at least one word of the query; the rest are ranked by
 // the vector half alone. Nothing is dropped for lacking a keyword.
+// A version that holds an address or a code of the query as written ("anna.smith@example.com", "AB-1234"; `wholeForms`) comes before every version that
+// does not: its score is above anything the two ranks can add up to. The keyword rank is `ts_rank`, in which a word counts for less each time it is
+// repeated, so the parts that many addresses share do not outweigh the words a version lacks (#190).
 import type { RequestCtx } from "../authz/context.js";
 import { checkVersions } from "../authz/pep.js";
 import type { Permit } from "../authz/permit.js";
 import type { Position } from "./cursor.js";
 import { canonicalScopeIds } from "./cursor.js";
 import type { Embedder } from "./embedder.js";
-import { readiness, vectorLiteral } from "./projection.js";
+import { keywordText, readiness, vectorLiteral, wholeForms, wordsIn } from "./projection.js";
 
 /** The search cannot answer for reasons that depend on the request context only: the projection, the embedder or the database (REQ-RET-004). */
 export class SearchUnavailable extends Error {
@@ -56,7 +60,7 @@ export interface SearchPage {
   next: Position | null;
 }
 
-const wordsOf = (query: string): string[] => [...new Set((query.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []).map((w) => w.slice(0, 64)))].slice(0, 32);
+const wordsOf = (query: string): string[] => [...new Set(wordsIn(query.toLowerCase()).map((w) => w.slice(0, 64)))].slice(0, 32);
 
 /** The words of the query as quoted `tsquery` lexemes joined by OR. Letters and digits only, so nothing in the text reaches the query syntax. */
 function tsqueryOf(query: string): string | null {
@@ -69,7 +73,7 @@ interface PageWord {
   /** Quoted `tsquery` lexemes joined by OR. */
   loose: string;
   exact: string;
-  /** A piece of the search as typed, for the database to cut as it cut the notes ("AB-1234", "19.95"). It takes the place of `loose` and `exact`. */
+  /** A piece of the search as typed, for the database to cut as it cut the notes ("AB-1234", "19.95"). `loose` and `exact` then hold its whole form, if any. */
   typed: string | null;
   /** Whether a match decides the order. */
   counts: boolean;
@@ -86,7 +90,7 @@ function pageWordsOf(query: string): PageWord[] {
   const digit = (w: string): boolean => /\p{N}/u.test(w);
   const large = (w: string): boolean => size(w) > 3 || digit(w);
   // Code, price or text of a script that the cut into letters and digits would break: whole, before its parts, so that it comes first where both are as rare.
-  const typed = query.split(/[\s\p{C}]+/u).filter((t) => size(t) <= 64 && (t.match(/[\p{L}\p{N}]+/gu) ?? []).length > 1);
+  const typed = query.split(/[\s\p{C}]+/u).filter((t) => size(t) <= 64 && wordsIn(t).length > 1);
   const all = wordsOf(query);
   const long = all.some((w) => size(w) > 2);
   const loose = (w: string): string => {
@@ -95,10 +99,11 @@ function pageWordsOf(query: string): PageWord[] {
     if (n < 4 || digit(w)) return exact(w);
     return `'${letters.slice(0, n - (n < 5 ? 0 : n < 7 ? 1 : n < 8 ? 2 : 3)).join("")}':*`;
   };
-  // The index keeps a number behind a hyphen with it: "AB-1234" is "ab" and "-1234".
-  const exact = (w: string): string => (/^\p{N}+$/u.test(w) ? `'${w}' | '-${w}'` : `'${w}'`);
+  const exact = (w: string): string => `'${w}'`;
+  // The form the index keeps of an address or a code, without the signs around it (`wholeForms`). It holds no quote.
+  const form = (t: string): string => wholeForms(t).map((f) => `'${f.replaceAll("\\", "\\\\")}'`).join(" | ");
   const words = [
-    ...[...new Set(typed)].map((t) => ({ loose: "", exact: "", typed: t, counts: large(t) })),
+    ...[...new Set(typed)].map((t) => ({ loose: form(t), exact: form(t), typed: t, counts: large(t) })),
     ...all.filter((w) => !long || size(w) > 2 || digit(w)).map((w) => ({ loose: loose(w), exact: exact(w), typed: null, counts: large(w) })),
   ].slice(0, 31); // two bits for each in the place in the ranking
   return words.some((w) => w.counts) ? words : words.map((w) => ({ ...w, counts: true }));
@@ -115,8 +120,8 @@ with candidates as (
 ), vec as (
   select version_id, row_number() over (order by embedding <=> $5::vector, version_id collate "C") as r from candidates
 ), words as materialized (
-  select ord, counts, case when typed is null then to_tsquery('simple', loose) else plainto_tsquery('simple', typed) end as loose,
-         case when typed is null then to_tsquery('simple', exact) else plainto_tsquery('simple', typed) end as exact
+  select ord, counts, case when typed is null then to_tsquery('simple', loose) else plainto_tsquery('simple', typed) || loose::tsquery end as loose,
+         case when typed is null then to_tsquery('simple', exact) else plainto_tsquery('simple', typed) || exact::tsquery end as exact
     from unnest($11::text[], $13::text[], $14::text[], $15::boolean[]) with ordinality as w (loose, exact, typed, counts, ord)
 ), hits as (
   select c.version_id, w.ord, w.counts, c.tsv @@ w.exact as exact from candidates c join words w on c.tsv @@ w.loose
@@ -124,15 +129,16 @@ with candidates as (
   select ord, row_number() over (order by count(*), ord) as r from hits where counts group by ord
 ), matched as (
   select h.version_id, coalesce(sum(((1::bigint << 31) + h.exact::int) << (31 - r.r)::int), 0)::bigint as key from hits h left join rarest r using (ord) group by h.version_id
-), kw as (
-  select c.version_id, row_number() over (order by ts_rank_cd(c.tsv, q.tsq) desc, c.version_id collate "C") as r
+), kw as materialized (
+  select c.version_id, row_number() over (order by ts_rank(c.tsv, q.tsq) desc, c.version_id collate "C") as r,
+         tsvector_to_array(c.tsv) && $16::text[] as whole
     from candidates c, (select to_tsquery('simple', $6::text) as tsq) q
    where $6::text is not null and c.tsv @@ q.tsq
 ), fused as (
   -- Put together by grouping, not by joining: the planner cannot know how many rows match and would compare every version with every other one.
   select version_id, sum(score)::bigint as score, max(key) as key
     from (select version_id, 1000000000 / (60 + r) as score, null::bigint as key from vec
-          union all select version_id, 1000000000 / (60 + r), null from kw
+          union all select version_id, 1000000000 / (60 + r) + case when whole then 1000000000 else 0 end, null from kw
           union all select version_id, 0, key from matched) x
    group by version_id
 )
@@ -207,6 +213,8 @@ export async function ranked(
       words.map((w) => w.exact),
       words.map((w) => w.typed),
       words.map((w) => w.counts),
+      // On the Brain pages the typed pieces already decide the order.
+      forPage ? [] : wholeForms(keywordText(req.query)).slice(0, 32),
     ]);
     return rows;
   } catch (e) {

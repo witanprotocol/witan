@@ -156,6 +156,24 @@ describe("projection rebuild", () => {
     expect(await keyLog("rebuild_start")).toHaveLength(2); // the first rebuild and one background rebuild, not two
   });
 
+  // #190: an installation that exists gets the new keyword index by itself. Its readiness row names the model alone, as earlier releases wrote it.
+  it("a projection an earlier release built is not ready: one rebuild indexes the words joined by a sign", async () => {
+    const id = await e.put({ scope: e.w.scopes.org, kind: "org", writer: e.w.carol, title: "Check brakes/gears", content: "weekly" });
+    await e.k.db.pool.query("update search.entries set tsv = to_tsvector('simple', 'Check brakes/gears weekly')");
+    await e.k.db.pool.query("insert into search.state (built_at, model_id, row_count) values (now(), $1, 1)", [e.embedder.modelId]);
+    const gears = async () => (await e.k.db.pool.query("select 1 from search.entries where version_id = $1 and tsv @@ to_tsquery('simple', 'gears')", [id])).rowCount;
+    expect(await gears()).toBe(0);
+    expect(await isReady()).toBe(false);
+    e.k.clock.advanceMinutes(1); // past the pause between two background rebuilds
+    expect(await e.projection.healthy()).toBe(false); // search answers unavailable, and the rebuild starts
+    await e.projection.idle();
+    expect(await isReady()).toBe(true);
+    expect(await gears()).toBe(1);
+    expect(await keyLog("rebuild_start")).toHaveLength(1);
+    // What an earlier release asks for when it starts again on this index: a row under the model ID alone. There is none, so it rebuilds.
+    expect((await e.k.db.pool.query("select 1 from search.state where model_id = $1", [e.embedder.modelId])).rowCount).toBe(0);
+  });
+
   it("the rebuild roles have exactly their listed grants", async () => {
     const grants = async (role: string) =>
       (

@@ -99,7 +99,7 @@ describe("decrypt and permit structure", () => {
   });
 
   it("versions are opened for a caller only by the tools and the page opener, with the read audit of a request context, which only the two contexts make (REQ-CRYPT-073)", () => {
-    const openers = ["tools/get.ts", "tools/propose.ts", "tools/reject.ts", "tools/search.ts", "tools/withdraw.ts", "web/page-open.ts"];
+    const openers = ["tools/get.ts", "tools/propose.ts", "tools/reject.ts", "tools/shared.ts", "tools/withdraw.ts", "web/page-open.ts"];
     expect(importersOf("items/sealing.js", "openVersions")).toEqual(openers);
     for (const f of FILES.filter((x) => openers.includes(x.path))) {
       expect([...f.text.matchAll(/\bopenVersions\(/g)].length, f.path).toBe([...f.text.matchAll(/\baudit: ctx\.audit\b/g)].length);

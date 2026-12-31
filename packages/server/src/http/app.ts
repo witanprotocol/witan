@@ -10,6 +10,7 @@ import { KeyServiceUnavailable, type KeyService } from "../crypto/key-service.js
 import type { Directory, PersonHandle } from "../directory/types.js";
 import { systemClock, type Clock } from "../clock.js";
 import { mountMcp } from "../mcp/endpoint.js";
+import { ToolCallLimiter } from "../mcp/limits.js";
 import { registerAuthorize } from "../oauth/authorize.js";
 import type { CimdDeps } from "../oauth/cimd.js";
 import { registerMetadata } from "../oauth/metadata.js";
@@ -77,6 +78,8 @@ export interface AppDeps {
   cimd?: CimdDeps;
   /** The three tools. Without it /mcp serves an empty tool list (the slice 1 tests of the OAuth layer). */
   tools?: ToolDeps;
+  /** The limit on tool calls, with the counts of the last run. Absent (tests): one built here from `cfg`, in memory only. */
+  toolLimiter?: ToolCallLimiter;
   /** The sealed person records (Task 6): present whenever the server has keys. Without it a sign-in is password only (slice 1 route tests). */
   accounts?: AccountRecordStore;
   /** A guard to use instead of the one built from `keys` and `throttle`; only tests pass one (to hold a verification at a named point). */
@@ -154,6 +157,8 @@ export function buildApp(deps: AppDeps): FastifyInstance {
     // The admin input kept across a step-up goes with the page session that kept it (REQ-ADM-005, Kai M2).
     const drafts = new DraftStore(clock);
     sessions.addSessionRevoker((ids) => drafts.dropSessions(ids));
+    const stopPruning = drafts.startPruning();
+    app.addHook("onClose", async () => stopPruning());
     sessions.addRevoker(async (handle, db) => {
       // Outstanding authorization codes die with the sign-out (they are also bound to the page session).
       await db.query(
@@ -252,7 +257,7 @@ export function buildApp(deps: AppDeps): FastifyInstance {
       registerMetadata(scope, cfg, tokens);
       registerAuthorize(scope, { cfg, pool, clock, sessions, notices, ...(deps.accounts ? { accounts: deps.accounts } : {}), ...(deps.cimd ? { cimd: deps.cimd } : {}) , ...(deps.audit ? { audit: deps.audit } : {}) });
       registerToken(scope, { cfg, pool, clock, directory, tokens, store, ...(deps.cimd ? { cimd: deps.cimd } : {}), ...(deps.audit ? { audit: deps.audit } : {}) });
-      mountMcp(scope, { cfg, tokens, directory, store, ...(deps.tools ? { tools: deps.tools } : {}) });
+      mountMcp(scope, { cfg, tokens, directory, store, limiter: deps.toolLimiter ?? new ToolCallLimiter({ clock, limits: cfg.toolLimits }), ...(deps.tools ? { tools: deps.tools } : {}) });
     });
   }
   return app;
