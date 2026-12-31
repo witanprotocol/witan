@@ -17,6 +17,12 @@ export const isOwnNavigation = (req: FastifyRequest): boolean => req.headers["se
 /** Where a request for a list goes that did not come from a page of this server or from the browser itself: the start page, which shows no title. */
 export const HOME = "/";
 
+/** The fixed `?from=` key of the start page reached from another site's link to the queue: the page then says why it opened. */
+export const FROM_QUEUE_LINK = "queue-link";
+
+/** A browser that does not say where a request came from: it cannot open a list at all, and is told so instead of being sent in a circle. */
+export const saysNoSite = (req: FastifyRequest): boolean => req.headers["sec-fetch-site"] === undefined;
+
 /** Whether this path (with its query) is the address of a list: the approval queue. */
 export function isListAddress(path: string): boolean {
   let p: string;

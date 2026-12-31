@@ -29,10 +29,10 @@ import { openScopeNames, type ItemBody } from "../items/sealing.js";
 import { loadVersionMeta, type VersionMeta } from "../items/store.js";
 import type { ToolDeps } from "../tools/shared.js";
 import { externalLink, html, markerNote, nameBlock, showText, titleHtml, written, type Html } from "./html.js";
-import { doneLine, forbiddenPage, notFoundPage, notOpenedPage, page, sendHtml, steppedLine } from "./layout.js";
+import { doneLine, forbiddenPage, notFoundPage, notOpenedPage, page, queueNotOpenedPage, sendHtml, steppedLine } from "./layout.js";
 import { pageOpener } from "./page-open.js";
 import { shellFor } from "./shell.js";
-import { HOME, isBackground, isOwnNavigation, isPreload } from "./opened-by.js";
+import { FROM_QUEUE_LINK, HOME, isBackground, isOwnNavigation, isPreload, saysNoSite } from "./opened-by.js";
 import { humanRoute } from "./pages.js";
 import { declassPath, isProposalRef, isVersionId, oneValue, versionPath } from "./refs.js";
 import { fillPage, InvalidCursor, openPageCursor, sealPageCursor, type PageCursor } from "./page-cursor.js";
@@ -216,7 +216,8 @@ export function registerApprovals(app: FastifyInstance, deps: ApprovalDeps): voi
   humanRoute(app, { method: "GET", path: "/approvals", session: "page" }, async (req, reply) => {
     // The titles of the queue are recorded, so only the person may open it (REQ-WRT-029 item 7).
     if (isPreload(req)) return notOpenedPage(reply);
-    if (!isOwnNavigation(req)) return reply.code(303).header("location", HOME).send();
+    if (saysNoSite(req)) return queueNotOpenedPage(reply, req.query);
+    if (!isOwnNavigation(req)) return reply.code(303).header("location", `${HOME}?from=${FROM_QUEUE_LINK}`).send();
     if (isBackground(req)) return notOpenedPage(reply);
     const session = await sessionOf(req);
     if (!session) return toSignin(req, reply);

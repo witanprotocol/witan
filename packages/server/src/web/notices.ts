@@ -10,7 +10,7 @@ import { adminNoticeLink, adminNoticeText, hasAdminWording, holderNoticeText } f
 import { forbiddenPage, notFoundPage, page, sendHtml } from "./layout.js";
 import { humanRoute } from "./pages.js";
 import { shellFor } from "./shell.js";
-import { csrfOk, issueCsrf, safeReturnTo } from "./signin.js";
+import { csrfOk, issueCsrf, returnToOf, safeReturnTo } from "./signin.js";
 import { whenText } from "./time.js";
 
 /** What happened, as the person it happened to reads it (REQ-PRIN-026: a notice about another account never names it). */
@@ -136,7 +136,7 @@ export function registerNotices(app: FastifyInstance, deps: { cfg: Config; sessi
   };
 
   humanRoute(app, { method: "GET", path: "/notices", session: "page" }, async (req, reply) => {
-    const returnTo = safeReturnTo((req.query as Record<string, unknown>)["return_to"], cfg.publicBaseUrl);
+    const returnTo = returnToOf(req, cfg.publicBaseUrl);
     const session = await sessions.getPageSession(req.cookies[SESSION_COOKIE] ?? "");
     if (!session) return reply.code(302).header("location", `/signin?return_to=${encodeURIComponent(req.url)}`).send();
     await notices.markShown(session.id);

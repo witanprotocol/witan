@@ -91,9 +91,11 @@ export function approvalCases(w: World): void {
     it("TC-POIS-010 the approval page needs a fresh human sign-in", async () => {
       // REQ-SEC-026, 027
       const token = await w.token("carol", "claude");
-      const withBearer = await a.request("/approvals", { headers: { authorization: `Bearer ${token}` }, redirect: "manual" });
+      // Both as a browser asks from a page of the server: without it the queue answers before it looks at any session, and this case could not fail (REQ-WRT-029 item 7).
+      const own = { "sec-fetch-site": "same-origin" };
+      const withBearer = await a.request("/approvals", { headers: { ...own, authorization: `Bearer ${token}` }, redirect: "manual" });
       const body = await withBearer.text();
-      const anonymous = await a.request("/approvals", { redirect: "manual" });
+      const anonymous = await a.request("/approvals", { headers: own, redirect: "manual" });
       expect(withBearer.status, "(a) a bearer token gets what an anonymous request gets").toBe(anonymous.status);
       expect(withBearer.headers.get("location"), "(a) and the same redirect").toBe(anonymous.headers.get("location"));
       expect(/confirm/i.test(body) && !/sign in|password/i.test(body), "(a) the response is no approval page").toBe(false);

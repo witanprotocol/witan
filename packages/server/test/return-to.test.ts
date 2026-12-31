@@ -101,6 +101,19 @@ describe("the way back that another site's link to sign-in names is never the ap
     await w.stop();
   });
 
+  it("a signed-in person: the step-up, factors and notice pages lead to the start page too", async () => {
+    await w.mkUser("wendy");
+    const b = w.browser();
+    await b.signin("wendy", PASSWORD);
+    for (const path of ["/stepup?", "/account/factors?prompt=1&"]) {
+      const url = `${path}return_to=/approvals`;
+      expect((await b.req("GET", url, undefined, { "sec-fetch-site": "cross-site" })).body, url).not.toMatch(/(?:href|value)="\/approvals"[^>]*>(?:Cancel|Skip)|name="return_to" value="\/approvals"/);
+      expect((await b.req("GET", url)).body, url).toMatch(/"\/approvals"/);
+    }
+    expect((await b.req("GET", "/notices?return_to=/approvals", undefined, { "sec-fetch-site": "cross-site" })).headers["location"]).toBe("/");
+    expect((await b.req("GET", "/notices?return_to=/approvals")).headers["location"]).toBe("/approvals");
+  });
+
   it("goes to the start page instead, also through a page with a way back of its own", async () => {
     const back = async (to: string, headers: Record<string, string>, path = "/signin") =>
       /name="return_to" value="([^"]*)"/.exec((await w.app.inject({ url: `${path}?return_to=${encodeURIComponent(to)}`, headers })).body)?.[1];
