@@ -173,7 +173,8 @@ describe("one agent (wireframe 13)", () => {
     expect(t).toContain("Because of this, it was set back to New and its access was removed.");
     // A denied right is never listed as access it had; the denies are named on their own (#165).
     expect(t).toContain("Access it had before (not given back): Read in Sales Propose for sharing in Sales You can give these back one by one");
-    expect(t).toContain("Denied to it before (no longer in force): Write personal notes in Each person's private notes You can deny these again when you approve it. Giving access back without its denies can give more than it had before.");
+    expect(t).toContain("Denied to it before (no longer in force): Write personal notes in Each person's private notes You can deny these again when you approve it. Status");
+    expect(t).not.toContain("Giving access back without its denies"); // the deny touched none of the allows (#174)
     expect(t).toContain("New. It can use only each person's private notes.");
     expect(r.body).toContain("/approve");
     expect(r.body).toContain("/block");
@@ -196,7 +197,7 @@ describe("one agent (wireframe 13)", () => {
     const earlierGrants = [cell("sales", "read", "allow"), cell("groups", "read", "deny"), cell("groups", "propose", "allow"), cell("sales", "propose", "deny")] as AgentDetail["earlierGrants"];
     const a = await one(detail(agent("TW", { reset: true }), { before: { method: "none", redirectHosts: ["a.example"] }, now: { method: "none", redirectHosts: ["b.example"] }, earlierGrants }));
     const t = textOf((await a.get("/admin/agents/TW", "admin")).body);
-    expect(t).toContain("Access it had before (not given back): Propose for sharing in Every group scope (limited by a Deny, so it did not have all of it) You can give these back one by one");
+    expect(t).toContain("Access it had before (not given back): Propose for sharing in Every group scope (limited by a Deny, so it had less than this, possibly none of it) You can give these back one by one");
     expect(t).toContain("Allowed before, but a Deny overrode it, so it did not have it: Read in Sales Denied to it before (no longer in force): Read in Every group scope Propose for sharing in Sales");
     expect(t).toContain(MORE);
     await a.close();
@@ -204,14 +205,15 @@ describe("one agent (wireframe 13)", () => {
     const f = await one(detail(agent("TW", { reset: true }), { forms: { "agent.approve": tok("ap") }, earlierGrants }));
     const r = await f.get("/admin/agents/TW/approve", "admin");
     const form = textOf(r.body);
-    expect(form).toContain(`Access it had before ${MORE} Allow again: Read in Sales Overridden by a Deny, so it did not have it. Deny again: Read in Every group scope Allow again: Propose for sharing in Every group scope Limited by a Deny, so it did not have all of it. Deny again: Propose for sharing in Sales`);
+    expect(form).toContain(`Access it had before ${MORE} Allow again: Read in Sales Overridden by a Deny, so it did not have it. Deny again: Read in Every group scope Allow again: Propose for sharing in Every group scope Limited by a Deny, so it had less than this, possibly none of it. Deny again: Propose for sharing in Sales`);
     expect(r.body).toMatch(/name="ga__groups\.propose\.allow"[^>]* aria-describedby="ga-2-help"/);
     await f.close();
-    // A deny on another action limits nothing, but giving the allow back without it is still warned about.
+    // A deny on another action limits nothing, so there is no mark and no warning about giving access back without it (#174).
     const other = await one(detail(agent("TW", { reset: true }), { forms: { "agent.approve": tok("ap") }, earlierGrants: [earlierGrants[2]!, cell("sales", "read", "deny")] as AgentDetail["earlierGrants"] }));
     const o = textOf((await other.get("/admin/agents/TW/approve", "admin")).body);
-    expect(o).toContain(MORE);
-    expect(o).not.toContain("by a Deny, so it did not have");
+    expect(o).toContain("Deny again: Read in Sales");
+    expect(o).not.toContain(MORE);
+    expect(o).not.toContain("by a Deny, so it");
   });
 
   it("an approved agent shows its access in words; a blocked one says it is blocked, narrows what can be changed, and offers Unblock and Change access", async () => {
@@ -221,6 +223,10 @@ describe("one agent (wireframe 13)", () => {
     expect(t).toContain("Allowed: Read in Sales.");
     expect(t).toContain("Denied: Delete in Each person's private notes.");
     await approved.close();
+    // A `new` agent with a deny a reset kept still has the rest of its private notes, so the section says both (#109).
+    const kept = await one(detail(agent("A3"), { grants: [{ selector: { kind: "private" }, action: "read", effect: "deny" }] }));
+    expect(textOf((await kept.get("/admin/agents/A3", "admin")).body)).toContain("Access Can use only each person's private notes. Denied: Read in Each person's private notes.");
+    await kept.close();
     const blocked = await one(detail(agent("A2", { displayName: "Old Sync", status: "blocked" }), { forms: { "agent.unblock": tok("u"), "agent.grants": tok("g") } }));
     const b = await blocked.get("/admin/agents/A2", "admin");
     const bt = textOf(b.body);
@@ -375,7 +381,7 @@ describe("approve and the access matrix (wireframe 14)", () => {
     );
     expect(textOf(r.body)).toContain("Set each cell of the table below.");
     expect(textOf(r.body)).toContain(
-      'It reads, writes and deletes each person\'s own private notes, unless you change those cells in the table below. Shared scopes stay closed unless you allow them there. These are saved as access you can change later.',
+      'It reads, writes and deletes each person\'s own private notes, unless the table below says otherwise. Shared scopes stay closed unless you allow them there. These are saved as access you can change later.',
     );
     expect(textOf(r.body)).not.toContain("and nothing shared");
     // Each private control points at the note, so a screen reader hears why it starts at Allow (Uma round 5); no other control does.
@@ -666,7 +672,7 @@ describe("approve and the access matrix (wireframe 14)", () => {
     const t = textOf(r.body);
     expect(t).toContain("Give the agent at notes.example.com access to shared scopes?");
     expect(t).toContain("Warning: this agent returns only to the person's own computer (127.0.0.1).");
-    expect(t).toContain(`On shared scopes, this will allow: Read in Every group scope Read in Example Ltd Propose for sharing in Example Ltd Delete in Sales No longer denied: Reject proposals, Example Ltd ${second}`);
+    expect(t).toContain(`On shared scopes, this will allow: Read in Every group scope Read in Example Ltd Propose for sharing in Example Ltd Delete in Sales No longer denied: Reject proposals in Example Ltd ${second}`);
     expect(r.body).toContain('<button type="submit">Save access</button>');
     expect(t).toContain("Save access");
     expect(r.body).toMatch(/<a [^>]*href="\/admin\/agents\/D1\/access\?draft=dkw"[^>]*>Go back and change it<\/a>/);
@@ -848,6 +854,9 @@ describe("block and unblock (wireframe 15)", () => {
     await a.close();
     const b = await one(detail(blocked, { returnsTo: "new", forms: { "agent.unblock": tok("u") } }));
     expect(textOf((await b.get("/admin/agents/OLD/unblock", "admin")).body)).toContain("The agent at notes.example.com goes back to New. It can use only each person's private notes until you approve it.");
+    // The deny on `private` a reset kept applies again too (REQ-ADM-043, #109).
+    const c = await one(detail(blocked, { returnsTo: "new", grants: [{ selector: { kind: "private" }, action: "read", effect: "deny" }], forms: { "agent.unblock": tok("u") } }));
+    expect(textOf((await c.get("/admin/agents/OLD/unblock", "admin")).body)).toContain("private notes until you approve it. Denied: Read in Each person's private notes.");
   });
 
   it("unblock shows the agent's hosts and, at A3 or A4, the warning (REQ-ADM-043, Quinn Q4)", async () => {

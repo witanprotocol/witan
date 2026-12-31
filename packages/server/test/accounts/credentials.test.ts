@@ -164,10 +164,13 @@ describe("sign-in by lookup entry and sealed record", () => {
       expect((await w.guardRow(victim))?.["pw_disabled"]).toBe(false);
       // With only the give-back lost, the typed name still takes its failure.
       const other = await luredTo();
+      expect((await w.browser("10.3.2.6").signin(other.victimName, "first wrong one")).statusCode).toBe(401);
       vi.spyOn(w.store, "reportNameMismatch").mockImplementation(async () => void vi.spyOn(w.k.db.app, "connect").mockImplementationOnce((() => Promise.reject(new Error("lost"))) as never));
       expect((await w.browser("10.3.2.5").signin(other.typedName, PASSWORD)).statusCode).toBe(401);
       vi.restoreAllMocks();
       expect(Number((await guardFor(other.typedName))?.["pw_failures"])).toBe(1);
+      // This attempt reached the pointed-at account's cap, and still does not disable its password.
+      expect((await w.guardRow(other.victim))?.["pw_disabled"]).toBe(false);
     } finally {
       vi.restoreAllMocks();
       await w.boot({ throttle: NO_WAIT });
