@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
-// Driver for scripts/check-no-egress.sh, run inside a container on the check's own network (the seam build of the server is not reachable from outside it).
+// Driver for scripts/check-no-egress.sh, run inside a container in the server's own network namespace (the seam build of the server is not reachable from outside it).
 // Usage: node egress-drive.mjs <seed|write|search|rebuild> <base URL> <hook token> <canary>
 //   seed   seeds one user through the test seam (a person who can sign in).
 //   write  signs that person in through the real OAuth flow and calls brain_remember with a note containing the canary.

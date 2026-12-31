@@ -58,9 +58,9 @@ describe("protected resource metadata", () => {
 
 describe("the host of a request, with an http public base URL on a loopback host (REQ-CRYPT-080)", () => {
   // The pool leads nowhere: a request that got as far as a session or a token lookup would answer 503.
-  const appFor = (base: string): ReturnType<typeof buildApp> => {
+  const appFor = (base: string, log?: (m: string) => void): ReturnType<typeof buildApp> => {
     const c = { ...cfg, publicBaseUrl: new URL(base) };
-    return buildApp({ cfg: c, pool, directory: new BuiltinDirectory(pool), sessions: createSessions(pool, new OffsetClock()) });
+    return buildApp({ cfg: c, pool, directory: new BuiltinDirectory(pool), sessions: createSessions(pool, new OffsetClock()), ...(log ? { log } : {}) });
   };
   const ask = (base: string, host: string, method: "GET" | "POST", url: string, headers: Record<string, string> = {}) =>
     appFor(base).inject({ method, url, headers: { ...headers, host } });
@@ -116,7 +116,10 @@ describe("the host of a request, with an http public base URL on a loopback host
     expect((await ask("http://localhost:3000", "127.0.0.1:3000", "GET", "/healthz")).json()).toEqual({ status: "unavailable" });
   });
 
-  it.each(["https://brain.example.com", "https://localhost", "http://brain.example.com"])("%s: the host of a request is not looked at", async (base) => {
+  it.each(["https://brain.example.com", "https://localhost", "http://brain.example.com"])("%s: the host of a request is not looked at, and the log says nothing of it", async (base) => {
+    const lines: string[] = [];
+    appFor(base, (m) => lines.push(m));
+    expect(lines).toEqual([]);
     expect((await ask(base, "other.example", "GET", "/signin")).statusCode).toBe(200);
   });
 });

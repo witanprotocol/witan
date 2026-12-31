@@ -127,7 +127,7 @@ export function buildApp(deps: AppDeps): FastifyInstance {
     });
   }
   // Before every route and every other hook that reads the request: the one check of the host, for all of them.
-  requireOwnHost(app, deps.cfg.publicBaseUrl);
+  requireOwnHost(app, deps.cfg.publicBaseUrl, deps.log);
   // A request that matches no route: the page of every other 404, with the same security headers, and nothing of the request (the framework's own answer
   // names the path it was asked for).
   app.setNotFoundHandler((_req, reply) => notFoundPage(reply));

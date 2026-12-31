@@ -99,7 +99,7 @@ Open it only with a real `WITAN_HOSTNAME` and a matching `WITAN_PUBLIC_BASE_URL`
 
 Trying it on other ports (checked with `WITAN_HOSTNAME=localhost`, `WITAN_HTTP_PORT=8080`, `WITAN_HTTPS_PORT=8443`): `https://localhost:8443` works, with Caddy's local certificate that the browser warns about once. `http://localhost:8080` answers with a redirect to `https://localhost/` on port 443, which is the wrong port, so open the HTTPS address directly. Set `WITAN_PUBLIC_BASE_URL` to that same address, port included (`https://localhost:8443`): the server takes the OAuth issuer, the `/mcp` resource that agents must name, and the passkey origin from it, so without the port agents cannot authorize and passkeys fail, although password sign-in still works.
 
-The tunnel profile does not use these ports and needs neither Caddy nor the second file. Point the tunnel's public hostname at `http://witan:3000`; `cloudflared` reaches it over the compose network, so it works with `WITAN_BIND` left at `127.0.0.1`. Everything that arrives through it shares one source address and so one source limit (see "Behind a proxy").
+The tunnel profile does not use these ports and needs neither Caddy nor the second file. Point the tunnel's public hostname at `http://witan:3000`; `cloudflared` reaches it over the compose network, so it works with `WITAN_BIND` left at `127.0.0.1`. Set `WITAN_PUBLIC_BASE_URL` to the tunnel's `https` address first; with the default address the server refuses every request that comes through it. Everything that arrives through it shares one source address and so one source limit (see "Behind a proxy").
 
 ## Troubleshooting: "Pool overlaps"
 
