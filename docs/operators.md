@@ -153,7 +153,7 @@ The settings go in `deploy/compose/.env`:
 1. On a machine that is not the server, make a key pair with [`age`](https://age-encryption.org) 1.3 or newer: `age-keygen -pq -o witan-backup.key`. The file is the private key; keep it off the server. The command prints the public key, which starts with `age1`.
 2. Put the public key in `deploy/compose/.env` as `WITAN_BACKUP_RECIPIENT`.
 3. Make the folder for the files. It must not be on the database volume. On Linux the user of the service (uid 1000) must be able to write in it: `mkdir -p deploy/compose/backups && sudo chown 1000:1000 deploy/compose/backups && sudo chmod 700 deploy/compose/backups`.
-4. Make the first backup, with your compose files and project name:
+4. Make the first backup, with your compose files and project name. The backup runs in the image of the server, so after you check out another release always start it first with `up -d --build --wait`:
 
    ```sh
    docker compose -f deploy/compose/compose.yaml run --rm --no-deps -T backup
@@ -167,7 +167,7 @@ The settings go in `deploy/compose/.env`:
 
    Keep `run` as it is and do not use `exec`: a run deletes old keyring files also while the server or the database is down. If the runs are further apart than a day, say so, for example once a week: `... run --rm --no-deps -T backup witan backup --every-hours 168`. The command warns when the last backup is older than that.
 
-6. Copy the new files off the host after each run, and watch the exit status. Anything but 0 needs you: the message says what failed. The files get their final names only when both are whole; a failed run leaves none of its own behind. Do not rename the files. Each run prints the SHA-256 of both files: keep that output somewhere else than the files, and you can tell later whether a file was changed, even by someone who has the key file.
+6. Copy the new files off the host after each run, and watch the exit status. Anything but 0 needs you: the message says what failed. The files get their final names only when both are whole; a failed run leaves none of its own behind. Do not rename the files. Each run prints the SHA-256 of both files and the release that made them. Keep that output somewhere else than the files: it tells you which release to check out for a load, and whether a file was changed, even by someone who has the key file.
 7. **Test it.** Load a backup on another machine with your offline copy of the key file, as below, and read a note. Do this once now and again after each upgrade. A backup that was never loaded is a hope. **Then take the test away again**: it is a full copy of the brain with its keyring, and it counts under the erasure bound. On that machine run `docker compose -f deploy/compose/compose.yaml down -v`, and delete the backup files, `deploy/compose/secrets/witan-kek` and the private key.
 
 The server keeps running during a backup. Keep the clock of the host in sync: the ages of the files go by it.
@@ -192,24 +192,36 @@ Witan erases by destroying a key. A backup of the keyring still holds that key, 
 
 ### Loading a backup
 
-Use the release that made the backup; `witan load` refuses another one and names the right one. The database must be new and empty, and the server must not have been started on it: a server that starts on an empty volume makes a new key. Read "After a restore" below first; it names one thing to do before the old deployment goes.
+Use the release that made the backup. The output of the backup names it; if you no longer have that, use any release that has `witan load`: it refuses the files and names the right one. Tags of releases are never deleted, so you can always check it out. If that release was withdrawn, use it for the load only and do not start its server. Then check out the current release and start that one.
 
-1. Check out the release, put `deploy/compose/.env` in place, and put the copy of the key file back as `deploy/compose/secrets/witan-kek`. On Linux: `sudo install -o 1000 -g 1000 -m 0400 <the copy> deploy/compose/secrets/witan-kek`.
-2. Put the two files of one run in the backup folder, under their own names. On Linux they must belong to the user of the service: `sudo chown -R 1000:1000 deploy/compose/backups`.
+`docker compose run` and `up` keep using an image that is already there, also after a `git checkout`. So **after every checkout the next command needs `--build`**, as below. The database must be new and empty, and the server must not have been started on it: a server that starts on an empty volume makes a new key. Read "After a restore" below first; it names one thing to do before the old deployment goes.
+
+1. Clone the repository if this is a new machine, check out the release (`git fetch --tags && git checkout v<release>`), and make the two folders, which are not in git: `mkdir -p deploy/compose/secrets deploy/compose/backups`. Put `deploy/compose/.env` in place, and set your project name (see "Your project name").
+2. Put the copy of the key file back as `deploy/compose/secrets/witan-kek`, and the two files of one run in `deploy/compose/backups`, under their own names. On Linux they must belong to the user of the service:
+
+   ```sh
+   sudo install -o 1000 -g 1000 -m 0400 <the copy of the key file> deploy/compose/secrets/witan-kek
+   sudo chown -R 1000:1000 deploy/compose/backups
+   ```
+
 3. Start **only the database**: `docker compose -f deploy/compose/compose.yaml up -d --wait db`.
 4. Load. The private key goes in on standard input and is not stored:
 
    ```sh
-   docker compose -f deploy/compose/compose.yaml run --rm --no-deps -T backup witan load \
+   docker compose -f deploy/compose/compose.yaml run --rm --build --no-deps -T backup witan load \
      --items /backups/witan-items-<...>.age --keyring /backups/witan-keyring-<...>.age < witan-backup.key
    ```
 
-   It reads both files to the end and checks them before it changes anything. It refuses a file this deployment did not make, a keyring backup that is older than the item store backup, files of two deployments, and a database that is not empty. Then it loads both, checks that the keyring has the data key of every note version, and runs `witan restore` with the right time by itself.
-5. Go on with "After a restore" below, and start the server when it says so.
+   If it names another release, check that one out and run the same command again. It reads both files to the end and checks them before it changes anything. It refuses a file this deployment did not make, a keyring backup that is older than the item store backup, files of two deployments, and a database that is not empty. Then it loads both, checks that the keyring has the data key of every note version, and runs `witan restore` with the right time by itself.
+5. Go on with "After a restore" below: first its step 1, while the release of the backup is still checked out. Then check out the current release if that is another one (read "Upgrading from one alpha to the next" first), and start the server with your compose files: `docker compose -f deploy/compose/compose.yaml up -d --build --wait`.
+6. On a new machine, finish the move:
+   - Delete the private key of the backup from it; it is only needed for the load.
+   - Point the DNS name at the new machine, if you use one, and check that people reach it.
+   - Set up the daily backup again (steps 3 to 6 of "Setting it up") and make one now. The backup folder, the `cron` line and the copy off the host did not come with the backup.
 
 **If only the item store is lost and the keyring database is still there, keep the live keyring**: give `--keep-keyring` instead of `--keyring <file>`. The live keyring knows every erasure since the backup; an older one from a file would bring the erased keys back.
 
-**If it says that note versions have no data key**, the backup is loaded but `witan restore` has not run, and the exit status is 1. The number is right when that many were erased after the backup, which happens with `--keep-keyring`; then finish with the `witan restore` command it prints. Otherwise the keyring is older than the item store and those notes cannot be read: do not go on, and start again with files that fit.
+**If it says that note versions have no data key**, the backup is loaded but `witan restore` has not run, and the exit status is 1. The number is right when that many were erased after the backup, which happens with `--keep-keyring`; then finish with the `witan restore` command it prints: `docker compose -f deploy/compose/compose.yaml run --rm --no-deps backup witan restore --backup-time <the time it prints>`. Otherwise the keyring is older than the item store and those notes cannot be read: do not go on, and start again with files that fit.
 
 **If a load fails or is stopped half way**, the message says what is in the database. After a power cut, run the same load again: it removes what the stopped one left of the keyring, and if it says that the item store database is not empty, start again with a new, empty volume.
 
@@ -225,8 +237,8 @@ The audit log is restored with the item store, so after the restore it no longer
 
 After `witan restore`, in this order:
 
-1. With the server still stopped, revoke again every signing key that was revoked after the backup, one command each: `docker compose run --rm --no-deps witan witan keys revoke <key id> --reason <reason>` (with your compose files). Do not rotate instead: a rotation keeps the old key retired for 20 minutes, so tokens it signed keep verifying until then (see "Token signing keys" above). A key that was created and revoked after the keyring backup is not in the restored set, and the command refuses it with "no signing key in the set has that key ID"; that is fine.
-2. Start the server, where only you can reach it if you can (the other removals can only be redone on the admin page, and no setting in this release closes sign-in, so a restored account can sign in meanwhile). Have an admin sign in and redo the other removals from the exported log.
+1. With the server still stopped, revoke again every signing key that was revoked after the backup, one command each: `docker compose run --rm --no-deps witan witan keys revoke <key id> --reason <reason>` (with your compose files, before you check out another release). Do not rotate instead: a rotation keeps the old key retired for 20 minutes, so tokens it signed keep verifying until then (see "Token signing keys" above). A key that was created and revoked after the keyring backup is not in the restored set, and the command refuses it with "no signing key in the set has that key ID"; that is fine.
+2. Start the server (with `up -d --build --wait` when you have checked out another release since the last start), where only you can reach it if you can (the other removals can only be redone on the admin page, and no setting in this release closes sign-in, so a restored account can sign in meanwhile). Have an admin sign in and redo the other removals from the exported log.
 3. Only then tell people the server is back. Tell everyone who changed their password after the backup to change it again.
 
 ## The sealed directory and the upgrade from slice 2b (REQ-CRYPT-111 to 129, REQ-SEC-081)

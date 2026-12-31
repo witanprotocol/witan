@@ -126,7 +126,7 @@ function parseHeader(line: string): BackupHeader {
   }
   if (typeof h !== "object" || h === null) throw unknown;
   if (typeof h.release === "string" && h.release !== RELEASE) {
-    throw new BackupError(`release ${h.release} made this backup and this is release ${RELEASE}: load it with the release that made it, and upgrade after that`);
+    throw new BackupError(`release ${h.release} made this backup and this is release ${RELEASE}: check out release ${h.release}, build it (--build), and load the backup with that`);
   }
   const time = (v: unknown): boolean => typeof v === "string" && isRfc3339(v);
   const ok =

@@ -161,6 +161,7 @@ async function writePair(dir: string, boundDays: number, deps: BackupDeps): Prom
     }
     deps.out(`written: ${itemsFile}  sha256 ${itemsSum}`);
     deps.out(`written: ${keyringFile}  sha256 ${keyringSum}`);
+    deps.out(`Made by release ${RELEASE}. Only that release loads these files: write it down with the lines above.`);
     deps.out(`Destroy every copy of the keyring file you make elsewhere by ${destroyBy(keyringStart, boundDays).toISOString()}; this command deletes only the files in its own folder.`);
     deps.out("The key file (witan-kek) is not in the backup. Without it nobody can read a restored brain: keep a copy of it apart from these files, and apart from the backup's private key.");
     return stuck;

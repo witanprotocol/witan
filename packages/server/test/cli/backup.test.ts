@@ -169,6 +169,7 @@ describe("witan backup and witan load", () => {
       await emptyTarget();
       const b = await backup();
       for (const f of [file("items"), file("keyring")]) expect(b.text).toContain(createHash("sha256").update(readFileSync(f)).digest("hex"));
+      expect(b.text).toContain(`Made by release ${(await content(file("items"))).header.release}.`);
       expect(b.code).toBe(0);
       const l = await load(["--items", file("items"), "--keyring", file("keyring")]);
       expect(l.text).toContain("deployment.restore written");
@@ -747,7 +748,7 @@ describe("witan backup and witan load", () => {
     it("another release, a renamed file, a named pipe and a file this user cannot read, each with its own reason", async () => {
       await backup();
       const [i, r] = [file("items"), file("keyring")];
-      await refused(["--items", await remake(i, { release: "9.9.9" }), "--keyring", r], "release 9.9.9 made this backup");
+      await refused(["--items", await remake(i, { release: "9.9.9" }), "--keyring", r], "check out release 9.9.9, build it (--build)");
       const later = join(dir, files("keyring")[0]!.replace(/\d{8}T/, "20990101T"));
       copyFileSync(r, later);
       await refused(["--items", i, "--keyring", later], "was renamed: it was made as witan-keyring-");
