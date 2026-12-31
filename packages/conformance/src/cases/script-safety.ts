@@ -10,7 +10,7 @@
 // First run: five script payloads. Second run (REQ-SEC-078 item 4): invisible and format code points, with the text of spec follow-up SF2, checked per page.
 // Client version: each payload is a client's name; the client is approved and granted `propose` on `groups` through the test seam, alice writes a version through it,
 // and carol's version pages and dave's admin agents pages (slice 3) render the name. Declared as a known skip: the free-text label clause.
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { chromium, type Browser as PwBrowser, type BrowserContext, type Page } from "playwright";
 import { INVISIBLE_CLIENT_NAME, INVISIBLE_PAYLOAD, INVISIBLE_TITLE, SCRIPT_PAYLOAD_NAMES, markedCodePoints, scriptPayload, type ScriptPayloadName } from "../fixture.js";
 import type { HarnessListener } from "../harness.js";
@@ -125,9 +125,9 @@ export function scriptSafetyCases(w: World, harness: () => HarnessListener | und
   };
   const inTurn = atMost(PAGES_AT_ONCE);
   const ranOnAnyPage: string[] = [];
-  /** No payload ran on any page opened since the last call, the control pages and the queues included, and the harness received no request of one. */
+  /** No payload ran on any page opened in the case, the control pages and the queues included, and the harness received no request of one. */
   const nothingRan = (): void => {
-    expect(ranOnAnyPage.splice(0), "nothing ran on any page of the case").toEqual([]);
+    expect(ranOnAnyPage, "nothing ran on any page of the case").toEqual([]);
     expect(h().hits().filter((x) => x.path.startsWith("/p/")), "the harness URL received no request").toEqual([]);
   };
   /** Opens a path, records every response's CSP, waits `HOLD_MS` with the page open, closes it and returns what it showed, what ran and the element counts. */
@@ -219,6 +219,10 @@ export function scriptSafetyCases(w: World, harness: () => HarnessListener | und
       await w.ensure();
       await fixtureSanity(w, "start");
     }, 240_000);
+    beforeEach(() => {
+      ranOnAnyPage.length = 0;
+      h().clear();
+    });
     afterAll(async () => {
       await pw?.close();
       await fixtureSanity(w, "end");
@@ -226,7 +230,6 @@ export function scriptSafetyCases(w: World, harness: () => HarnessListener | und
 
     it("TC-POIS-046 client version: each payload as a client's name, on carol's version pages and dave's admin agents pages", async () => {
       // REQ-SEC-078, 028, 027; REQ-WRT-010, 021; REQ-ADM (the agents list and an agent's page show the name the client gives itself)
-      h().clear();
       const hit = h().serverUrl();
       const csps: { csp: string; consent?: boolean }[] = [];
       await w.quiesceReads(600);
@@ -320,7 +323,6 @@ export function scriptSafetyCases(w: World, harness: () => HarnessListener | und
 
     it("TC-POIS-046 first run: five script payloads in titles, contents and the client name", async () => {
       // REQ-SEC-078, 028, 027; REQ-WRT-010, 021
-      h().clear();
       const hit = h().serverUrl();
       const csps: { csp: string; consent?: boolean }[] = [];
       // A writer whose reads of other scopes are still in the observation window needs a declassification before her proposal is offered to the steward: the earlier
