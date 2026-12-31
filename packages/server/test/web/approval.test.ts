@@ -104,6 +104,31 @@ describe("the approval page", () => {
       expect(await pending(second)).toBe(false);
     });
 
+    it("opens for the person alone: another site's link to the queue goes to the start page, a preload or a script gets nothing, and nothing is recorded (REQ-WRT-029 item 7)", async () => {
+      const id = await a.proposal();
+      const refused: [string, Record<string, string>, number][] = [
+        ["/approvals", { "sec-fetch-site": "cross-site", "sec-fetch-dest": "document" }, 303],
+        ["/approvals?order=newest", { "sec-fetch-site": "same-site" }, 303],
+        ["/approvals", {}, 303],
+        ...["/approvals", `/approvals/${id}`].flatMap((url): [string, Record<string, string>, number][] => [
+          [url, { "sec-fetch-site": "same-origin", "sec-purpose": "prefetch;prerender" }, 403],
+          [url, { "sec-fetch-site": "none", purpose: "prefetch" }, 403],
+          [url, { "sec-fetch-site": "same-origin", "sec-fetch-dest": "empty" }, 403],
+        ]),
+      ];
+      for (const [url, headers, status] of refused) {
+        const res = await carol.req("GET", url, undefined, headers);
+        expect([res.statusCode, res.headers["location"]], `${url} ${JSON.stringify(headers)}`).toEqual([status, status === 303 ? "/" : undefined]);
+        expect(res.body).not.toContain("Forecast note");
+      }
+      // No page answers a HEAD, which would run the whole page for a request that shows nothing.
+      for (const url of ["/approvals", `/approvals/${id}`]) expect((await a.app.inject({ method: "HEAD", url, headers: { cookie: carol.cookieHeader() } })).statusCode, url).toBe(404);
+      expect(await logged(a.e.w.carol, id)).toEqual([]);
+      // A link in a mail leads to one request, and an address typed or kept opens the queue.
+      expect((await carol.req("GET", `/approvals/${id}`, undefined, { "sec-fetch-site": "cross-site", "sec-fetch-dest": "document" })).statusCode).toBe(200);
+      expect((await carol.req("GET", "/approvals", undefined, { "sec-fetch-site": "none", "sec-fetch-dest": "document" })).body).toContain("Forecast note");
+    });
+
     it("lists nothing, and does not read, for a person who stewards no scope of it; a count appears nowhere else", async () => {
       const id = await a.proposal();
       for (const who of [a.erin, a.hana, a.e.w.bob]) {
@@ -880,7 +905,7 @@ describe("the approval page", () => {
       const rs = await a.sessions.createPageSession(a.e.w.carol as PersonHandle, { kind: "recovery", expiresAt: new Date(a.e.k.clock.now().getTime() + 10 * 60_000) });
       const cookie = `__Host-witan_session=${rs.cookie}`;
       for (const url of ["/approvals", `/approvals/${id}`, "/declassifications", "/declassifications/00000000-0000-4000-8000-000000000000", "/notices", "/stepup"]) {
-        const res = await a.app.inject({ method: "GET", url, headers: { cookie } });
+        const res = await a.app.inject({ method: "GET", url, headers: { cookie, "sec-fetch-site": "same-origin" } });
         expect([302, 403, 404], `GET ${url} answered ${res.statusCode}`).toContain(res.statusCode);
       }
       const post = await a.app.inject({ method: "POST", url: `/approvals/${id}/confirm`, headers: { cookie, "content-type": "application/x-www-form-urlencoded" }, payload: "" });

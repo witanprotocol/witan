@@ -23,6 +23,7 @@ import { Gate } from "../util/gate.js";
 import { html, type Html } from "./html.js";
 import { forbiddenPage, page, sendHtml, signOutForm } from "./layout.js";
 import { mark } from "./mark.js";
+import { HOME, isListAddress, isOwnNavigation } from "./opened-by.js";
 import { humanRoute } from "./pages.js";
 import { shellFor } from "./shell.js";
 
@@ -55,6 +56,17 @@ export function safeReturnTo(raw: unknown, base: URL): string {
   const u = new URL(candidate, base);
   const out = `${u.pathname}${u.search}`;
   return /^[\x21-\x7e]+$/.test(out) && !out.startsWith("//") ? out : "/";
+}
+
+/** The way back that the address of a sign-in page names. A list opens only from this server's own pages (REQ-WRT-029 item 7), so a link of another site cannot name one. */
+function returnToOf(req: FastifyRequest, base: URL): string {
+  const to = safeReturnTo((req.query as Record<string, unknown>)["return_to"], base);
+  return !isOwnNavigation(req) && leadsToList(to, base) ? HOME : to;
+}
+
+/** Whether a way back is a list, or a page with a way back of its own that leads to one (`/notices` sends a person without notices on). */
+function leadsToList(to: string, base: URL): boolean {
+  return isListAddress(to) || new URL(to, base).searchParams.getAll("return_to").some((next) => leadsToList(safeReturnTo(next, base), base));
 }
 
 function sameToken(a: unknown, b: unknown): boolean {
@@ -255,8 +267,7 @@ export function registerSignin(app: FastifyInstance, deps: SigninDeps): void {
   }
 
   humanRoute(app, { method: "GET", path: "/signin", session: "none" }, async (req, reply) => {
-    const q = req.query as Record<string, unknown>;
-    const returnTo = safeReturnTo(q["return_to"], cfg.publicBaseUrl);
+    const returnTo = returnToOf(req, cfg.publicBaseUrl);
     return sendHtml(reply, 200, signinPage(form(issueCsrf(reply), returnTo, undefined, noticeNow())));
   });
 
@@ -264,7 +275,7 @@ export function registerSignin(app: FastifyInstance, deps: SigninDeps): void {
   // unknown credential, another account's credential, a disabled account and a bad signature. The attempt was ended, and its cookie cleared, when the refusal was answered.
   humanRoute(app, { method: "GET", path: "/signin/refused", session: "none" }, async (req, reply) => {
     const q = req.query as Record<string, unknown>;
-    const returnTo = safeReturnTo(q["return_to"], cfg.publicBaseUrl);
+    const returnTo = returnToOf(req, cfg.publicBaseUrl);
     // No cookie is cleared here: the refusal cleared the attempt cookie when it was answered, and the response of this page sets what a wrong password's does.
     // After a refused passkey sign-in (slice 2d) only the line differs.
     return sendHtml(reply, 401, signinPage(form(issueCsrf(reply), returnTo, q["with"] === "passkey" ? PASSKEY_FAILED : FAILED, notice)));
