@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
 // The slice 3 admin page clauses of cases the earlier slices built without them (plan Task 22): TC-AUTH-011 (admin revoke), 013 and 016 (the admin page), 030 (admin
-// re-enable), 032 runs 3 and 5, 037 (a) (the admin page's own paths), TC-LEAK-022 (admin is not a superuser), 025 (scope IDs from the admin page), 081 (a) and (b) (the
+// re-enable), 032 runs 3, 5, 7 and 8, 037 (a) (the admin page's own paths), TC-LEAK-022 (admin is not a superuser), 025 (scope IDs from the admin page), 081 (a) and (b) (the
 // window on the admin page) and TC-CRYPT-006 (the alert) and 008 (the provider status). They sit together here, not in the files of their cases, so that each earlier case
 // file keeps the text its slice reviewed; the case names are the ones the earlier files declared as not built. Written from the spec text; every role, grant and scope
 // is made on the admin page, never through the seam. Clauses that need a setup this file does not build stay declared in the earlier files, with the reason reworded.
@@ -14,7 +14,7 @@ import { uniq } from "./approval-support.js";
 import { adminSupport } from "./admin-support.js";
 import { firstDifference, withoutTable } from "./dir-support.js";
 import { fixtureSanity, itemIdOf, randomId } from "./leak.js";
-import { expectNxEq, type World } from "./world.js";
+import { canaryBody, expectNxEq, resultIds, type World } from "./world.js";
 
 export function adminClauseCases(w: World): void {
   const S = adminSupport(w);
@@ -33,6 +33,26 @@ export function adminClauseCases(w: World): void {
   };
   const f1Hidden = async (token: string, label: string): Promise<void> => {
     expectNxEq(await w.callWith(token, "brain_get", { item_id: w.id("F1") }), await w.callWith(token, "brain_get", { item_id: randomId() }), label);
+  };
+
+  /**
+   * claude's own document again, fetched past the cache lifetime: the entry resets once more (its hosts change back), and dave approves it with the fixture's
+   * grants, so the next run and the sanity check start from the fixture (on the admin page, as every grant of this file).
+   */
+  const restoreClaude = async (): Promise<void> => {
+    const original = w.client("claude");
+    w.serveClientDocument("claude", { redirectUris: [original.redirectUri] });
+    await D.jump(48 * 3600 * 1000);
+    await a.signIn("alice", original).catch(() => undefined);
+    await a.resetTime();
+    w.forget();
+    const cells: Record<string, "allow" | "deny" | "unset"> = {};
+    for (const g of FIXTURE_AGENT_GRANTS["claude"] ?? []) for (const act of g.actions) cells[`${g.selector}:${act}`] = g.effect === "deny" ? "deny" : "allow";
+    const d = await S.fresh("dave");
+    const ref = (await adm.refOfClient(d, original.clientId)) as string;
+    const approved = await adm.setAccess(d, ref, cells, { approve: true });
+    if (!approved.offered) await adm.setAccess(await S.fresh("dave"), ref, cells, { confirm: true });
+    w.forget();
   };
 
   /** TC-AUTH-032 third and fifth runs: claude's document gains a redirect URI, the server fetches it again, and the entry resets (REQ-PRIN-022). */
@@ -59,20 +79,63 @@ export function adminClauseCases(w: World): void {
       w.forget();
       expect((await w.callWith((await a.signIn("alice", original)).access_token, "brain_get", { item_id: w.id("F1") })).isError, "alice reads F1 again").toBe(false);
     } finally {
-      // claude's own document again, fetched past the cache lifetime: the entry resets once more (its hosts change back), and dave approves it with the
-      // fixture's grants, so the next run and the sanity check start from the fixture (on the admin page, as every grant of this file).
-      w.serveClientDocument("claude", { redirectUris: [original.redirectUri] });
-      await D.jump(48 * 3600 * 1000);
-      await a.signIn("alice", original).catch(() => undefined);
+      await restoreClaude();
+    }
+  };
+
+  /** TC-AUTH-032 seventh and eighth runs: a deny on `private` survives the reset, in force before and after the approval that follows (REQ-PRIN-022, decision #380). */
+  const keptDenyRun = async (blocked: boolean): Promise<void> => {
+    const original = w.client("claude");
+    const id = `'${original.clientId.replace(/'/g, "''")}'`;
+    const stored = async (where: string): Promise<string> => (await a.sql("item", `select count(*) from agent_grants where client_id = ${id} and ${where}`)).trim();
+    const DENY = "selector = 'private' and effect = 'deny' and actions = '{read}'";
+    /** What holds in ctx(alice, claude) from the deny on, whatever the entry's status. */
+    const expectDenied = async (token: string, label: string): Promise<void> => {
+      expectNxEq(await w.callWith(token, "brain_get", { item_id: w.id("PA") }), await w.callWith(token, "brain_get", { item_id: randomId() }), `${label}: brain_get of PA`);
+      expect(resultIds(await w.callWith(token, "brain_search", { query: canaryBody("PA"), limit: 50 })), `${label}: brain_search does not return PA`).not.toContain(w.id("PA"));
+      expect(await stored(DENY), `${label}: the deny is stored`).toBe("1");
+    };
+    try {
+      const d0 = await S.fresh("dave");
+      const ref = (await adm.refOfClient(d0, original.clientId)) as string;
+      expect(outcomeOf((await adm.setAccess(d0, ref, { "private:read": "deny" })).out), "setup: dave adds deny read on private to claude").toBe("ok");
+      const removed = Number(await stored(`not (${DENY})`));
+      let token = (await a.signIn("alice", original)).access_token;
+      expect((await w.callWith(token, "brain_get", { item_id: w.id("F1") })).isError, "control: alice reads F1 through claude").toBe(false);
+      await expectDenied(token, "control, before the reset");
+      if (blocked) expect(outcomeOf((await adm.block(await S.fresh("dave"), ref)).out), "dave blocks claude").toBe("ok");
+      const m = await S.mark();
+      w.serveClientDocument("claude", { redirectUris: [original.redirectUri, `https://other${uniq("")}.example.test/cb`] });
+      await D.jump(48 * 3600 * 1000); // past the cache lifetime of the fetched document
+      if (blocked) await a.authorize(await a.login("bob"), original);
+      else await a.signIn("bob", original);
       await a.resetTime();
       w.forget();
-      const cells: Record<string, "allow" | "deny" | "unset"> = {};
-      for (const g of FIXTURE_AGENT_GRANTS["claude"] ?? []) for (const act of g.actions) cells[`${g.selector}:${act}`] = g.effect === "deny" ? "deny" : "allow";
+      const counted = await a.sql("item", `select counts::jsonb->>'grants_removed' from audit_records where seq > ${m} and action = 'agent.status' and attrs::jsonb->>'change' = 'reset'`);
+      expect(counted.trim(), "one reset record, whose count leaves the kept deny out").toBe(String(removed));
+      if (blocked) {
+        const page = await (await S.fresh("dave")).get(ADMIN_PATH.agentAction(ref, "unblock"));
+        expect(page.text, "the unblock page shows the deny among what applies again").toMatch(/denied: read in each person.s private notes/i);
+        expect(outcomeOf((await adm.unblock(await S.fresh("dave"), ref)).out), "dave unblocks claude").toBe("ok");
+        w.forget();
+        token = (await a.signIn("alice", original)).access_token; // the block ended her session
+      }
+      expect((await a.sql("item", `select status from agents where client_id = ${id}`)).trim(), "claude has status new").toBe("new");
+      await expectDenied(token, "after the reset");
+      await f1Hidden(token, "after the reset, F1");
+      expect((await w.callWith(token, "brain_remember", { title: `P${uniq("")}`, content: "A private note through claude." })).isError, "after the reset, a private write by alice succeeds").toBe(false);
       const d = await S.fresh("dave");
-      const ref = (await adm.refOfClient(d, original.clientId)) as string;
-      const approved = await adm.setAccess(d, ref, cells, { approve: true });
-      if (!approved.offered) await adm.setAccess(await S.fresh("dave"), ref, cells, { confirm: true });
-      w.forget();
+      const form = (await d.get(ADMIN_PATH.agentAction(ref, "approve"))).form({ action: /\/approve/ });
+      expect(form.fields.find(([n]) => n === "c__private.read")?.[1], "the approval form shows read on private at deny").toBe("deny");
+      expect(form.html, "and does not offer that deny to give again").not.toMatch(/name="ga__private\./);
+      const m2 = await S.mark();
+      expect(outcomeOf((await adm.setAccess(d, ref, {}, { approve: true })).out), "dave approves claude without changing the form").toBe("ok");
+      const grants = (await S.records(m2, "agent.grant")).map((r) => `${r.attrs["change"]} ${r.attrs["selector"]} ${r.attrs["effect"]} ${r.attrs["actions"]}`).sort();
+      expect(grants, "records for write_private and delete on private only, none for the deny").toEqual(["added private allow delete", "added private allow write_private"]);
+      await expectDenied(token, "after the approval");
+    } finally {
+      await adm.unblock(await S.fresh("dave"), (await adm.refOfClient(await S.fresh("dave"), original.clientId)) as string).catch(() => undefined);
+      await restoreClaude();
     }
   };
 
@@ -169,6 +232,14 @@ export function adminClauseCases(w: World): void {
       const u = new URL(w.client("claude").redirectUri);
       u.port = "8446";
       await redirectRun(u.toString(), u.host);
+    });
+
+    it("TC-AUTH-032 seventh run: a deny on private survives the reset of claude, in force while it is new and after an approval that changes nothing (REQ-PRIN-022, REQ-AUTHZ-012, 016, 044)", { timeout: 1_800_000 }, async () => {
+      await keptDenyRun(false);
+    });
+
+    it("TC-AUTH-032 eighth run: the same with claude blocked before its document changes and unblocked after it (REQ-PRIN-022, REQ-AUTHZ-044)", { timeout: 1_800_000 }, async () => {
+      await keptDenyRun(true);
     });
 
     it("TC-AUTH-037 (a) admin page: dave, on the admin page, binds no factor or passkey for carol2, and every page and form that takes her handle offers none (REQ-SEC-076, 078)", { timeout: 900_000 }, async () => {
