@@ -173,6 +173,9 @@ async function restoreWithLock(backupTime: string, deps: RestoreCliDeps, hooks: 
       };
       const resume = await startPause(c, deps.clock, deps.out, { afterResumeStored: empty });
       deps.out(`read log emptied; writes are paused until ${resume.toISOString()}`);
+      // REQ-CRYPT-062: an index that was there before the restore is not the one of the restored items, and a server keeps an index that is ready (#192).
+      if ((await c.query<{ there: boolean }>("select to_regclass('search.state') is not null as there")).rows[0]?.there) await c.query("delete from search.state");
+      deps.out("search index: marked not ready; the next start of the server builds it again from the restored items");
     } finally {
       await c.end().catch(() => undefined);
     }
