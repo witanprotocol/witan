@@ -44,7 +44,7 @@ export async function brainWithdraw(d: ToolDeps, token: TokenContext, args: unkn
     if (!proposal) return INVALID_STATE;
     proposalRef = proposal.ref;
 
-    // Every check on the version has passed, so a failure from here on is `unavailable` and logged, the item store's included: `not_found` would tell the
+    // Every check on the version has passed, so a failure from here on is `unavailable` and logged, the item store's included: NOT_FOUND would tell the
     // writer that the note is gone while it is still pending. Only the writer of a pending version they may read gets this far.
     const deps: ToolDeps = { ...d, ring: unavailableOnFailure(d.ring) };
     const opened = await openVersions([permit], { keys: d.keys, ring: deps.ring, loadRows: (ids) => loadSealedRows(ctx.client, ids), report: reporterOf(deps, ctx), unchanged: unchangedOf(deps) });

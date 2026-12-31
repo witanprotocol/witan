@@ -42,7 +42,7 @@ export async function brainReject(d: ToolDeps, token: TokenContext, args: unknow
     const proposal = (await ctx.client.query<{ ref: string }>("select ref from proposals where version_id = $1 and state = 'open'", [id])).rows[0];
     if (!proposal) return NOT_FOUND;
 
-    // This call changes a version, so a failure from here on is `unavailable` and logged, the item store's included (REQ-AUTHZ-043): `not_found` would tell
+    // This call changes a version, so a failure from here on is `unavailable` and logged, the item store's included (REQ-AUTHZ-043): NOT_FOUND would tell
     // the steward that the proposal is gone while it can still be approved.
     const deps: ToolDeps = { ...d, ring: unavailableOnFailure(d.ring) };
     const opened = await openVersions([permit], { keys: d.keys, ring: deps.ring, loadRows: (ids) => loadSealedRows(ctx.client, ids), report: reporterOf(deps, ctx), unchanged: unchangedOf(deps) });
