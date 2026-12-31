@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
-// Pagination cursors for `brain_search` and `brain_list_scopes` (REQ-RET-008, 013; REQ-AUTHZ-038; REQ-CRYPT-025). A cursor is an AEAD-sealed record under the day's pagination
+// Pagination cursors for `brain_search`, `brain_list_scopes` and `brain_list_pending` (REQ-RET-008, 013; REQ-AUTHZ-038; REQ-CRYPT-025). A cursor is an AEAD-sealed record under the day's pagination
 // key. It holds only the last (score, version ID) and an expiry, and carries no permission: every page recomputes what the caller may read.
 // The person, the agent, the query text and the set of scope_ids are bound through the AAD, so another caller or another query fails to open it.
 import { createHash } from "node:crypto";
@@ -9,7 +9,7 @@ import { CryptoError, open, seal, sealedKeyId } from "../crypto/aead.js";
 import { aad, UnknownLayout } from "../crypto/encoding.js";
 import type { KeyService } from "../crypto/key-service.js";
 
-/** The last result of a page: the next page starts after it. `score` is an integer as a decimal string (reciprocal rank fusion, see query.ts; the place of the scope's kind in a scope list). */
+/** The last result of a page: the next page starts after it. `score` is an integer as a decimal string (reciprocal rank fusion, see query.ts; the place of the scope's kind in a scope list; microseconds since 1970 in the pending list). */
 export interface Position {
   score: string;
   versionId: string;
@@ -29,7 +29,15 @@ export interface ScopeListBinding {
   agent: string;
   list: "scopes";
 }
-type AnyBinding = CursorBinding | ScopeListBinding;
+/** What a cursor of `brain_list_pending` is bound to: the arguments that choose the list, `null` for one the call left out. */
+export interface PendingListBinding {
+  person: string;
+  agent: string;
+  list: "pending";
+  relation: "writer" | "steward" | null;
+  scopeId: string | null;
+}
+type AnyBinding = CursorBinding | ScopeListBinding | PendingListBinding;
 
 /** One error and one message for every kind of bad cursor, so the refusal tells nothing about why (REQ-RET-013 item 3). */
 export class InvalidCursor extends Error {
@@ -47,7 +55,7 @@ export const canonicalScopeIds = (ids: readonly string[]): string[] => [...new S
 
 function queryHash(b: AnyBinding): string {
   return createHash("sha256")
-    .update(JSON.stringify("list" in b ? { list: b.list } : [b.query, b.scopeIds === null ? null : canonicalScopeIds(b.scopeIds)]))
+    .update(JSON.stringify("list" in b ? (b.list === "scopes" ? { list: b.list } : { list: b.list, relation: b.relation, scope_id: b.scopeId }) : [b.query, b.scopeIds === null ? null : canonicalScopeIds(b.scopeIds)]))
     .digest("hex");
 }
 
