@@ -152,13 +152,14 @@ export function registerAuthorize(app: FastifyInstance, deps: AuthorizeDeps): vo
     const hidden = (name: string, value: string | undefined): Html => (value === undefined ? html`` : html`<input type="hidden" name="${name}" value="${value}">\n`);
     const redirectHost = new URL(redirectUri).host || new URL(redirectUri).protocol;
     const formAction = /^https?:$/.test(new URL(redirectUri).protocol) ? new URL(redirectUri).origin : new URL(redirectUri).protocol;
-    // The level is computed here, from the client as it stands now (REQ-PRIN-012), so a client that matches no row of the table (A4) is warned too.
+    // The level is computed here, from the client as it stands now (REQ-PRIN-012), so a client that matches no row of the table (A4) is warned too. A blocked agent
+    // gets the same warning (REQ-PRIN-013 item 2) without the advice on approving, which its page does not offer.
     const level = assuranceLevel(client);
     const warning =
       level === "A3"
-        ? html`<p class="warning" role="note" data-warning="a3"><strong>${CONSENT_TEXT.a3Warning}</strong> Another program on this computer could pretend to be it and receive the access you approve. Approve only if you just started this sign-in yourself. It begins with the least access, your private notes only, until an administrator grants more.</p>\n`
+        ? html`<p class="warning" role="note" data-warning="a3"><strong>${CONSENT_TEXT.a3Warning}</strong> Another program on this computer could pretend to be it${blocked ? "." : " and receive the access you approve. Approve only if you just started this sign-in yourself. It begins with the least access, your private notes only, until an administrator grants more."}</p>\n`
         : level === "A4"
-          ? html`<p class="warning" role="note" data-warning="a4"><strong>${CONSENT_TEXT.a4Warning}</strong> Approve only if you started this sign-in yourself and trust it.</p>\n`
+          ? html`<p class="warning" role="note" data-warning="a4"><strong>${CONSENT_TEXT.a4Warning}</strong>${blocked ? "" : " Approve only if you started this sign-in yourself and trust it."}</p>\n`
           : html``;
     // The document host, the return host and a name are values a client supplied: shown as text with every invisible code point marked (REQ-SEC-078).
     // REQ-PRIN-013 item 4: every server fact (warning, host, registration note, return host) comes before a name the client chose, and the name ends the
@@ -189,7 +190,7 @@ ${hidden("client_id", client.clientId)}${hidden("redirect_uri", redirectUri)}${h
     if (blocked) {
       const body = html`<h1>This application is blocked</h1>
 <p class="error" role="alert">An administrator has blocked this application, so it cannot connect to your Witan brain. Ask an administrator. Nothing was approved.</p>
-<p>${who} asked to connect. Returning goes to <strong>${text(redirectHost)}</strong>.</p>
+${warning}<p>${who} asked to connect. Returning goes to <strong>${text(redirectHost)}</strong>.</p>
 ${name}${form}`;
       return sendHtml(reply, 403, page("Application blocked", body, { brand: "plain" }), { formAction });
     }
