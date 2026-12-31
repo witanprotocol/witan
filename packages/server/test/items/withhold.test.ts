@@ -294,8 +294,38 @@ describe("deleting a shared version (T8)", () => {
       expect(await status(v)).toBe("published");
       expect(await status(d)).toBe("published");
       expect(await audited()).toEqual([]);
-      expect(a.logs.filter((l) => l.includes("1 to hide, 1 to send back"))).toHaveLength(1);
+      const line = () => a.logs.filter((l) => l.startsWith("delete of a shared note"));
+      expect(line()).toEqual(["delete of a shared note did not finish (1 to hide, 1 to send back): time_limit"]);
+      // Ended before the list was complete, as when the database stops a query that takes too long.
+      a.logs.length = 0;
+      const { transition } = deps();
+      const stops = async () => {
+        const c = await transition.pool.connect();
+        const query = c.query.bind(c) as (...x: unknown[]) => unknown;
+        c.query = ((...x: unknown[]) => (String(x[0]).includes("witan_withhold_plan") ? query("do $$ begin raise exception 'stopped' using errcode = '57014'; end $$") : query(...x))) as typeof c.query;
+        const release = c.release.bind(c);
+        c.release = (e) => (Reflect.deleteProperty(c, "query"), Reflect.deleteProperty(c, "release"), release(e));
+        return c;
+      };
+      const stopped = new Proxy(transition.pool, { get: (t, k) => (k === "connect" ? stops : typeof Reflect.get(t, k) === "function" ? (Reflect.get(t, k) as () => unknown).bind(t) : (Reflect.get(t, k) as unknown)) });
+      await expect(remove(v, { link, over: { transition: { ...transition, pool: stopped } } })).rejects.toThrow(/stopped/);
+      expect(line()).toEqual(["delete of a shared note did not finish (number not known): db_57014"]);
+      expect(await status(v)).toBe("published");
+      a.logs.length = 0;
       expect(await remove(v, { link })).toEqual(DONE);
+    });
+
+    it("a try that the database ends for a deadlock is made again, and the log says nothing of it", async () => {
+      const v = await shared("Root");
+      const d = await builtOn(await shared("Built on it"), v);
+      let tries = 0;
+      const append: EraseDeps["audit"]["append"] = async (...args) => {
+        if (++tries === 1) throw Object.assign(new Error("deadlock detected"), { code: "40P01" });
+        return a.audit.audit.append(...args);
+      };
+      expect(await remove(v, { over: { audit: { ...a.audit.audit, append } } })).toEqual(DONE);
+      expect([tries, await status(v), await status(d)]).toEqual([2, "erased", "withheld"]);
+      expect(a.logs).toEqual([]);
     });
   });
 

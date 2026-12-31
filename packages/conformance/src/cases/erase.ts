@@ -89,7 +89,7 @@ export function eraseCases(w: World): void {
     });
 
     describe("TC-LEAK-116 deleting a note does not remove what its readers read", () => {
-      notBuilt("TC-LEAK-116 run 3", "carol deletes F1 on the page and dave deletes the withheld Z1 on the admin page: the delete of shared notes and withholding are not built (slice 5)");
+      notBuilt("TC-LEAK-116 run 3", "dave cannot delete the withheld Z1 yet (slice 5, restoring)");
 
       /** alice reads F1 and writes the private note N; after W she reads N, or does not. */
       const noteOnF1 = async (o: { readAgain: boolean }): Promise<Proposed> => {

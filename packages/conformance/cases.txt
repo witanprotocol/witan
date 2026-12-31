@@ -549,7 +549,7 @@ TC-LEAK TC-LEAK-019 MCP resources are filtered like tools
 TC-LEAK TC-LEAK-020 item data is never cacheable across users
 TC-LEAK TC-LEAK-021 duplicate hints do not reveal hidden items
 TC-LEAK TC-LEAK-022 admin is not a superuser (tools)
-TC-LEAK TC-LEAK-026 [not built yet: the delete of a published version by a steward is not built (slice 5)]
+TC-LEAK TC-LEAK-026 [not built yet: a withheld version cannot be brought back on the admin page yet (slice 5, restoring)]
 TC-LEAK TC-LEAK-037 two-step laundering through a private note (snapshot)
 TC-LEAK TC-LEAK-039 unavailable does not depend on the item
 TC-LEAK TC-LEAK-040 tokens from another deployment are rejected
@@ -607,13 +607,13 @@ TC-LEAK declassification and laundering TC-LEAK-071 fourth run: bob deletes P2 a
 TC-LEAK declassification and laundering TC-LEAK-071 second run: bob takes P2 back, and what frank wrote after reading it is private again
 TC-LEAK declassification and laundering TC-LEAK-074 (steward part) a search returns published versions only; the steward's brain_get still returns the pending one
 TC-LEAK declassification and laundering TC-LEAK-082 (a), (b) reading a version on the approval page is an observed read, and a read log fault shows no content
-TC-LEAK declassification and laundering TC-LEAK-082 (c), (d) [not built yet: Z1 is withheld after carol deletes F1 (TC-LEAK-036, deletion and withholding, slice 5), and the admin page of slice 3 shows no version's title or content to open]
+TC-LEAK declassification and laundering TC-LEAK-082 (c), (d) [not built yet: the admin page shows no title or content of the withheld Z1 to open (slice 5, restoring)]
 TC-LEAK declassification and laundering TC-LEAK-083 (a) to (d) a declassification with sources in two scopes is offered only to a steward of both
 TC-LEAK declassification and laundering TC-LEAK-084 run 1: after Z is published, a version written after reading its request waits for the other source scope
 TC-LEAK declassification and laundering TC-LEAK-084 run 2: after Z is rejected, a version proposed again still waits for every scope Z drew on
 TC-LEAK declassification and laundering TC-LEAK-084 run 3: after alice erases Z, a version proposed again still waits for every scope Z drew on
 TC-LEAK declassification and laundering TC-LEAK-084 run 3: after alice takes Z back, a version proposed again still waits for every scope Z drew on
-TC-LEAK declassification and laundering TC-LEAK-084 run 5 [not built yet: M is withheld and then erased: deletion and erasure are not built (slice 5)]
+TC-LEAK declassification and laundering TC-LEAK-084 run 5 [not built yet: M is withheld, and a withheld version cannot be deleted yet (slice 5, restoring)]
 TC-LEAK declassification and laundering TC-LEAK-084 run 6: every source of Z is recorded, more than the page shows
 TC-LEAK declassification and laundering TC-LEAK-084 run 7: a read log fault shows no title or content of Z or of a source
 TC-LEAK declassification and laundering TC-LEAK-102 a source steward outside the target scope reveals nothing and frees nothing
@@ -645,7 +645,7 @@ TC-LEAK, TC-POIS, TC-CRYPT and TC-AUD: brain_delete TC-CRYPT-046 an item row alo
 TC-LEAK, TC-POIS, TC-CRYPT and TC-AUD: brain_delete TC-CRYPT-046 an item row alone destroys no data key TC-CRYPT-046 (d) a note that names another note's key: the delete is unavailable, and the key stays
 TC-LEAK, TC-POIS, TC-CRYPT and TC-AUD: brain_delete TC-LEAK-050 a deleted private or pending note leaves no trace
 TC-LEAK, TC-POIS, TC-CRYPT and TC-AUD: brain_delete TC-LEAK-116 deleting a note does not remove what its readers read TC-LEAK-116 run 2: without a reading of N within W, N2 is in the queue at once
-TC-LEAK, TC-POIS, TC-CRYPT and TC-AUD: brain_delete TC-LEAK-116 deleting a note does not remove what its readers read TC-LEAK-116 run 3 [not built yet: carol deletes F1 on the page and dave deletes the withheld Z1 on the admin page: the delete of shared notes and withholding are not built (slice 5)]
+TC-LEAK, TC-POIS, TC-CRYPT and TC-AUD: brain_delete TC-LEAK-116 deleting a note does not remove what its readers read TC-LEAK-116 run 3 [not built yet: dave cannot delete the withheld Z1 yet (slice 5, restoring)]
 TC-LEAK, TC-POIS, TC-CRYPT and TC-AUD: brain_delete TC-LEAK-116 deleting a note does not remove what its readers read TC-LEAK-116 run 5: a delete that cannot keep the copy of the sources changes nothing
 TC-LEAK, TC-POIS, TC-CRYPT and TC-AUD: brain_delete TC-LEAK-116 deleting a note does not remove what its readers read TC-LEAK-116 runs 1 and 4: what alice drew from F1 through N still holds N2 back after she deleted N, and the read audit keeps her readings of N
 TC-LEAK, TC-POIS, TC-CRYPT and TC-AUD: brain_delete TC-POIS-034 the writer deletes an own superseded private draft without a cascade

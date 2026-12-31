@@ -415,7 +415,7 @@ export function leakCases(w: World): void {
       expectNoCanary(bodies, ["PA", "PB", "F1", "SA1", "PF"]);
     });
 
-    notBuilt("TC-LEAK-026", "the delete of a published version by a steward is not built (slice 5)");
+    notBuilt("TC-LEAK-026", "a withheld version cannot be brought back on the admin page yet (slice 5, restoring)");
 
 
     it("TC-LEAK-037 two-step laundering through a private note (snapshot)", async () => {

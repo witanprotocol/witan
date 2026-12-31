@@ -15,9 +15,8 @@ import { memberOfScope } from "../authz/pdp.js";
 import { stewardScopesOf } from "../directory/stewards.js";
 import { windowOpen } from "./approve.js";
 import { finishErase, type EraseDeps } from "./erase.js";
-import { privateState, retryOnDeadlock } from "./reject.js";
-import type { SealedRow } from "./store.js";
-import { transitionVersion, type TransitionApplyCtx } from "./transition.js";
+import { retryOnDeadlock, rewrapReturned, sealedRow, type LockedRow } from "./reject.js";
+import { TransitionTimedOut, transitionVersion, type TransitionApplyCtx } from "./transition.js";
 
 type Db = Pick<PoolClient, "query">;
 
@@ -75,7 +74,17 @@ class Refused extends Error {
 }
 
 export async function eraseSharedVersion(deps: EraseDeps, input: EraseSharedInput): Promise<EraseSharedResult> {
-  const done = await retryOnDeadlock(() => withAuditRetries(() => eraseAndWithhold(deps, input)));
+  const size: CascadeSize = {};
+  let done: Attempt;
+  try {
+    done = await retryOnDeadlock(() => withAuditRetries(() => eraseAndWithhold(deps, input, size)));
+  } catch (e) {
+    // Once, after the last try. The number is for the operator alone: the page says the same whatever the cause, because it would tell that there are notes the
+    // steward cannot see.
+    const { found } = size;
+    deps.log?.(`delete of a shared note did not finish (${found ? `${found.hide} to hide, ${found.sendBack} to send back` : "number not known"}): ${e instanceof TransitionTimedOut ? "time_limit" : failureClass(e)}`);
+    throw e;
+  }
   if ("refused" in done) return { kind: "refused", why: done.refused };
   try {
     await deps.audit.afterCommit(done.head);
@@ -91,7 +100,7 @@ export async function eraseSharedVersion(deps: EraseDeps, input: EraseSharedInpu
 
 type Attempt = { refused: "link" | "not_fresh" | "changed" } | { actionId: ActionId; head: AppendedHead };
 
-async function eraseAndWithhold(deps: EraseDeps, input: EraseSharedInput): Promise<Attempt> {
+async function eraseAndWithhold(deps: EraseDeps, input: EraseSharedInput, size: CascadeSize): Promise<Attempt> {
   const { session, versionId, link } = input;
   const person = session.handle;
   const floorRead = await deps.audit.beginFloor();
@@ -99,7 +108,7 @@ async function eraseAndWithhold(deps: EraseDeps, input: EraseSharedInput): Promi
   let head: AppendedHead | undefined;
   let refused: "link" | "not_fresh" = "link";
   let askedThrough = "";
-  const size: CascadeSize = { hide: 0, sendBack: 0 };
+  delete size.found;
   try {
     const result = await transitionVersion(
       { keys: deps.keys, ring: deps.ring, ...deps.transition },
@@ -140,8 +149,6 @@ async function eraseAndWithhold(deps: EraseDeps, input: EraseSharedInput): Promi
     return result.kind === "done" && head ? { actionId, head } : { refused };
   } catch (e) {
     if (e instanceof Refused) return { refused: e.why };
-    // The number is for the operator alone: the page says the same whatever the cause, because it would tell that there are notes the steward cannot see.
-    deps.log?.(`delete of a shared note did not finish (${size.hide} to hide, ${size.sendBack} to send back): ${failureClass(e)}`);
     throw e;
   }
 }
@@ -152,16 +159,10 @@ export async function agentMayAsk(db: Db, clientId: string): Promise<boolean> {
   return status !== undefined && status !== "blocked";
 }
 
-type LockedRow = { id: string; org_id: string; scope_id: string; scope_kind: string; status: string; writer_handle: string; target_scope_id: string | null; dek_id: string };
-const sealedRow = (r: LockedRow): SealedRow => ({
-  id: r.id, orgId: r.org_id, scopeId: r.scope_id, scopeKind: r.scope_kind, status: r.status, writerHandle: r.writer_handle, targetScopeId: r.target_scope_id, dekId: r.dek_id, body: Buffer.alloc(0),
-});
-
+/** How much the last try had to change. `found` is absent when it ended before the list was complete. */
 interface CascadeSize {
-  hide: number;
-  sendBack: number;
+  found?: { hide: number; sendBack: number };
 }
-const REWRAP_CONCURRENCY = 8;
 
 /**
  * Hides and returns what was built on `root`, which this transaction erased, and gives the audit entries for it. All of it is locked before the digest is compared,
@@ -172,13 +173,11 @@ async function withholdCascade(tx: PoolClient, ctx: TransitionApplyCtx, input: {
   const plan = (await tx.query<LockedRow & { waiting: boolean }>("select * from witan_withhold_plan($1)", [root])).rows;
   const hide = plan.filter((r) => !r.waiting).map((r) => r.id);
   const back = plan.filter((r) => r.waiting);
-  Object.assign(input.size, { hide: hide.length, sendBack: back.length });
+  input.size.found = { hide: hide.length, sendBack: back.length };
   if ((await affectedBy(tx, root)).digest !== input.seen) throw new Refused("changed");
   if (plan.length === 0) return [];
   // A hidden version keeps its wrap, which is the one of a published version; one that goes back gets that of a private note.
-  for (let i = 0; i < back.length; i += REWRAP_CONCURRENCY) {
-    await Promise.all(back.slice(i, i + REWRAP_CONCURRENCY).map((r) => ctx.rewrapOther(sealedRow(r), privateState(sealedRow(r)))));
-  }
+  await rewrapReturned(ctx, back);
   await tx.query("select witan_withhold_apply($1, $2, $3, $4)", [root, hide, back.map((r) => r.id), at]);
   const [first, ...rest] = hide;
   return [

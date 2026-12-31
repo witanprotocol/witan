@@ -22,7 +22,7 @@ import { checkDelete, checkVersion } from "../authz/pep.js";
 import type { Clock } from "../clock.js";
 import type { KeyService } from "../crypto/key-service.js";
 import type { KeyringStore } from "../keyring/store.js";
-import { retryOnDeadlock, systemRejectCascade, type RejectDeps } from "./reject.js";
+import { retryOnDeadlock, sealedRow, systemRejectCascade, type LockedRow, type RejectDeps } from "./reject.js";
 import type { IntegrityReason } from "./sealing.js";
 import type { SealedRow } from "./store.js";
 import { transitionVersion } from "./transition.js";
@@ -73,15 +73,10 @@ async function eraseInItemStore(deps: EraseDeps, { versionId, caller }: EraseInp
       settings: caller.rlsSettings,
       lockAndLoad: async (tx) => {
         const locked = (
-          await tx.query<{ id: string; org_id: string; scope_id: string; scope_kind: string; status: string; writer_handle: string; target_scope_id: string | null; dek_id: string; predecessor: string | null }>(
-            "select * from witan_erase_lock($1)",
-            [versionId],
-          )
+          await tx.query<LockedRow & { predecessor: string | null }>("select * from witan_erase_lock($1)", [versionId])
         ).rows;
         stoppedAt = locked.at(-1)?.predecessor ?? null;
-        rows = locked.map((r) => ({
-          id: r.id, orgId: r.org_id, scopeId: r.scope_id, scopeKind: r.scope_kind, status: r.status, writerHandle: r.writer_handle, targetScopeId: r.target_scope_id, dekId: r.dek_id, body: Buffer.alloc(0),
-        }));
+        rows = locked.map(sealedRow);
         return rows[0] ?? null;
       },
       decide: async (tx, row) => {
