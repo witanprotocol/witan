@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { OffsetClock } from "../../src/clock.js";
 import { loadConfig, type ToolLimits } from "../../src/config.js";
 import { calledTools, ToolCallLimiter } from "../../src/mcp/limits.js";
+import { MAX_SEARCHES, MAX_SEARCHES_PER_PERSON, MAX_WAIT_MS, SEARCHES_AT_ONCE, SearchQueue } from "../../src/search/queue.js";
 import { startTestDb, type TestDb } from "../helpers/testdb.js";
 
 const LIMITS: ToolLimits = { callsPerMinute: 5, callsPerDay: 100, writesPerMinute: 3, writesPerDay: 100, rejectsPerHour: 2 };
@@ -95,6 +96,63 @@ describe("the limit on tool calls (REQ-TOOL-014)", () => {
     expect(loadConfig({ ...env, WITAN_TOOL_CALLS_PER_MINUTE: "7", WITAN_TOOL_WRITES_PER_DAY: "100000", WITAN_TOOL_REJECTS_PER_HOUR: "1" }).toolLimits).toEqual({ callsPerMinute: 7, callsPerDay: 5000, writesPerMinute: 20, writesPerDay: 100_000, rejectsPerHour: 1 });
     expect(() => loadConfig({ ...env, WITAN_TOOL_CALLS_PER_DAY: "100001" })).toThrow(/WITAN_TOOL_CALLS_PER_DAY/);
     for (const v of ["0", "10001", "-1", "x"]) expect(() => loadConfig({ ...env, WITAN_TOOL_CALLS_PER_MINUTE: v })).toThrow(/WITAN_TOOL_CALLS_PER_MINUTE/);
+  });
+});
+
+describe("the queue in front of the search (#194)", () => {
+  it("is bounded per person and in all, takes all searches of a request or none, and gives places back", () => {
+    const q = new SearchQueue();
+    const first = q.take("p0", MAX_SEARCHES_PER_PERSON - 1);
+    expect(q.take("p0", 2)).toBeNull();
+    expect(q.take("p0", 1)).not.toBeNull();
+    expect(q.take("p0", 1)).toBeNull();
+    let i = 1;
+    for (let left = MAX_SEARCHES - MAX_SEARCHES_PER_PERSON; left > 0; left -= MAX_SEARCHES_PER_PERSON) expect(q.take(`p${i++}`, Math.min(left, MAX_SEARCHES_PER_PERSON))).not.toBeNull();
+    expect(q.take("late", 1)).toBeNull();
+    // A request without a search needs no place.
+    expect(q.take("late", 0)).not.toBeNull();
+    first?.();
+    expect(q.take("late", 1)).not.toBeNull();
+  });
+
+  it("runs a few at a time and goes round the people who wait: one search waits behind one of a person with many", async () => {
+    const q = new SearchQueue();
+    const order: string[] = [];
+    const running: Array<() => void> = [];
+    const search = (who: string): void => void q.turn(who).then((end) => (order.push(who), running.push(end)));
+    const settle = () => new Promise((r) => setImmediate(r));
+    times(SEARCHES_AT_ONCE + 5, () => search("many"));
+    times(2, () => search("some"));
+    search("one");
+    await settle();
+    expect(order).toEqual(times(SEARCHES_AT_ONCE, () => "many"));
+    order.length = 0;
+    while (running.length > 0) {
+      running.shift()?.();
+      await settle();
+    }
+    expect(order).toEqual(["many", "some", "one", "many", "some", "many", "many", "many"]);
+    // Every turn was given back: the full number runs again.
+    times(SEARCHES_AT_ONCE + 1, () => search("new"));
+    await settle();
+    expect(running.length).toBe(SEARCHES_AT_ONCE);
+  });
+
+  it("a search that gets no turn in time gives up and is passed over, so a database that hangs does not fill the queue for long", async () => {
+    vi.useFakeTimers();
+    try {
+      const q = new SearchQueue();
+      const ends = await Promise.all(times(SEARCHES_AT_ONCE, () => q.turn("a")));
+      const late = expect(q.turn("b")).rejects.toMatchObject({ reason: "search_queue" });
+      await vi.advanceTimersByTimeAsync(MAX_WAIT_MS - 1);
+      const next = q.turn("c");
+      await vi.advanceTimersByTimeAsync(1);
+      await late;
+      ends[0]?.();
+      await next;
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

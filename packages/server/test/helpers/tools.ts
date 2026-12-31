@@ -16,6 +16,7 @@ import type { PersonHandle } from "../../src/directory/types.js";
 import { buildApp } from "../../src/http/app.js";
 import { InvalidToken, type TokenContext, type TokenService } from "../../src/oauth/tokens.js";
 import { ready } from "../../src/search/projection.js";
+import { SearchQueue } from "../../src/search/queue.js";
 import { brainGet } from "../../src/tools/get.js";
 import { brainListPending } from "../../src/tools/list-pending.js";
 import { brainListScopes } from "../../src/tools/list-scopes.js";
@@ -82,7 +83,7 @@ export interface ToolEnv extends SearchEnv {
   depsFor(wrapPdp?: (pdp: Pdp) => Pdp, wrapRing?: Who["wrapRing"]): ToolDeps;
   token(person: string, agent?: string): TokenContext;
   call(tool: ToolName, args: unknown, who: Who): Promise<ToolOutcome>;
-  http(toolLimits?: ToolLimits): Promise<Http>;
+  http(toolLimits?: ToolLimits, over?: Partial<ToolDeps>): Promise<Http>;
   /** Declared item citations of a seeded version, at positions 0, 1, ... */
   cite(versionId: string, cited: string[]): Promise<void>;
   /** One `version_sources` row of a seeded version (owner pool). */
@@ -140,6 +141,7 @@ export async function startToolEnv(): Promise<ToolEnv> {
     ring: wrapRing ? wrapRing(e.ring) : e.ring,
     clock: e.k.clock,
     embedder: e.embedder,
+    searches: new SearchQueue(),
     transition: { pool: transitionPool, bounds: e.k.db.cfg.transition, step: (n) => transitionStep.current?.(n) },
     labels: LABELS,
     alarm: (a) => e.alarms.push(a),
@@ -156,7 +158,7 @@ export async function startToolEnv(): Promise<ToolEnv> {
     depsFor,
     token,
     call: (tool, args, who) => RUN[tool](depsFor(who.wrapPdp, who.wrapRing), token(who.person, who.agent), args),
-    async http(toolLimits) {
+    async http(toolLimits, over) {
       const table = new Map<string, TokenContext>();
       const tokens: TokenService = {
         warm: async () => undefined,
@@ -168,7 +170,7 @@ export async function startToolEnv(): Promise<ToolEnv> {
           return c;
         },
       };
-      const app = buildApp({ cfg: { ...e.k.db.cfg, ...(toolLimits ? { toolLimits } : {}) }, pool: e.k.db.app, directory: e.w.directory, sessions: createSessions(e.k.db.app, e.k.clock), clock: e.k.clock, tokens, tools: depsFor(), log: (m) => logs.push(m) });
+      const app = buildApp({ cfg: { ...e.k.db.cfg, ...(toolLimits ? { toolLimits } : {}) }, pool: e.k.db.app, directory: e.w.directory, sessions: createSessions(e.k.db.app, e.k.clock), clock: e.k.clock, tokens, tools: { ...depsFor(), ...over }, log: (m) => logs.push(m) });
       apps.push(app);
       await app.ready();
       const rpc: Http["rpc"] = async (method, params, bearer) => {
