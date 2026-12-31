@@ -205,6 +205,19 @@ describe("brain_reject", () => {
       expect(await audited()).toEqual([]);
     });
 
+    it("an item store that fails after the checks is unavailable and logged, never not_found: the proposal stays", async () => {
+      const id = await a.proposal();
+      await pool().query("revoke select on version_citations from witan_app");
+      const from = a.e.logs.length;
+      try {
+        expect(await reject(id)).toBe(UNAVAILABLE);
+      } finally {
+        await pool().query("grant select on version_citations to witan_app");
+      }
+      expect(a.e.logs.slice(from)).toContain("brain_reject unavailable before the transition: db_42501");
+      expect(await status(id)).toBe("pending");
+    });
+
     it("an audit log that cannot take the record: unavailable, no version returned, nothing changed", async () => {
       const id = await a.proposal();
       during(() => Promise.reject(new Error("audit down")));

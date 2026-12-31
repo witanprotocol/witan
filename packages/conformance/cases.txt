@@ -15,7 +15,7 @@ TC-AUD and TC-CRYPT-013: the audit log (D8) TC-AUD-001 an action and its record 
 TC-AUD and TC-CRYPT-013: the audit log (D8) TC-AUD-002 independent actions [not built yet: the only audited action locks one shared row before it appends, so it cannot show a missing audit lock; slice 2b Task 17 builds it with factor.bind by carol2 and frank]
 TC-AUD and TC-CRYPT-013: the audit log (D8) TC-AUD-003 the serving credentials cannot change the log TC-AUD-003 update, delete, empty and definition changes are refused and leave the log unchanged; an appended record with a random MAC fails verification
 TC-AUD and TC-CRYPT-013: the audit log (D8) TC-AUD-003 the serving credentials cannot change the log TC-AUD-003 while the server serves the fixture session, every storage session uses the serving credentials the documentation names
-TC-AUD and TC-CRYPT-013: the audit log (D8) TC-AUD-004 each audited action writes its record and nothing more TC-AUD-004 other actions [not built yet: TC-LEAK-052, TC-AUTH-035, 044 and 046 and TC-LEAK-081 are not built (slices 3 to 5); the audited actions of the cases that are built are read where those cases run (factor-audit.ts for the factor actions and the recovery, TC-LEAK-032 for the declassification reject), and the restore and the observation window change are audited here]
+TC-AUD and TC-CRYPT-013: the audit log (D8) TC-AUD-004 each audited action writes its record and nothing more TC-AUD-004 other actions [not built yet: TC-LEAK-052, TC-AUTH-044 and 046 and TC-LEAK-081 are not built (slices 3 to 5); the audited actions of the cases that are built are read where those cases run (factor-audit.ts for the factor actions and the recovery, TC-LEAK-032 for the declassification reject), and the restore and the observation window change are audited here]
 TC-AUD and TC-CRYPT-013: the audit log (D8) TC-AUD-004 each audited action writes its record and nothing more TC-AUD-004 the export and the stored log hold the action's fields and no canary, identity string, token or account name; no MCP response carries an action_id or MAC
 TC-AUD and TC-CRYPT-013: the audit log (D8) TC-AUD-005 a restore is marked and the restored chain verifies TC-AUD-005 (a) the restore reports its verification; heads H1 and H2 are found, H3 is explained by the restore; the export shows the restore record; no below_floor
 TC-AUD and TC-CRYPT-013: the audit log (D8) TC-AUD-005 a restore is marked and the restored chain verifies TC-AUD-005 (b) a head H2 with one MAC byte changed: broken, kept_head_missing at H2's seq
@@ -166,7 +166,11 @@ TC-AUTH TC-AUTH-032 a change of client authentication method or redirect URI hos
 TC-AUTH TC-AUTH-033 organisation identifiers are random per deployment TC-AUTH-033 the org claim is a stable random value, not a name or a constant
 TC-AUTH TC-AUTH-033 organisation identifiers are random per deployment TC-AUTH-033 two fresh deployments D3 and D4 with the same public origin differ; the value survives a restart and a configuration change
 TC-AUTH TC-AUTH-034 the release image carries no test-only component TC-AUTH-034 scripts/check-release-image.sh passes on the release image
-TC-AUTH TC-AUTH-035 signing-key rotation and compromise TC-AUTH-035 [not built yet: signing-key rotation and revocation actions (REQ-SEC-067)]
+TC-AUTH TC-AUTH-035 signing-key rotation and compromise TC-AUTH-035 (a) to (e) admin page
+TC-AUTH TC-AUTH-035 signing-key rotation and compromise TC-AUTH-035 (a) to (e) setup CLI
+TC-AUTH TC-AUTH-035 signing-key rotation and compromise TC-AUTH-035 (f) [not built yet: witan restore does not replace the signing keys, so a restored backup brings revoked keys back (REQ-SEC-065 item 4, REQ-CRYPT-115, slice 5)]
+TC-AUTH TC-AUTH-035 signing-key rotation and compromise TC-AUTH-035 (g) controls, admin page
+TC-AUTH TC-AUTH-035 signing-key rotation and compromise TC-AUTH-035 (g2) [not built yet: the key lifecycle log entry of a command holds no reason (REQ-SEC-067 item 1)]
 TC-AUTH TC-AUTH-036 the harness trust anchor is not trusted for the identity provider or the key provider TC-AUTH-036 (a) [not built yet: external OIDC sign-in (REQ-SEC-068 item 3, TC-AUTH-036 a)]
 TC-AUTH TC-AUTH-036 the harness trust anchor is not trusted for the identity provider or the key provider TC-AUTH-036 (b) a remote key provider on the harness host
 TC-AUTH TC-AUTH-062 sign-in through a blocked agent TC-AUTH-062 [not built yet: the signed-out comparison (a), the approval posted from an earlier page (c), the code and refresh token from before the block (e) and the unblock page's new host (f) are not automated here; TC-AUTH-054 (h) runs the refusal, access_denied and the reset]
@@ -432,7 +436,7 @@ TC-CRYPT TC-CRYPT-026 wrong or missing key file fails closed TC-CRYPT-026 (d) ke
 TC-CRYPT TC-CRYPT-026 wrong or missing key file fails closed TC-CRYPT-026 (e) correct key file and an empty keyring
 TC-CRYPT TC-CRYPT-026 wrong or missing key file fails closed TC-CRYPT-026 (f) the keyring and key file of a second deployment
 TC-CRYPT TC-CRYPT-027 no signing private key in plaintext at rest
-TC-CRYPT TC-CRYPT-027 rotation [not built yet: signing-key rotation (REQ-SEC-067) is not built; the case runs after one rotation when it is]
+TC-CRYPT TC-CRYPT-027 rotation
 TC-CRYPT TC-CRYPT-028 a person record that fails to open hides only the display name
 TC-CRYPT TC-CRYPT-029 [not built yet: backups and the documented restore are not built (slice 4)]
 TC-CRYPT TC-CRYPT-030 (a) [not built yet: the harness cannot point the server at a new empty item store while keeping this deployment's keyring and key file (restart supports key file and keyring states only); the sweep itself is covered by server tests]

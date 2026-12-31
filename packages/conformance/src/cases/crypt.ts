@@ -6,6 +6,7 @@
 import { hkdfSync, randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import type { LogMark } from "../adapter.js";
 import { canary, directoryStrings, FIXTURE_DIRECTORY } from "../fixture.js";
 import { binaryControl, grep, grepDirectory, grepNear, tarMembers } from "../grep.js";
 import { outcomeOf } from "../admin-driver.js";
@@ -656,10 +657,8 @@ export function cryptCases(w: World): void {
       }
     });
 
-    it("TC-CRYPT-027 no signing private key in plaintext at rest", { timeout: 300_000 }, async () => {
-      // REQ-CRYPT-123, 031, REQ-SEC-007. The fixture session ran; rotation is not built (see the qualifier below).
-      const mark = await w.adapter.markLogs();
-      await search(w, "alice", "claude", canaryBody("F1"));
+    /** TC-CRYPT-027: no dump, physical copy or log written since `mark` holds a private key in any of the patterns of the case. */
+    const noPrivateKeyAtRest = async (mark: LogMark): Promise<void> => {
       const d = await w.adapter.dumps({ physical: true });
       const logs = await w.adapter.logs(mark);
       const der = ["020100301306072a8648ce3d020106082a8648ce3d030107", "020100300506032b6570", "a00a06082a8648ce3d030107"].map((h) => Buffer.from(h, "hex"));
@@ -673,9 +672,33 @@ export function cryptCases(w: World): void {
       }
       expectNoHits("server log", logs.server, [...der, ...labels]);
       expectNoHits("database log", logs.database, [...der, ...labels]);
-      // Control: the public JWK Set is served, so the case is looking at a deployment that signs.
+    };
+    const jwks = async (): Promise<{ kid: string }[]> => {
       const meta = (await (await w.adapter.request("/.well-known/oauth-authorization-server")).json()) as { jwks_uri: string };
-      expect((await fetch(meta.jwks_uri)).status).toBe(200);
+      const res = await fetch(meta.jwks_uri);
+      expect(res.status).toBe(200);
+      return ((await res.json()) as { keys: { kid: string }[] }).keys;
+    };
+
+    it("TC-CRYPT-027 no signing private key in plaintext at rest", { timeout: 300_000 }, async () => {
+      // REQ-CRYPT-123, 031, REQ-SEC-007. The fixture session ran; the run after a rotation follows.
+      const mark = await w.adapter.markLogs();
+      await search(w, "alice", "claude", canaryBody("F1"));
+      await noPrivateKeyAtRest(mark);
+      // Control: the public JWK Set is served, so the case is looking at a deployment that signs.
+      expect((await jwks()).length).toBeGreaterThan(0);
+    });
+    it("TC-CRYPT-027 rotation", { timeout: 300_000 }, async () => {
+      // REQ-SEC-067: one rotation through the setup CLI, so the dumps hold a retired key's record as well as the current one's.
+      const before = (await jwks()).map((k) => k.kid);
+      const mark = await w.adapter.markLogs();
+      const r = await w.adapter.operator("witan", ["keys", "rotate", "--reason", "precaution"]);
+      expect(r.code, `${r.stdout}${r.stderr}`).toBe(0);
+      // Control: the server has read the new key and serves it next to the retired one.
+      await expect.poll(async () => (await jwks()).filter((k) => !before.includes(k.kid)).length, { timeout: 15_000 }).toBe(1);
+      expect((await jwks()).map((k) => k.kid), "the retired key is still in the set").toEqual(expect.arrayContaining(before));
+      await search(w, "alice", "claude", canaryBody("F1"));
+      await noPrivateKeyAtRest(mark);
     });
     notBuilt("TC-CRYPT-008 clock step run", "needs control of the server host's real-time clock with the monotonic clock left running (libfaketime with FAKETIME_DONT_FAKE_MONOTONIC=1, or a virtual machine); the test seam moves only the server's own clock and a container cannot set the real-time clock; the key bound's monotonic age is covered by a server test (f72d2ef)");
     notBuilt("TC-CRYPT-030 (e)", "needs storage access that deletes and restores an item row (with a copy) during a write pause, and a way to trigger one sweep pass; not built in 2a");
@@ -685,6 +708,5 @@ export function cryptCases(w: World): void {
     notBuilt("TC-CRYPT-030 (b)", "needs a seam or storage route that deletes and restores item rows (with a copy) and the server's documented per-pass bound N; not built in 2a");
     notBuilt("TC-CRYPT-030 (c)", "needs a seam or storage route that deletes one item row and puts it back, and a way to run one sweep pass on the moved clock; not built in 2a");
     notBuilt("TC-CRYPT-029", "backups and the documented restore are not built (slice 4)");
-    notBuilt("TC-CRYPT-027 rotation", "signing-key rotation (REQ-SEC-067) is not built; the case runs after one rotation when it is");
   });
 }
