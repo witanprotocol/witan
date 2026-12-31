@@ -60,21 +60,22 @@ async function filenodes(db: Db, relations: readonly string[]): Promise<Map<stri
 /**
  * What can still see a row version that transaction `xid` removed, so that a rewrite would copy it into the new file (Rex X2): sessions of this database, and
  * processes without a database (walsenders among them, which carry a standby's feedback; their type is hidden from a role without `pg_read_all_stats`, but
- * `datid` is not, Rex 1 a), whose snapshot or own transaction is at or before it, replication slots whose `xmin` or `catalog_xmin` is, and prepared
- * transactions of this database that are. Names only (a pid and its application name, a slot name, a prepared transaction's GID), never a query. A wait aid
- * and a diagnostic only: the proof is the rewrite's own count of kept rows (ruling #268).
+ * `datid` is not, Rex 1 a), whose snapshot is at or before it, and replication slots whose `xmin` or `catalog_xmin` is. Also every session and prepared
+ * transaction that has written, in any database: the snapshot of the rewrite itself goes back to the oldest open write of the whole server. Names only
+ * (a pid and its application name, a slot name, a prepared transaction's GID), never a query. A wait aid and a diagnostic only: the proof is the rewrite's own
+ * count of kept rows (ruling #268).
  */
 export async function rewriteHolders(db: Db, xid: string): Promise<string[]> {
   const { rows } = await db.query<{ holder: string }>(
     `with c as (select age(xid($1::xid8)) as a)
      select format('the session with pid %s%s', s.pid, coalesce(' (' || nullif(s.application_name, '') || ')', '')) as holder
        from pg_stat_activity s, c
-      where s.pid <> pg_backend_pid() and (s.datname = current_database() or s.datname is null)
-        and (age(s.backend_xmin) >= c.a or age(s.backend_xid) >= c.a)
+      where s.pid <> pg_backend_pid()
+        and (age(s.backend_xid) >= c.a or (age(s.backend_xmin) >= c.a and (s.datname = current_database() or s.datname is null)))
      union all
      select format('the replication slot %s', r.slot_name) from pg_replication_slots r, c where age(r.xmin) >= c.a or age(r.catalog_xmin) >= c.a
      union all
-     select format('the prepared transaction %s', p.gid) from pg_prepared_xacts p, c where p.database = current_database() and age(p.transaction) >= c.a`,
+     select format('the prepared transaction %s', p.gid) from pg_prepared_xacts p, c where age(p.transaction) >= c.a`,
     [xid],
   );
   return rows.map((r) => r.holder);

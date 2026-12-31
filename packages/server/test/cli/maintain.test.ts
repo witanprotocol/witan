@@ -274,9 +274,12 @@ describe("witan maintain", () => {
     expect(r.text).toContain(`deleted before ${proven_at.toISOString()} is left`);
   });
 
-  it("kept rows: writes the table again only when nothing holds them any more, and then ends with 0", async () => {
+  it.each([
+    ["a snapshot in the same database", (cfg: Config) => cfg.keyringDatabaseUrl, "select 1"],
+    ["an open write in the other database", (cfg: Config) => cfg.databaseUrl, "select pg_current_xact_id()"],
+  ])("rows kept by %s: writes the table again only when nothing holds them any more, and then ends with 0", async (_name, url, sql) => {
     await ring.query("insert into record_floors (person_handle, floor) values ('q', 1)");
-    const c = await session(db.cfg.keyringDatabaseUrl, "select 1");
+    const c = await session(url(db.cfg), sql);
     await ring.query("delete from record_floors where person_handle = 'q'");
     let writes = 0;
     const count = (n: { detail?: string | undefined }): typeof n => {
