@@ -481,7 +481,7 @@ Informative: the floor protects against a party who can write the item store but
 **REQ-CRYPT-053.** A personal-data erasure of a user MUST, in this order:
 1. Revoke their sessions (REQ-SEC-043).
 2. In the keyring, in one transaction: delete every wrap, of any kind, of the data key of every version in their private scope, whatever its status (`private`, `pending`, or a superseded private draft), delete their person key, delete their lookup index entry, and append an erasure log entry (handle, time, acting admin handle, counts, action ID; no identity), at most once per action ID.
-3. Delete their private and pending items, every version, chunk and sealed embedding, from the item store (REQ-SEC-042), and their read audit records.
+3. Delete their private and pending items, every version, chunk and sealed embedding, from the item store (REQ-SEC-042), and their read audit records, in one transaction with the copy that REQ-SEC-070 item 7 keeps.
 4. Delete their index entries from the search projection and their entries from the read log store (REQ-CRYPT-118).
 5. Report completion, stating the date by which backups no longer hold the person key (REQ-CRYPT-061).
 
