@@ -108,7 +108,7 @@ export async function runRestoreCli(argv: readonly string[], deps: RestoreCliDep
   // Two guards, both before anything changes (BP-27 call 26): the exclusive serving lock a running server's shared lock excludes, held for the whole run,
   // and the count of serving-role sessions.
   const lock = await (hooks.restoreLock ?? takeRestoreLock)(deps.cfg.databaseUrl);
-  if (!lock) return refuse("a server is running (it holds the serving lock); stop the server first");
+  if (!lock) return refuse("a server is running, or a backup or another restore (one of them holds the serving lock); stop the server, or wait for the other to end");
   try {
     return await restoreWithLock(backupTime, deps, hooks, refuse);
   } finally {
