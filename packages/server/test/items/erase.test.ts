@@ -675,12 +675,12 @@ describe("erase (T7)", () => {
         await Promise.race([second, new Promise((r) => setTimeout(r, 300))]);
         await one.query("commit");
         expect((await second).rows).toEqual([{ ok: true }]);
-        expect((await log()).map((e) => [e.entry, e.version_id])).toEqual([[1, "iv_1"], [2, "iv_2"]]);
       } finally {
         await one.query("rollback").catch(() => undefined);
         one.release();
         two.release();
       }
+      expect((await log()).map((e) => [e.entry, e.version_id])).toEqual([[1, "iv_1"], [2, "iv_2"]]);
     });
 
     it("entries of the erasure log are numbered without gaps, also when erases overlap", async () => {
