@@ -356,6 +356,32 @@ async function rewriteOnce(owner: Owner, client: PoolClient, rel: string, notice
   return { why: null };
 }
 
+/**
+ * Whether the disk of the database has `bytes` free: a query writes that much to temporary files, which PostgreSQL removes at its end, and at the next start
+ * after a crash. Unlike a table they need no WAL, so a full disk found here is no danger for the WAL of this session. True when the server limits temporary
+ * files, because then it cannot be told.
+ */
+export async function hasRoom(owner: Owner, bytes: number): Promise<boolean> {
+  const client = await owner.connect();
+  const ignore = (): void => undefined;
+  client.on("error", ignore);
+  try {
+    await client.query("set statement_timeout = 0");
+    await client.query("set temp_tablespaces = ''");
+    await client.query("set work_mem = '1MB'");
+    await client.query("with t as materialized (select repeat('x', 8000) from generate_series(1, $1::bigint)) select count(*) from t", [Math.ceil(bytes / 8000)]);
+    return true;
+  } catch (e) {
+    const code = (e as { code?: string }).code;
+    if (code === "53100") return false;
+    if (code === "53400") return true;
+    throw e;
+  } finally {
+    // The session's settings were changed: it is closed, never handed to another user of the pool.
+    client.release(true);
+  }
+}
+
 /** The size of each relation with its indexes and TOAST, and whether PostgreSQL writes it to the WAL too. */
 export async function relationSizes(db: Db, relations: readonly string[]): Promise<Array<{ name: string; bytes: number; logged: boolean }>> {
   const { rows } = await db.query<{ name: string; bytes: string; logged: boolean }>(

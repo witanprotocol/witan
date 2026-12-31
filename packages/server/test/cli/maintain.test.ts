@@ -11,7 +11,7 @@ import { takeRestoreLock } from "../../src/audit/serving-lock.js";
 import { takeBackupLock } from "../../src/backup/lock.js";
 import { BackupError } from "../../src/backup/seal.js";
 import { systemClock } from "../../src/clock.js";
-import { ITEM_SCHEMAS, ITEM_TABLES, keyringTables, runMaintainCli, sampledColumns, spaceNeeded, type MaintainDeps } from "../../src/cli/maintain.js";
+import { ITEM_SCHEMAS, ITEM_TABLES, keyringTables, runMaintainCli, sampledColumns, spaceNeeded, spaceWritten, type MaintainDeps } from "../../src/cli/maintain.js";
 import { loadConfig, type Config } from "../../src/config.js";
 import { runMigrations } from "../../src/db/migrate.js";
 import { rewriteProven } from "../../src/upgrade/physical.js";
@@ -381,6 +381,7 @@ describe("witan maintain", () => {
 
   it("says before the first rewrite how much free space it needs: the largest table twice, or the log of all of them, and a reserve", async () => {
     const mb = 1024 * 1024;
+    expect(spaceWritten([{ bytes: 100 * mb, logged: true }, { bytes: 10 * mb, logged: true }]) / mb).toBe(100 + 110);
     expect(spaceNeeded([{ bytes: 100 * mb, logged: true }, { bytes: 10 * mb, logged: true }]) / mb).toBe(100 + 110 + 256);
     expect(spaceNeeded([{ bytes: 700 * mb, logged: false }, { bytes: 10 * mb, logged: true }]) / mb).toBe(1400 + 256);
     expect((await maintain(db.cfg)).text.split("\n")[0]).toMatch(/^the largest table is \S+ with \d+ MB\. This needs about \d+ MB of free space on the disk of the database$/);
@@ -468,6 +469,34 @@ describe("a database owner who is no superuser", () => {
       expect((await maintain(cfg)).text).not.toContain("may not list");
       await db.pool.query("drop table storage_maintenance");
       await expect(maintain(cfg)).rejects.toThrow("this database has not been upgraded to this release");
+    } finally {
+      await ring.end();
+      await db.stop();
+    }
+  });
+});
+
+describe("a disk with too little space", () => {
+  it("is noticed before the first table is written, and the run ends; with the space it ends with 0", async () => {
+    const db = await startTestDb({}, { diskMb: 600 });
+    const ring = new pg.Pool({ connectionString: db.cfg.keyringDatabaseUrl, max: 2 });
+    const disk = "/var/lib/postgresql";
+    try {
+      await ring.query(
+        `insert into item_data_keys (dek_id, wrap_kind, wrapped, key_ref, aad_layout, writer_handle, scope_id, status_class, target_scope_id)
+         select 'dk_' || g, 'person', decode(repeat(md5(g::text), 4), 'hex'), 1, 1, 'w', 's', 'private', '' from generate_series(1, 200000) g`,
+      );
+      await ring.query("checkpoint");
+      const size = Number((await ring.query<{ b: string }>("select pg_total_relation_size('item_data_keys') as b")).rows[0]!.b);
+      // Room for one copy of the table and not for its log.
+      await db.container.exec(["sh", "-c", `fallocate -l $(( $(df -k ${disk} | tail -1 | awk '{print $4}') - ${String(Math.ceil((size * 1.5) / 1024))} ))K ${disk}/filler`]);
+      const nodes = async (): Promise<unknown> => (await ring.query("select relname, pg_relation_filenode(oid) as n from pg_class where relkind = 'r' and relnamespace = 'public'::regnamespace order by 1")).rows;
+      const before = await nodes();
+      await expect(maintain(db.cfg)).rejects.toThrow(/^the disk of the database has less than \d+ MB free, so no table was written\. Free about \d+ MB there, then run this again$/);
+      expect(await nodes()).toEqual(before);
+      expect((await db.container.exec(["sh", "-c", `find ${disk} -path '*pgsql_tmp/*'`])).output, "nothing is left of the check").toBe("");
+      await db.container.exec(["rm", `${disk}/filler`]);
+      expect((await maintain(db.cfg)).code).toBe(0);
     } finally {
       await ring.end();
       await db.stop();

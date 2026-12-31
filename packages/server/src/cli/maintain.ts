@@ -6,7 +6,7 @@ import { takeBackupLock } from "../backup/lock.js";
 import { BackupError } from "../backup/seal.js";
 import { systemClock, type Clock } from "../clock.js";
 import { loadConfig, type Config } from "../config.js";
-import { filesWithoutOwner, moveWalOn, relationSizes, rewriteProven, rewriteRightsMissing, RewriteStopped, STATISTICS_CATALOGS, type ProvenRewriteOptions } from "../upgrade/physical.js";
+import { filesWithoutOwner, hasRoom, moveWalOn, relationSizes, rewriteProven, rewriteRightsMissing, RewriteStopped, STATISTICS_CATALOGS, type ProvenRewriteOptions } from "../upgrade/physical.js";
 import { exitAfterFlush } from "../util/exit.js";
 import { EXIT } from "./audit.js";
 import { reasonOf, validConfig } from "./backup.js";
@@ -38,11 +38,14 @@ const inMb = (bytes: number): string => `${String(Math.ceil(bytes / MB))} MB`;
 /** On top of the calculated space: sorting for the indexes, and what the server writes meanwhile. */
 const RESERVE_BYTES = 256 * MB;
 
-/** The free space a run needs: the copy of the largest table, and the write-ahead log, which gets a copy of every logged table and may be freed only at the end. */
-export function spaceNeeded(sizes: ReadonlyArray<{ bytes: number; logged: boolean }>): number {
+/** What a run writes before it frees anything: the copy of the largest table, and the write-ahead log, which gets a copy of every logged table and may be freed only at the end. */
+export function spaceWritten(sizes: ReadonlyArray<{ bytes: number; logged: boolean }>): number {
   const largest = Math.max(0, ...sizes.map((s) => s.bytes));
-  return largest + Math.max(largest, sizes.reduce((n, s) => n + (s.logged ? s.bytes : 0), 0)) + RESERVE_BYTES;
+  return largest + Math.max(largest, sizes.reduce((n, s) => n + (s.logged ? s.bytes : 0), 0));
 }
+
+/** The free space to ask the operator for. */
+export const spaceNeeded = (sizes: ReadonlyArray<{ bytes: number; logged: boolean }>): number => spaceWritten(sizes) + RESERVE_BYTES;
 
 /** Every keyring table that holds a key, a MAC or another sealed value, from the catalog, and the few others that are cleaned too. */
 export async function keyringTables(db: Pick<pg.Pool, "query">): Promise<string[]> {
@@ -119,9 +122,17 @@ export async function runMaintainCli(argv: readonly string[], deps: MaintainDeps
       }
     }
 
+    // One PostgreSQL server has one disk and one WAL for all its databases.
+    const servers = new Map(stores.map((s, i) => [new URL([cfg.keyringDatabaseUrl, cfg.databaseUrl][i] as string).host, s]));
     const sizes = (await Promise.all(stores.map((t) => relationSizes(t.db, [...t.tables, ...STATISTICS_CATALOGS])))).flat();
     const largest = sizes.reduce((a, b) => (b.bytes > a.bytes ? b : a));
     deps.out(`the largest table is ${largest.name} with ${inMb(largest.bytes)}. This needs about ${inMb(spaceNeeded(sizes))} of free space on the disk of the database`);
+    // Without the reserve: this fills the disk for a moment when there is less, so it asks for no more than the run itself would write.
+    for (const s of servers.values()) {
+      if (!(await hasRoom(s.db, spaceWritten(sizes)))) {
+        throw new BackupError(`the disk of the database has less than ${inMb(spaceWritten(sizes))} free, so no table was written. Free about ${inMb(spaceNeeded(sizes))} there, then run this again`);
+      }
+    }
 
     let clean = true;
     // Printed at once, so that an error later in the run hides nothing.
@@ -144,8 +155,6 @@ export async function runMaintainCli(argv: readonly string[], deps: MaintainDeps
       }
       if (!failed) deps.out(`${s.name}: ${s.tables.length === 1 ? "1 table" : `${String(s.tables.length)} tables`} and the planner statistics written again, in ${((performance.now() - since) / 1000).toFixed(1)} s`);
     }
-    // One PostgreSQL server has one WAL for all its databases.
-    const servers = new Map(stores.map((s, i) => [new URL([cfg.keyringDatabaseUrl, cfg.databaseUrl][i] as string).host, s]));
     for (const s of servers.values()) {
       if (!(await moveWalOn(s.db))) deps.err(`note: the owner role of the ${s.name} database may not switch the write-ahead log, so its current file can hold deleted rows for longer (docs/operators.md)`);
     }
