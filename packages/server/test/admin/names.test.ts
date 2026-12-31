@@ -4,7 +4,7 @@
 // removed, NFC, spaces allowed, empty refused; a scope is never called Private.
 import { describe, expect, it } from "vitest";
 import { keyForm } from "../../src/accounts/name.js";
-import { checkGroupName, checkScopeName, cleanName } from "../../src/admin/names.js";
+import { checkDisplayName, checkGroupName, checkScopeName, cleanName } from "../../src/admin/names.js";
 import { cleanDescription } from "../../src/admin/scopes.js";
 
 describe("group and scope names", () => {
@@ -36,6 +36,17 @@ describe("group and scope names", () => {
     expect(checkScopeName(wide.repeat(200))).toEqual({ ok: true, name: wide.repeat(200) });
     expect(checkScopeName(wide.repeat(201))).toEqual({ ok: false, key: "name_too_long" });
     expect(checkGroupName("e\u0301".repeat(200))).toEqual({ ok: true, name: "\u00e9".repeat(200) });
+  });
+
+  // TC-AUTH-058 (a), REQ-PRIN-026 item 5, #107.
+  it("a display name is 1 to 200 code points once cleaned", () => {
+    const E = "\u{1F600}";
+    expect(checkDisplayName(E.repeat(200))).toEqual({ ok: true, name: E.repeat(200) });
+    expect(checkDisplayName(E.repeat(201))).toEqual({ ok: false, key: "name_too_long" });
+    expect(checkDisplayName(`${"a".repeat(199)}e\u0301`)).toEqual({ ok: true, name: `${"a".repeat(199)}\u00e9` });
+    expect(checkDisplayName(`${E.repeat(50)}\u200e`.repeat(4))).toEqual({ ok: true, name: E.repeat(200) });
+    expect(checkDisplayName("\u200e  ")).toEqual({ ok: false, key: "name_empty" });
+    expect(checkDisplayName(" An\u200bn\u2060 ")).toEqual({ ok: true, name: "Ann" });
   });
 
   it("two names are the same name when their key forms are equal", () => {

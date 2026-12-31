@@ -10,6 +10,8 @@ import type { VersionMeta } from "../items/store.js";
 export interface WirePrincipal {
   id: string;
   type: "user";
+  /** From the person's sealed record (REQ-PRIN-026, REQ-PROV-009); filled by `withNames`, absent when there is none or the record does not open. */
+  display_name?: string;
 }
 export interface WireScope {
   id: string;
@@ -145,7 +147,7 @@ export function toWireItem(i: WireInput): WireItem | null {
     agent_written: m.agentWritten,
     trust_level: m.trustLevel,
     provenance: {
-      // The handle only: no display name is resolved for a built-in account (an account name is not a display name, REQ-PROV-009, ruling #129).
+      // The handle only: `withNames` adds the display name once the request has given its connection back. Never the account name (REQ-PROV-009, ruling #129).
       writer: { id: m.writerHandle, type: "user" },
       agent,
       created_at: m.createdAt.toISOString(),

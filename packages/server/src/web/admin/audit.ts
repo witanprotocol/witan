@@ -183,6 +183,8 @@ export function whatOf(entry: AuditEntryView, a: AuditEntryView["actions"][numbe
       return html`signed ${personOf(e)} out everywhere`;
     case "account.password_reenable":
       return html`turned password sign-in back on for ${personOf(e)}`;
+    case "account.display_name":
+      return html`${attr(a, "change") === "removed" ? "removed" : attr(a, "change") === "set" ? "set" : "changed"} the name shown to colleagues for ${personOf(e)}`;
     case "account.password_disable":
       return html`turned off password sign-in for ${personOf(e)} after too many wrong passwords`;
     case "account.password_change":

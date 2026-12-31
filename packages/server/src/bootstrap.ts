@@ -257,6 +257,7 @@ export async function createServer(
   const changePool = createPool(runtime, { max: 2, connectionTimeoutMs: 1000, statementTimeoutMs: 2000 });
   const tools: ToolDeps = {
     changePool,
+    accounts,
     audit,
     ...(extra.readStep ? { readStep: extra.readStep } : {}),
     transition: { pool: transitionPool, bounds: cfg.transition, report: makeIntegrityReporter({ pool, ring, clock }), ...(extra.transitionStep ? { step: extra.transitionStep } : {}) },

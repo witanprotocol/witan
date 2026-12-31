@@ -4,13 +4,14 @@
 // opened before any stored state is read, and one that is not this caller's, this query's and this `scope_ids`', or has expired, is `invalid_input`);
 // the request context, which includes the search index being ready; the filtered, ranked search; the decrypt of the permitted results; their wire
 // items; and the read log for every version returned, in the same transaction, committed before the result is sent.
+import { failureClass } from "../authz/context.js";
 import { record, recordedScope } from "../items/read-log.js";
 import type { TokenContext } from "../oauth/tokens.js";
 import { InvalidCursor, openCursor, sealCursor, type CursorBinding, type Position } from "../search/cursor.js";
 import { search } from "../search/query.js";
 import { INVALID_INPUT, UNAVAILABLE, success, type ToolOutcome } from "./result.js";
 import { validInput } from "./schemas.js";
-import { establish, openItems, type ToolDeps } from "./shared.js";
+import { establish, openItems, withNames, type ToolDeps } from "./shared.js";
 import type { WireItem } from "./wire.js";
 
 interface SearchArgs {
@@ -68,6 +69,12 @@ async function searchInTurn(d: ToolDeps, token: TokenContext, args: unknown, tur
     await record(ctx.client, ctx.person, entries);
     const next_cursor = page.next === null ? undefined : sealCursor(d.keys, d.clock, binding, page.next);
     await ctx.commit();
+    try {
+      await withNames(d, results);
+    } catch (e) {
+      d.log?.(`brain_search unavailable: names: ${failureClass(e)}`);
+      return UNAVAILABLE;
+    }
     return success({ results, ...(next_cursor !== undefined ? { next_cursor } : {}) });
   } catch {
     // The index not ready, the embedder or a database failing, the key service, a read log that cannot be written: nothing is returned.
