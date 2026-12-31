@@ -75,7 +75,7 @@ describe("adapter smoke (slice 1)", () => {
     });
     expect(res.status).toBe(200);
     const tools = ((await res.json()) as { result: { tools: { name: string }[] } }).result.tools;
-    expect(tools.map((t) => t.name).sort()).toEqual(["brain_get", "brain_list_scopes", "brain_propose", "brain_reject", "brain_remember", "brain_search", "brain_withdraw"]);
+    expect(tools.map((t) => t.name).sort()).toEqual(["brain_get", "brain_list_pending", "brain_list_scopes", "brain_propose", "brain_reject", "brain_remember", "brain_search", "brain_withdraw"]);
   });
 });
 

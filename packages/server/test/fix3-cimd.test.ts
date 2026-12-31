@@ -68,6 +68,7 @@ describe("item 10: client_id URL shape", () => {
     "https://client.example/a/b",
     "https://client.example/a?x=1",
     "https://client.example:8443/m",
+    `https://client.example/${"a".repeat(489)}`, // 512 characters, the longest allowed
   ])("accepts %s", (u) => {
     expect(isValidClientIdUrl(u)).toBe(true);
   });
@@ -81,6 +82,7 @@ describe("item 10: client_id URL shape", () => {
     "https://client.example/", // path is only the root
     "http://client.example/m", // not https
     "https://client.example/a/../b", // not normalised
+    `https://client.example/${"a".repeat(490)}`, // 513 characters
     "not a url",
   ])("rejects %s", (u) => {
     expect(isValidClientIdUrl(u)).toBe(false);

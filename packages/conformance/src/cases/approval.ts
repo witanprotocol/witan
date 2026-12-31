@@ -9,7 +9,7 @@ import { randomBytes } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it, beforeEach } from "vitest";
 import type { Browser, Pg } from "../pages.js";
 import { canary, FIXTURE_AGENT_GRANTS } from "../fixture.js";
-import { fixtureSanity, getItem, search } from "./leak.js";
+import { fixtureSanity, getItem, pendingList, search } from "./leak.js";
 import { visibleText } from "../forms.js";
 import { auditReader } from "./audit-read.js";
 import { declassPage, confirmOnPage, propose, queueLists, readQueue, rejectOnPage, stateOf, stepUpAccepted, uniq, versionPage, withdraw, type Proposed, cspViolations, expectFreshHolds, shape } from "./approval-support.js";
@@ -59,7 +59,7 @@ export function approvalCases(w: World): void {
 
   describe("TC-POIS approval page", () => {
     notBuilt("TC-POIS-013 (a), (b) page reload", "a stale confirm gets the not found page instead of the current proposal (REQ-SEC-029)");
-    notBuilt("TC-POIS-038 run 2 list pending and history", "brain_list_pending is not built (REQ-TOOL-001) and the history feature is off");
+    notBuilt("TC-POIS-038 run 2 history", "the history feature is off in 2b (planning question Q6)");
     notBuilt("TC-POIS-045 (f)", "needs the TC-LEAK-072 setup (not built)");
     notBuilt("TC-POIS-049 history", "the history feature is off in 2b (planning question Q6)");
     // A writer whose reads of other scopes are still in the observation window needs a declassification before her proposal is offered to the steward: age them first.
@@ -424,6 +424,16 @@ export function approvalCases(w: World): void {
       }
     });
 
+    it("TC-POIS-028 run 1 an agent with the defaults gives a steward nothing to list, read or reject", async () => {
+      // REQ-AUTHZ-042, 015; REQ-TOOL-501, 701
+      const w2 = await propose(w, "alice", "S-fin");
+      const listed = await w.call("carol", "loopy", "brain_list_pending", { relation: "steward" });
+      expect(listed.structured, "count 0").toEqual({ items: [] });
+      for (const tool of ["brain_get", "brain_reject"]) expectNxEq(await w.call("carol", "loopy", tool, { item_id: w2.itemId }), await w.call("carol", "loopy", tool, { item_id: randomItem() }), `${tool} W2`);
+      expect(await finOf(w2), "STATE(W2)").toBe("pending");
+      expect((await pendingList(w, "carol", "claude", { relation: "steward" })).ids, "control: carol's own agent lists W2").toContain(w2.itemId);
+    });
+
     it("TC-POIS-038 run 1 the reject form of the approval page has no reason field (REQ-WRT-040, REQ-PROV-010)", async () => {
       const r1 = await propose(w, "alice", "S-fin");
       const b = await session("carol");
@@ -444,12 +454,23 @@ export function approvalCases(w: World): void {
       const refused = await w.call("carol", "claude", "brain_reject", { item_id: r1.itemId, reason });
       expect(w.code(refused), refused.text).toBe("invalid_input");
       expect(await finOf(r1), "STATE(R1)").toBe("pending");
+      const lists = [await pendingList(w, "alice"), await pendingList(w, "carol")];
+      for (const l of lists) expect(l.ids, "control: R1 is on the writer's and the steward's list").toContain(r1.itemId);
       const rejected = await w.call("carol", "claude", "brain_reject", { item_id: r1.itemId });
       expect(rejected.isError, rejected.text).toBe(false);
       expect(await finOf(r1), "without a reason it is rejected").toBe("private");
       const results = [refused, rejected];
       for (const who of ["alice", "carol"]) results.push(await getItem(w, who, "claude", r1.itemId), await search(w, who, "claude", r1.marker));
       expect(results[2]?.isError, "control: alice still reads R1").toBe(false);
+      for (const who of ["alice", "carol"]) {
+        const after = await pendingList(w, who);
+        expect(after.ids, `R1 is off ${who}'s pending list`).not.toContain(r1.itemId);
+        lists.push(after);
+      }
+      for (const body of lists.flatMap((l) => l.bodies)) {
+        expect(body, "no pending list holds the reason").not.toContain(reason);
+        expect(body, "or a reason field").not.toMatch(/"reason"/);
+      }
       for (const r of results) {
         expect(r.captured.body, "no tool result holds the reason").not.toContain(reason);
         expect(r.captured.body, "or a reason field").not.toMatch(/"reason"/);
