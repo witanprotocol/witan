@@ -191,6 +191,9 @@ chmod a+r "$HARNESS_DIR/leaf.pem" "$HARNESS_DIR/leaf.key"
 printf '%s\n' "${WITAN_CONFORMANCE_OPERATOR_LIST_ENTRY:-conformance-operator-listed-entry}" > "$HARNESS_DIR/operator-blocklist.txt"
 chmod a+r "$HARNESS_DIR/operator-blocklist.txt"
 
+# The packet capture of packages/conformance/src/outbound.ts, the single pin of the egress check. Pulled here, so a slow registry fails the setup and not a case.
+CAPTURE_IMAGE="$(sed -n 's/^CAPTURE_IMAGE="\([^"]*\)"$/\1/p' scripts/check-no-egress.sh)"
+docker image inspect "$CAPTURE_IMAGE" >/dev/null 2>&1 || docker pull -q "$CAPTURE_IMAGE" >/dev/null
 docker build -q -f packages/server/Dockerfile --build-arg WITAN_TEST_SEAM=1 -t "$IMG" .
 # The image of the earlier release, from its merge commit (a full clone is needed: `git archive` of a commit the checkout does not hold fails the run).
 git cat-file -e "$REF_2B^{commit}" 2>/dev/null || { echo "the earlier release's commit $REF_2B is not in this checkout (fetch full history)" >&2; exit 1; }
@@ -436,7 +439,7 @@ WITAN_CONFORMANCE_URL="http://localhost:$PORT" \
   WITAN_CONFORMANCE_KEY_DIR="$KEY_DIR" \
   WITAN_CONFORMANCE_D2_DB_CONTAINER="$PG2" \
   WITAN_CONFORMANCE_APP_CONTAINER="$APP" \
-  WITAN_CONFORMANCE_CAPTURE_IMAGE="$(sed -n 's/^CAPTURE_IMAGE="\([^"]*\)"$/\1/p' scripts/check-no-egress.sh)" \
+  WITAN_CONFORMANCE_CAPTURE_IMAGE="$CAPTURE_IMAGE" \
   WITAN_CONFORMANCE_D4_CONTAINER="$APP2" \
   WITAN_CONFORMANCE_DB_CONTAINER="$PG" \
   WITAN_TEST_HARNESS_HOST="$HARNESS_HOST" \

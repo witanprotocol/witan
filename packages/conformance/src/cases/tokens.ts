@@ -154,7 +154,7 @@ export function tokenCases(env: CaseEnv): void {
         const refuse = (): Promise<unknown> => expectRefused(signWith(k.key, { ...header, kid: "k", ...extra() }, claims), name);
         if (!fetched) await refuse();
         else {
-          // The capture also shows a fetch that goes on after the answer, which the harness may not have received yet.
+          // The capture also shows a fetch that starts within a second after the answer.
           expect(await watch.reachedDuring(refuse), "the server looked up a name or tried to connect").toEqual([]);
           const hits = harness.hits().slice(before).filter((h) => h.path === fetched);
           expect(hits, `the server fetched ${fetched}`).toEqual([]);

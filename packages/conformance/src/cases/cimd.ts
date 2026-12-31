@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
 // TC-AUTH-014 (CIMD validation) and TC-AUTH-026 (loopback redirect port), through documents on the harness host.
+import { isIP } from "node:net";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { TestClient } from "../adapter.js";
 import { OutboundWatch } from "../outbound.js";
@@ -124,12 +125,17 @@ export function cimdCases(env: CaseEnv): void {
         ];
       };
       it("TC-AUTH-014 (c) the harness host's own address in decimal, hex, octal and IPv6-mapped forms", async () => {
-        for (const clientId of own()) {
-          env.harness().clear();
-          await refusedUnreached({ clientId, redirectUri: "https://127.0.0.1/cb" }, clientId);
-          expect(env.harness().hits(), `${clientId}: the harness received a request`).toEqual([]);
-          expect(env.harness().connections(), `${clientId}: the server connected to the harness host`).toEqual([]);
-        }
+        env.harness().clear();
+        // One window for the six spellings: they name one address, so the watch could not tell them apart.
+        const reached = await watch.reachedDuring(async () => {
+          for (const clientId of own()) {
+            await refusedBothWays({ clientId, redirectUri: "https://127.0.0.1/cb" }, clientId, {}, 1500);
+            expect(env.harness().connections(), `${clientId}: the server connected to the harness host`).toEqual([]);
+          }
+        });
+        expect(reached, "the server looked up a name or tried to connect").toEqual([]);
+        expect(env.harness().hits(), "the harness received a request").toEqual([]);
+        expect(env.harness().connections(), "the server connected to the harness host").toEqual([]);
       });
       // The control of the checks below: a connection to each address, tried from the server's container, is one the capture shows. An IPv6 address the container
       // cannot send to at all (a link-local one without its interface; every one where the container has no IPv6) leaves no trace: there the refusal is all that is checked.
@@ -138,8 +144,10 @@ export function cimdCases(env: CaseEnv): void {
         for (const host of new Set(hosts)) {
           const { result, sent } = await watch.during(() => watch.inServer(`const s = require("net").connect(443, ${JSON.stringify(host)});
             const end = (why) => { console.log(why); process.exit(0); };
-            s.on("connect", () => end("connected")).on("error", (e) => end(e.code ?? e.errors?.[0]?.code)); setTimeout(() => end("no answer"), 200);`));
-          if (sent.some((x) => x.startsWith("connect "))) continue;
+            s.on("connect", () => end("connected")).on("error", (e) => end(e.code ?? e.errors?.[0]?.code)); setTimeout(() => end("no answer"), 200);`), 0);
+          // Port 443 of the address tried; the unspecified address and the IPv4-mapped ones lead to 127.0.0.1, and a name to whatever it resolves to.
+          const at = isIP(host) === 0 ? undefined : host === "0.0.0.0" || host.startsWith("::ffff:") ? "127.0.0.1" : host.includes(":") ? `[${host}]` : host;
+          if (sent.some((x) => (at === undefined ? /^connect .*:443$/.test(x) : x === `connect ${at}:443`))) continue;
           expect(host, `control: a connection to ${host} from the server's container is seen (${result.trim()})`).toContain(":");
           expect(result, `control: ${host} is unseen because the container cannot send to it`).toMatch(/EINVAL|ENETUNREACH|EADDRNOTAVAIL|EAFNOSUPPORT/);
           console.log(`[not checked] TC-AUTH-014 (c) ${host}: no attempt to connect can be seen, the server's container cannot send to it (${result.trim()}); the refusal is checked`);

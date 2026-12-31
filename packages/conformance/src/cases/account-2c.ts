@@ -27,9 +27,9 @@ import type { World } from "./world.js";
 /** A shipped blocklist entry the server documents (REQ-SEC-064); set WITAN_CONFORMANCE_BLOCKLIST_ENTRY to the one its documentation names. */
 const SHIPPED_ENTRY = process.env["WITAN_CONFORMANCE_BLOCKLIST_ENTRY"] ?? "password123456";
 /** An entry of the shipped list of at least 15 code points (REQ-SEC-064 refuses it by the list, not by its length); WITAN_CONFORMANCE_BLOCKLIST_ENTRY_15 names the one the documentation gives. */
-const SHIPPED_ENTRY_15 = process.env["WITAN_CONFORMANCE_BLOCKLIST_ENTRY_15"] ?? "password1234567";
+export const SHIPPED_ENTRY_15 = process.env["WITAN_CONFORMANCE_BLOCKLIST_ENTRY_15"] ?? "password1234567";
 /** The entry of the operator's local list the run script mounts into the main deployment (REQ-SEC-064, WITAN_PASSWORD_BLOCKLIST_FILE). */
-const OPERATOR_ENTRY = process.env["WITAN_CONFORMANCE_OPERATOR_LIST_ENTRY"] ?? "conformance-operator-listed-entry";
+export const OPERATOR_ENTRY = process.env["WITAN_CONFORMANCE_OPERATOR_LIST_ENTRY"] ?? "conformance-operator-listed-entry";
 const lit = (v: string): string => `'${v.replace(/'/g, "''")}'`;
 /** A PHC argon2id string for a password (the layout of the release before the upgrade stores one per account). */
 export const phc = (password: string): string => {
@@ -740,7 +740,7 @@ export function account2cCases(w: World): void {
     }, 180_000);
     afterAll(() => watch?.stop());
     /**
-     * TC-AUTH-031 (f): while a password is set, a capture beside the server shows that its container sends nothing except to its database and as answers on its own port, and looks
+     * TC-AUTH-031 (f): while a password is set and for a second after, a capture beside the server shows that its container sends nothing except to its database and as answers on its own port, and looks
      * up no other name. That is stricter than a search for the password: a hash prefix or an encrypted request would not be found by one.
      */
     const nothingSent = async <T>(label: string, set: () => Promise<T>): Promise<T> => {
@@ -794,6 +794,7 @@ export function account2cCases(w: World): void {
       const last = await session(e.user, e.p0);
       await nothingSent("(f) an accepted password", () => change(last, e.p0, LONG_PASSWORD("on-no-list")));
       expect(await changeRecords(m3, e.handle), "control: the password on no list was set").toHaveLength(1);
+      console.log("[not checked] TC-AUTH-031 (f): what the server sends out on the two removals of a factor that set a new password (POST /account/factors/:ref/remove and /recover/:ref/remove); the change page, the setup page and the setup command are watched");
     });
 
     it("TC-AUTH-031 (a) to (c) and (f) on the setup page (an admin creates the account, the holder sets the password): 14 characters and 14 code points are refused for length, V, V in the other case, E and the account name in upper case for the list, and 15 are accepted", { timeout: 900_000 }, async () => {
@@ -815,12 +816,15 @@ export function account2cCases(w: World): void {
         const name = `blocklist-tester${uniq("")}`;
         const made = await a.admin.createAccount(await a.admin.fresh("dave"), name);
         expect(made.code, `${label}: setup: the account is created with a setup code`).toBeDefined();
-        const refused = await nothingSent(label, () => a.admin.setup(acc.newBrowser(), name, made.code as string, pw(name)));
+        // One window for the refused password and the accepted one after it.
+        const { refused, accepted } = await nothingSent(`${label}, then an accepted one`, async () => ({
+          refused: await a.admin.setup(acc.newBrowser(), name, made.code as string, pw(name)),
+          accepted: await a.admin.setup(acc.newBrowser(), name, made.code as string, "fifteen-chars-x"),
+        }));
         expect(refused.status, `${label}: refused`).toBeGreaterThanOrEqual(400);
         expect(refused.text, `${label}: with its reason`).toMatch(reason);
         if (reason === list) expect(refused.text, `${label}: a reason distinct from the length refusal`).not.toMatch(/Choose a password with at least/i);
-        const b = acc.newBrowser();
-        expect((await nothingSent(`${label}, then an accepted one`, () => a.admin.setup(b, name, made.code as string, "fifteen-chars-x"))).status, `${label}: the code still works and (c) 15 characters are accepted`).toBeLessThan(400);
+        expect(accepted.status, `${label}: the code still works and (c) 15 characters are accepted`).toBeLessThan(400);
         expect(await signsIn(name, "fifteen-chars-x", { factor: "none" }), `${label}: the 15-character password signs in`).toBe(true);
       }
       console.log("[not applicable] TC-AUTH-031 (d) on the setup page: an account awaiting setup has no second factor; and the email local part of (f): this build stores no email address");

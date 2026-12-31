@@ -280,6 +280,7 @@ probe_harness() {
     cat "$body" >&2
     exit 1
   fi
+  sleep 1 # a server may answer first and connect afterwards
   contacts_after="$(contacts)"
   if [ "$contacts_after" != "$contacts_before" ]; then
     echo "FAIL: the release image connected to the harness host (settings by $source; REQ-SEC-068)" >&2
@@ -296,6 +297,7 @@ probe_harness() {
     echo "FAIL: /authorize for a client certified by the harness CA answered $code, expected a refusal (settings by $source; REQ-SEC-068 item 3)" >&2
     exit 1
   fi
+  sleep 1
   hits_after="$(hits)"
   if [ "$hits_after" != "$hits_before" ]; then
     echo "FAIL: the release image trusted the harness CA: an HTTP request reached the listener (settings by $source; REQ-SEC-068 item 3)" >&2
