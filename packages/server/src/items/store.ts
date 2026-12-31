@@ -202,18 +202,18 @@ export async function loadVersionLinks(db: Db, ids: readonly string[]): Promise<
 }
 
 /**
- * The scope of the version that this version of the caller's own corrects, as it is now (through the owner's function: the predecessor may be hidden).
+ * The scope and status of the version that this version of the caller's own corrects, as they are now (through the owner's function: the predecessor may be hidden).
  * Null when it corrects none; `unknown` when it names one that cannot be found.
  */
-export async function predecessorScope(db: Db, versionId: string): Promise<{ id: string; kind: string } | null | "unknown"> {
-  const { rows } = await db.query<{ supersedes: string | null; scope_id: string | null; scope_kind: string | null }>(
-    "select v.supersedes, p.scope_id, p.scope_kind from item_versions v left join witan_predecessor_scope(v.id) p on true where v.id = $1",
+export async function predecessorScope(db: Db, versionId: string): Promise<{ id: string; kind: string; status: string } | null | "unknown"> {
+  const { rows } = await db.query<{ supersedes: string | null; scope_id: string | null; scope_kind: string | null; status: string | null }>(
+    "select v.supersedes, p.scope_id, p.scope_kind, p.status from item_versions v left join witan_predecessor_scope(v.id) p on true where v.id = $1",
     [versionId],
   );
   const r = rows[0];
   if (!r) return "unknown";
   if (r.supersedes === null) return null;
-  return r.scope_id === null || r.scope_kind === null ? "unknown" : { id: r.scope_id, kind: r.scope_kind };
+  return r.scope_id === null || r.scope_kind === null || r.status === null ? "unknown" : { id: r.scope_id, kind: r.scope_kind, status: r.status };
 }
 
 /**

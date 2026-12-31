@@ -70,7 +70,8 @@ export type WriteResult<R = undefined> = { kind: "not_found" } | { kind: "invali
 export class WriteUnavailable extends Error {
   /**
    * `reason`: why, as a class only (see `failureClass`): for the operator's log, never for the caller. `raced`: a row this write read or locks was changed by
-   * another call that ended since the write began to read (40001). A new write sees that change, so the caller may try once more.
+   * another call that ended since the write began to read (40001), or the two locked rows in another order and PostgreSQL ended this one (40P01). A new write
+   * sees that change, so the caller may try once more.
    */
   constructor(readonly reason: string = "error", readonly raced = false) {
     super("");
@@ -174,7 +175,7 @@ export async function writeVersion<R>(ctx: RequestCtx, deps: WriteDeps, input: W
     await insertEvents(ctx.client, versionId, status === "pending" ? ["write", "propose"] : ["write"], ctx.person, createdAt);
     if (targetScopeId !== undefined) {
       // The declassification requirement of the proposal, from the snapshot just stored and the removed-source walk (REQ-WRT-037), in the same transaction.
-      // Serialised with the reject of a source (migration 0056, final review S5): see `brain_propose`.
+      // Serialised with the reject or the delete of a source (migration 0089): see `brain_propose`.
       await ctx.client.query("select witan_lock_proposal_sources($1)", [versionId]);
       const scopes = await requirementScopes(ctx.client, { rows: snapshot, targetScopeId: targetScopeId, ownPrivateScopeId: ctx.privateScopeId });
       await insertProposal(ctx.client, versionId, ctx.person, targetScopeId, createdAt);
@@ -206,7 +207,7 @@ export async function writeVersion<R>(ctx: RequestCtx, deps: WriteDeps, input: W
     // An answer from the server (an error with a SQLSTATE) means the transaction did not commit. Anything else after COMMIT was sent is unknown.
     const outcomeUnknown = committing && !(e instanceof pg.DatabaseError);
     if (sealed && !outcomeUnknown) await sealed.discardNeverStoredKey().catch(() => undefined);
-    throw new WriteUnavailable(failureClass(e), e instanceof pg.DatabaseError && e.code === "40001");
+    throw new WriteUnavailable(failureClass(e), e instanceof pg.DatabaseError && (e.code === "40001" || e.code === "40P01"));
   }
 }
 
