@@ -248,7 +248,7 @@ From slice 2c on, account names, password hashes and group names are no longer s
 **Upgrading from slice 2b: what to do, in order.**
 1. Stop the server: `docker compose stop witan` (with your compose files).
 2. Copy the database volume (`witan-db`) and the key file, with the server stopped. This copy still holds account names and password hashes in plain text, so keep it as secret as the key file. It is a way back for this upgrade and not a backup to keep (see "Backups"). It is your only way back if the upgrade fails: the earlier release cannot open a database that this release has already migrated.
-3. Start the new release: `docker compose up -d` (with your compose files). The first start takes longer and the server answers nothing until it is done, not even the health check. Watch `docker compose logs -f witan` for the line `the account directory upgrade is finished`.
+3. Check out the new release, then build and start it: `docker compose up -d --build` (with your compose files). The first start takes longer and the server answers nothing until it is done, not even the health check. Watch `docker compose logs -f witan` for the line `the account directory upgrade is finished`.
 4. Check that you and one other person can sign in.
 5. Destroy every copy made before the upgrade: the copy of step 2 as soon as the upgrade is good, and at the latest at the erasure bound (30 days by default), and every older `pg_dump` file, volume backup, disk or VM snapshot and host backup that includes the `witan-db` volume. If one of them may have left your control, ask people to change their passwords (see below).
 
