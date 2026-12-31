@@ -11,7 +11,7 @@ import { getOrgId } from "../directory/org.js";
 import { stewardScopesOf } from "../directory/stewards.js";
 import type { Directory } from "../directory/types.js";
 import { ensurePrivateScope } from "../items/store.js";
-import type { TokenContext } from "../oauth/tokens.js";
+import { sessionLive, type TokenContext } from "../oauth/tokens.js";
 import { createPdp, type Pdp } from "./pdp.js";
 import { readableScopes, type PepContext, type ReadableScopes, type ScopeInfo } from "./pep.js";
 import { writesPausedUntil } from "../items/read-log.js";
@@ -60,8 +60,9 @@ export interface Needs {
   creates?: boolean;
   /**
    * Work that must finish before the request takes its connection and opens its transaction, and after the checks above, so a rejected or unavailable
-   * context is decided first: the embedding of the query or the new note, which may wait behind other embeddings for a long time. A failure here is
-   * `unavailable` like any other.
+   * context is decided first: the embedding of the query or the new note, which may wait behind other embeddings for a long time, and the
+   * turn of a search. A failure here is `unavailable` like any other. After it the session, the person and the agent are decided again, in the request's
+   * transaction (REQ-TOOL-014 item 5).
    */
   before?: () => Promise<void>;
 }
@@ -144,12 +145,15 @@ export async function establishContext(deps: ContextDeps, token: TokenContext, n
   const { pool, directory, keys, clock } = deps;
   let orgId: string;
   let privateScopeId: string;
+  const admit = async (db: Pool | PoolClient): Promise<void> => {
+    if ((await directory.facts(token.handle, db)).status !== "active") throw new ContextRejected();
+    const agent = await db.query<{ status: string }>("select status from agents where client_id = $1 and org_id = $2", [token.clientId, orgId]);
+    if (agent.rows[0] === undefined || agent.rows[0].status === "blocked") throw new ContextRejected();
+  };
   try {
     orgId = await getOrgId(pool);
     if (token.orgId !== orgId) throw new ContextRejected();
-    if ((await directory.facts(token.handle)).status !== "active") throw new ContextRejected();
-    const agent = await pool.query<{ status: string }>("select status from agents where client_id = $1 and org_id = $2", [token.clientId, orgId]);
-    if (agent.rows[0] === undefined || agent.rows[0].status === "blocked") throw new ContextRejected();
+    await admit(pool);
     if (!keys.serving()) throw new ContextUnavailable("key_service");
     if (needs.embedder && deps.health?.embedder && !(await deps.health.embedder())) throw new ContextUnavailable("embedder");
     if (needs.projection && deps.health?.projection && !(await deps.health.projection())) throw new ContextUnavailable("projection");
@@ -186,6 +190,11 @@ export async function establishContext(deps: ContextDeps, token: TokenContext, n
   };
   try {
     await client.query("begin isolation level repeatable read");
+    // The call waited: decide again, in the snapshot everything below is read from.
+    if (needs.before) {
+      if (!(await sessionLive(client, token.sessionId, clock.now()))) throw new ContextRejected();
+      await admit(client);
+    }
     const basePdp = createPdp({ db: client, directory, orgId, onBadState: (id) => raiseAlert({ pool: deps.pool, clock: deps.clock }, { kind: "status_scope", subject: { type: "item", operatorRef: id } }) });
     const pdp = deps.wrapPdp ? deps.wrapPdp(basePdp) : basePdp;
     if (!(await pdp.health())) throw new ContextUnavailable("decision_point");

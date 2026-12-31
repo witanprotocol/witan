@@ -48,6 +48,7 @@ import type { CimdDeps } from "./oauth/cimd.js";
 import type { Embedder } from "./search/embedder.js";
 import { createEmbedder } from "./search/embedder-factory.js";
 import { createProjection, type Projection } from "./search/projection.js";
+import { SearchQueue } from "./search/queue.js";
 import type { ToolDeps } from "./tools/shared.js";
 import { checkBeforeMigrations, directoryGate } from "./upgrade/gate.js";
 
@@ -273,6 +274,7 @@ export async function createServer(
     ring,
     clock,
     embedder,
+    searches: new SearchQueue(),
     labels: cfg.labels,
     ...(projection ? { rebuild: () => projection.ensure() } : {}),
     alarm: (a) => log(`tools: a version was filtered in and then denied (${a.kind}) ${a.versionId}`),
