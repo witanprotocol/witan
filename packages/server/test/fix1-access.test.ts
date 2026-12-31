@@ -139,6 +139,31 @@ describe("fix round 1: access control", () => {
       expect(res.json<{ token_endpoint_auth_methods_supported: string[] }>().token_endpoint_auth_methods_supported).toEqual(["none"]);
     });
 
+    it.each([
+      ["redirect address", { redirect_uris: ["https://client.example/other"] }, 400, "invalid_grant"],
+      ["authentication method", { token_endpoint_auth_method: "private_key_jwt" }, 401, "invalid_client"],
+    ])("a code is redeemed only against the client document as it stands then: %s", async (_what, change, status, error) => {
+      cimdDoc = doc("none");
+      const cookie = await signIn(env.app);
+      const p = pkce();
+      const code = await getCode(env.app, cookie, { ...params(), code_challenge: p.challenge });
+      cimdDoc = { ...doc("none"), ...change };
+      const res = await tokenRequest(env.app, {
+        grant_type: "authorization_code",
+        code,
+        redirect_uri: "https://client.example/cb",
+        client_id: CIMD_ID,
+        code_verifier: p.verifier,
+      });
+      expect(res.statusCode).toBe(status);
+      expect(res.json<{ error: string }>().error).toBe(error);
+      const made = await db.pool.query<{ n: string }>(
+        "select (select count(*) from oauth_sessions) + (select count(*) from agents where client_id = $1) as n",
+        [CIMD_ID],
+      );
+      expect(Number(made.rows[0]?.n)).toBe(0);
+    });
+
     it("binds the method to the family: a refresh cannot downgrade", async () => {
       const tok = await fullFlow(env);
       expect((await db.pool.query<{ auth_method: string }>("select auth_method from oauth_sessions")).rows[0]?.auth_method).toBe("none");
