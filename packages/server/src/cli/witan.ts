@@ -13,6 +13,8 @@ import { exitAfterFlush } from "../util/exit.js";
 export const COMMANDS = {
   setup: { module: "setup.js", usage: "setup --admin <name> [--org-name <name>]   first-run setup, password on standard input; `setup client --id <id> ...` registers an OAuth client" },
   audit: { module: "audit.js", usage: "audit finish-setup | verify | head | export   the audit log: finish a stopped setup, verify the chain, print the head, write the records" },
+  backup: { module: "backup.js", usage: "backup [--every-hours <n>]   write a sealed backup of both stores, and delete keyring backups past the erasure bound" },
+  load: { module: "load.js", usage: "load --items <file> (--keyring <file> | --keep-keyring)   put a sealed backup into an empty database, then run restore; the private key on standard input" },
   restore: { module: "restore.js", usage: "restore --backup-time <RFC 3339>   put a restored backup into service, with the server stopped" },
   reenable: { module: "reenable.js", usage: "reenable --user <name>   clear a disabled password sign-in (REQ-SEC-062 item 4); it does nothing else" },
   keys: { module: "keys.js", usage: "keys rotate --reason <r> | keys revoke <key id> --reason <r>   rotate the token signing key, or revoke one as compromised" },
@@ -22,7 +24,7 @@ export const COMMANDS = {
 export const EXIT_USAGE = 64;
 
 export function usage(): string {
-  return ["usage: witan <command> [arguments]", "", "commands:", ...Object.values(COMMANDS).map((c) => `  ${c.usage}`), "", "Run a command with its own arguments; see docs/audit-log.md."].join("\n");
+  return ["usage: witan <command> [arguments]", "", "commands:", ...Object.values(COMMANDS).map((c) => `  ${c.usage}`), "", "Run a command with its own arguments; see docs/audit-log.md, and docs/operators.md for backups."].join("\n");
 }
 
 export type Resolution =

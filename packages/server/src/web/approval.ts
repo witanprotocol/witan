@@ -13,7 +13,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type { Audit } from "../audit/index.js";
 import { requireFresh } from "../accounts/fresh.js";
 import type { Guard } from "../accounts/guard.js";
-import type { AccountRecordStore } from "../accounts/store.js";
+import type { AccountRecordStore, OpenOutcome } from "../accounts/store.js";
 import { SESSION_COOKIE, type PageSession, type Sessions } from "../auth/sessions.js";
 import { checkVersionForPage, commitPageReads, establishPageContext, type PageCtx } from "../authz/page.js";
 import { ContextRejected, ContextUnavailable } from "../authz/context.js";
@@ -294,16 +294,18 @@ export function registerApprovals(app: FastifyInstance, deps: ApprovalDeps): voi
       const names = await openScopeNames(tools.keys, ctx.client, [...new Set([...ctx.stewardScopes, ...shown.map((r) => r.target_scope_id), ...requests.flatMap((r) => [r.recordedScopeId, r.targetScopeId])])]);
       // Recorded and committed before the first byte; a failure here is thrown and the page is the unavailable page, with no title (REQ-WRT-029 item 3).
       await commitPageReads(ctx, shown.map(toRef));
-      const writers = new Map<string, string>();
-      for (const h of new Set(shown.map((r) => r.writer_handle))) {
-        const o = await deps.accounts.openRecord(h as PersonHandle);
-        writers.set(h, o.kind === "ok" ? o.record.name : "unknown");
-      }
+      const writers = await deps.accounts.openRecords(shown.map((r) => r.writer_handle as PersonHandle));
       let markers = 0;
       const show = (s: string): Html => {
         const r = showText(s);
         markers += r.markers;
         return r.html;
+      };
+      // A display name is not unique, so the sign-in name always stands beside it, labelled (REQ-WRT-021, decision #386).
+      const writtenBy = (o: OpenOutcome | undefined): Html => {
+        if (o?.kind !== "ok") return html`unknown`;
+        const signIn = html`<bdi>${show(o.record.name)}</bdi>`;
+        return o.record.displayName === undefined ? html`${signIn} (sign-in name)` : html`<bdi>${show(o.record.displayName)}</bdi> (sign-in name: ${signIn})`;
       };
       const items = shown.map((r) => {
         const body = bodies.get(r.id) as ItemBody;
@@ -319,7 +321,7 @@ export function registerApprovals(app: FastifyInstance, deps: ApprovalDeps): voi
           parts === null
             ? ""
             : html`<div class="item-agent"><p class="agent-line">${level !== null ? html`${levelChip(show, level)} ` : ""}through ${show(parts.known)}</p>${parts.chosen === null ? "" : nameBlock(show(parts.chosen))}</div>`;
-        return html`<li class="item${warning === null ? "" : " warn"}">${warning ?? ""}<div class="item-main"><h3>${key === null ? "" : html`<span class="visually-hidden">Warning, ${key}: </span>`}<a href="${versionPath(r.id)}">${titleHtml(show, body.title)}</a></h3><p class="item-meta">For <strong><bdi>${show(names.get(r.target_scope_id) ?? "a scope")}</bdi></strong>. Proposed ${dayText(r.created_at)} by <bdi>${show(writers.get(r.writer_handle) ?? "unknown")}</bdi>.</p>${r.writer_handle === session.handle ? html`<p class="self"><strong>${SELF_TEXT}</strong></p>` : ""}</div>${agent}</li>`;
+        return html`<li class="item${warning === null ? "" : " warn"}">${warning ?? ""}<div class="item-main"><h3>${key === null ? "" : html`<span class="visually-hidden">Warning, ${key}: </span>`}<a href="${versionPath(r.id)}">${titleHtml(show, body.title)}</a></h3><p class="item-meta">For <strong><bdi>${show(names.get(r.target_scope_id) ?? "a scope")}</bdi></strong>. Proposed ${dayText(r.created_at)} by ${writtenBy(writers.get(r.writer_handle as PersonHandle))}.</p>${r.writer_handle === session.handle ? html`<p class="self"><strong>${SELF_TEXT}</strong></p>` : ""}</div>${agent}</li>`;
       });
       const option = (value: string, label: Html | string, current: string | null) => html`<option value="${value}"${value === (current ?? "") ? html` selected` : ""}>${label}</option>`;
       const filterForm = html`<form method="get" action="/approvals" class="filters">
@@ -405,7 +407,8 @@ ${requests.map((r) => html`<li><a href="${declassPath(r.id)}">Content of <bdi>${
     // The writer's name is read from the writer's own sealed record, never from a column (REQ-PRIN-026, TC-POIS-051). A record that does not open shows the
     // writer as unknown, and the open raises the alert once; an outage shows unknown and raises none.
     const opened = await deps.accounts.openRecord(meta.writerHandle as PersonHandle);
-    const writer = opened.kind === "ok" ? opened.record.name : undefined;
+    // By display name where the record holds one, always with the account name, labelled as the sign-in name (REQ-WRT-021, decision #386).
+    const writer = opened.kind === "ok" ? opened.record : undefined;
     const entry = meta.agentClientId
       ? (await q<{ status: string; redirect_hosts: string[]; level: string }>("select status, redirect_hosts, level from agents where client_id = $1", [meta.agentClientId])).rows[0]
       : undefined;
@@ -429,7 +432,12 @@ ${requests.map((r) => html`<li><a href="${declassPath(r.id)}">Content of <bdi>${
     const content = written(show(body.content), "pre");
     const label = body.label !== null ? written(show(body.label)) : null;
     const target = html`<bdi>${show(names.get(meta.targetScopeId ?? "") ?? "a scope")}</bdi>`;
-    const who = html`<bdi>${show(writer ?? "unknown")}</bdi>`;
+    const signIn = writer ? html`<dd><bdi>${show(writer.name)}</bdi></dd>` : "";
+    const writtenBy = !writer
+      ? html`<dt>Written by</dt><dd>unknown</dd>`
+      : writer.displayName === undefined
+        ? html`<dt>Written by (sign-in name)</dt>${signIn}`
+        : html`<dt>Written by</dt><dd><bdi>${show(writer.displayName)}</bdi></dd>\n<dt>Sign-in name</dt>${signIn}`;
     const agentLine =
       meta.agentClientId === null
         ? html`<dd>None: written by a person.</dd>`
@@ -467,7 +475,7 @@ ${note}<h1 class="title">${title}</h1>
 <section class="about-version" aria-label="About this version">
 <dl class="facts">
 <dt>Target scope</dt><dd>${target}</dd>
-<dt>Written by (sign-in name)</dt><dd>${who}</dd>
+${writtenBy}
 ${agentFacts}<dt>Review status</dt><dd>${show(TRUST[meta.trustLevel] ?? meta.trustLevel)}</dd>
 ${label ? html`<dt>Label</dt><dd>${label}</dd>\n` : ""}<dt>Agent</dt>${agentLine}
 </dl>

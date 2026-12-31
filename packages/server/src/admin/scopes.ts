@@ -141,7 +141,7 @@ async function boundScope(tx: AdminTx, id: string, bound: Bound): Promise<void> 
 
 /** Creates a group scope (REQ-ADM-022), with an existing group or a new one mapped to it, under one `action_id`; stewards are added afterwards (Uma N4). */
 export async function createScope(d: ScopeServiceDeps, actor: AdminActor, token: FormToken, input: ScopeCreateInput): Promise<AdminResult<{ id: ScopeId }>> {
-  const kept = { name: input.name, ...(input.description !== undefined ? { description: input.description } : {}), ...(input.group && "newName" in input.group ? { group_name: input.group.newName } : {}) };
+  const kept = { name: input.name, ...(input.description !== undefined ? { description: input.description } : {}), ...(input.group ? ("newName" in input.group ? { group_name: input.group.newName } : { groups: [input.group.existing] }) : {}) };
   const name = checkScopeName(input.name);
   const groupName = input.group && "newName" in input.group ? checkGroupName(input.group.newName) : undefined;
   if (!name.ok || (groupName && !groupName.ok)) {
@@ -155,7 +155,7 @@ export async function createScope(d: ScopeServiceDeps, actor: AdminActor, token:
     let group: GroupId | undefined;
     if (input.group && "existing" in input.group) {
       const { rows } = await tx.client.query("select 1 from groups where id::text = $1 for update", [input.group.existing]);
-      if (rows.length === 0) return stale();
+      if (rows.length === 0) throw new AdminAbort({ kind: "invalid", fields: { group_name: "group_gone" }, input: kept });
       group = input.group.existing;
     }
     if (groupName?.ok) {

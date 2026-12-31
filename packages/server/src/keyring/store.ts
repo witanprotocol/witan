@@ -654,6 +654,19 @@ export class KeyringStore {
     };
   }
 
+  /** Every key version of these people, each with the person's floor, in one statement (F3): `personKeyAndFloor` for a page of people. */
+  async personKeysAndFloors(handles: readonly string[]): Promise<{ key: PersonKeyRecord; floor: number }[]> {
+    const { rows } = await this.pool.query<{ person_handle: string; version: number; wrapped: Buffer; org_key_version: number; wrap_count: string; floor: string }>(
+      `select k.person_handle, k.version, k.wrapped, k.org_key_version, k.wrap_count, coalesce(f.floor, 0) as floor
+         from person_keys k left join record_floors f on f.person_handle = k.person_handle where k.person_handle = any($1::text[])`,
+      [[...handles]],
+    );
+    return rows.map((r) => ({
+      key: { handle: r.person_handle, version: r.version, wrapped: r.wrapped, orgKeyVersion: r.org_key_version, wrapCount: Number(r.wrap_count) },
+      floor: Number(r.floor),
+    }));
+  }
+
   /** Whether the sealed directory marker is present (REQ-CRYPT-129 item 7). */
   async marker(): Promise<boolean> {
     const { rows } = await this.pool.query<{ present: boolean }>("select exists (select 1 from sealed_directory_marker) as present");

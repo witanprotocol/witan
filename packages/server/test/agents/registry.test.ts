@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
+import { readdirSync } from "node:fs";
+import { runner } from "node-pg-migrate";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import type { Pool } from "pg";
 import { AuditUnavailable, type Audit } from "../../src/audit/index.js";
 import { assuranceLevel, getAgent, recordRedemption, redirectHost, setAgentStatus } from "../../src/agents/registry.js";
+import { runItemMigrations } from "../../src/db/migrate.js";
 import type { Client } from "../../src/oauth/clients.js";
 import { registerClient } from "../../src/oauth/clients.js";
 import { CLIENT_ID, REDIRECT_URI, fullFlow, getCode, openConsent, pkce, setupOAuth, signIn, tokenRequest, type OAuthEnv } from "../helpers/oauth.js";
@@ -87,17 +90,27 @@ describe("agent registry at code redemption (REQ-PRIN-011, 022)", () => {
     expect((await db.pool.query("select 1 from agent_grants")).rowCount).toBe(1);
   });
 
-  it("a changed redirect host set resets the entry to `new`, snapshots then removes its grants, keeps the earlier values, and keeps `blocked` blocked", async () => {
+  it("a changed redirect host set resets the entry to `new`, snapshots then removes its grants but a deny on `private`, keeps the earlier values, and keeps `blocked` blocked", async () => {
     await fullFlow(env);
     await db.pool.query("update agents set status = 'approved', redirect_hosts = '{https://old.example}'");
-    await db.pool.query("insert into agent_grants (client_id, selector, actions, effect) values ($1, 'org', '{read}', 'allow')", [CLIENT_ID]);
+    // A deny on `private` is the one grant a reset keeps, and it is no part of what the reset removed (REQ-PRIN-022, #109); an allow there goes, as does a deny elsewhere.
+    await db.pool.query(
+      "insert into agent_grants (client_id, selector, actions, effect) values ($1, 'org', '{read}', 'allow'), ($1, 'org', '{propose}', 'deny'), ($1, 'private', '{write_private}', 'allow'), ($1, 'private', '{read,delete}', 'deny')",
+      [CLIENT_ID],
+    );
+    const KEPT = [{ selector: "private", actions: ["read", "delete"], effect: "deny" }];
+    const stored = async () => (await db.pool.query("select selector, actions, effect from agent_grants where client_id = $1", [CLIENT_ID])).rows;
     await fullFlow(env);
     expect(await getAgent(db.pool, CLIENT_ID)).toMatchObject({ status: "new", redirectHosts: ["http://localhost:8080"], level: "A3" });
-    expect((await db.pool.query("select 1 from agent_grants")).rowCount).toBe(0);
+    expect(await stored()).toEqual(KEPT);
     // Plan Task 11 (Kai I4, Uma I6, Q3): the earlier method and hosts, the time, and the removed grants are kept for the admin page.
     const entry = (await db.pool.query("select earlier_auth_method, earlier_redirect_hosts, reset_at is not null as reset, return_status from agents where client_id = $1", [CLIENT_ID])).rows[0];
     expect(entry).toEqual({ earlier_auth_method: "none", earlier_redirect_hosts: ["https://old.example"], reset: true, return_status: null });
-    expect((await db.pool.query("select selector, actions, effect from agent_grants_before_reset where client_id = $1", [CLIENT_ID])).rows).toEqual([{ selector: "org", actions: ["read"], effect: "allow" }]);
+    expect((await db.pool.query("select selector, actions, effect from agent_grants_before_reset where client_id = $1 order by selector, effect", [CLIENT_ID])).rows).toEqual([
+      { selector: "org", actions: ["read"], effect: "allow" },
+      { selector: "org", actions: ["propose"], effect: "deny" },
+      { selector: "private", actions: ["write_private"], effect: "allow" },
+    ]);
 
     // A blocked agent gets no code, so the comparison is made where the person asks for one (REQ-SEC-086): the block stays, the entry is reset.
     const cookie = await signIn(env.app);
@@ -107,10 +120,34 @@ describe("agent registry at code redemption (REQ-PRIN-011, 022)", () => {
     const consent = await openConsent(env.app, cookie, { client_id: CLIENT_ID, redirect_uri: REDIRECT_URI, code_challenge: challenge, code_challenge_method: "S256" });
     expect(consent.res.statusCode).toBe(403);
     expect(await getAgent(db.pool, CLIENT_ID)).toMatchObject({ status: "blocked", redirectHosts: ["http://localhost:8080"] });
-    expect((await db.pool.query("select 1 from agent_grants")).rowCount).toBe(0);
+    expect(await stored()).toEqual(KEPT);
     // A reset of a blocked entry makes `new` the status an unblock returns it to (REQ-AUTHZ-044 item 5); the next reset replaces the snapshot.
     expect((await db.pool.query("select return_status from agents where client_id = $1", [CLIENT_ID])).rows[0]).toEqual({ return_status: "new" });
     expect((await db.pool.query("select actions from agent_grants_before_reset where client_id = $1", [CLIENT_ID])).rows).toEqual([{ actions: ["propose"] }]);
+  });
+
+  it("the migration puts the deny on `private` an earlier release removed back in force, for every entry not approved since its reset, and leaves every other earlier grant offered (#109)", async () => {
+    const dir = new URL("../../migrations", import.meta.url).pathname;
+    const files = readdirSync(dir).filter((f) => f.endsWith(".sql")).sort();
+    const at = files.findIndex((f) => f.endsWith("_reset_keeps_private_deny.sql"));
+    expect(at).toBeGreaterThan(0);
+    await runner({ databaseUrl: db.cfg.databaseUrl, dir, direction: "down", count: files.length - at, migrationsTable: "pgmigrations", log: () => undefined });
+    const orgId = (await db.pool.query<{ org_id: string }>("select org_id from org")).rows[0]?.org_id as string;
+    for (const [id, status, returns] of [["c-new", "new", null], ["c-blocked-new", "blocked", "new"], ["c-blocked-approved", "blocked", "approved"], ["c-approved", "approved", null]] as const) {
+      await db.pool.query("insert into agents (client_id, org_id, registration, auth_method, redirect_hosts, level, status, return_status) values ($1, $2, 'client_id_metadata', 'none', '{}', 'A2', $3, $4)", [id, orgId, status, returns]);
+      // Two rows of one deny, from a reset more than 90 days ago.
+      await db.pool.query(
+        `insert into agent_grants_before_reset (client_id, selector, actions, effect, removed_at)
+         values ($1, 'private', '{read}', 'deny', now() - interval '200 days'), ($1, 'private', '{read}', 'deny', now() - interval '200 days'), ($1, 'private', '{delete}', 'allow', now()), ($1, 'org', '{read}', 'deny', now())`,
+        [id],
+      );
+    }
+    await runItemMigrations(db.cfg);
+    const of = async (table: string) => (await db.pool.query<{ g: string }>(`select concat_ws(' ', client_id, selector, actions, effect) as g from ${table} order by 1`)).rows.map((r) => r.g);
+    expect(await of("agent_grants")).toEqual(["c-blocked-new private {read} deny", "c-new private {read} deny"]);
+    const left = (await of("agent_grants_before_reset")).filter((g) => !g.endsWith("private {delete} allow") && !g.endsWith("org {read} deny"));
+    expect(left).toEqual(["c-approved", "c-approved", "c-blocked-approved", "c-blocked-approved"].map((id) => `${id} private {read} deny`));
+    expect(await of("agent_grants_before_reset")).toHaveLength(12);
   });
 
   // Rex-5: the reset (grant removal, then the entry's update) is one transaction, so a failure part-way leaves the entry as it was, grants included.

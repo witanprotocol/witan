@@ -29,7 +29,7 @@ describe("the settings section", () => {
       records: w.store,
       totpDisabled: (h) => w.guard.totpDisabled(h),
       sessions: w.sessions,
-      cfg: w.k.db.cfg,
+      cfg: { ...w.k.db.cfg, erasureBoundDays: 45 },
     };
     a = await admin();
   });
@@ -56,7 +56,7 @@ describe("the settings section", () => {
     expect(v.window).toEqual({ hours: 8 });
     expect(v.facts).toEqual({
       keyOwnership: "local",
-      erasureBound: "30",
+      erasureBound: "45",
       outOfBandChannel: false,
       accessTokenMinutes: Math.round(w.k.db.cfg.accessTokenTtlSeconds / 60),
       sessionHours: 24,
