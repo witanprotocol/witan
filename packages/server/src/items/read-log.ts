@@ -78,6 +78,12 @@ export async function purge(db: Db): Promise<number> {
   return rows[0]?.n ?? 0;
 }
 
+/** Removes the copies of the source snapshots of erased versions once they are older than a day (REQ-SEC-070 item 7). */
+export async function dropErasedSources(db: Db): Promise<number> {
+  const { rows } = await db.query<{ n: number }>("select witan_drop_erased_sources() as n");
+  return rows[0]?.n ?? 0;
+}
+
 /** Test hooks of the pause start: the crash order of REQ-SEC-071 item 6 is tested by failing between its two halves. */
 export interface PauseHooks {
   /** Runs after the resume time and the item store marker are stored, before the read log store's marker is replaced. */
@@ -172,6 +178,7 @@ export async function readLogStartup(cfg: Config, clock: Clock, log: (m: string)
     await ensureEntryKind(c);
     await ensurePartitions(c);
     await purge(c);
+    await dropErasedSources(c);
     const stored = (await c.query<{ window_seconds: number }>("select window_seconds from read_log_state")).rows[0]?.window_seconds;
     if (cfg.readLogWindowSeconds !== undefined && stored !== undefined && cfg.readLogWindowSeconds !== stored) {
       log("witan: WITAN_READ_LOG_WINDOW_SECONDS differs from the stored observation window and is ignored. Only an admin changes the window after setup.");
@@ -190,6 +197,7 @@ export function startReadLogMaintenance(db: Db, log: (m: string) => void, interv
         // A lowered observation window whose time has come is applied before the purge reads the window (REQ-SEC-072 item 3, REQ-CRYPT-118 item 3).
         await db.query("select public.witan_apply_observation_window()");
         await purge(db);
+        await dropErasedSources(db);
       } catch {
         log("read log maintenance failed; will retry");
       }

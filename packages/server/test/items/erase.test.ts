@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
 import type { PoolClient } from "pg";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { settleAllAlerts } from "../../src/alerts/raise.js";
 import { createInProgress, type InProgress } from "../../src/audit/in-progress.js";
 import { rlsSettingsOf } from "../../src/authz/context.js";
 import { createTransitionPool } from "../../src/db/pool.js";
 import { runtimeConfig } from "../../src/db/roles.js";
+import { snapshotForWrite } from "../../src/items/provenance.js";
+import { startReadLogMaintenance } from "../../src/items/read-log.js";
 import { eraseResumer, eraseVersion, type EraseDeps, type EraseResult } from "../../src/items/erase.js";
 import { createPartition, slotStart } from "../../src/test-seam/clock-jump.js";
 import { NOT_FOUND, type ToolOutcome } from "../../src/tools/result.js";
@@ -59,8 +61,6 @@ describe("erase (T7)", () => {
   const log = async () => (await a.e.kr.query("select entry::int, kind, version_id, dek_id, action_id from erasure_log order by entry")).rows;
   const audited = async () => (await pool().query("select action, action_id, actor_kind, refs, attrs from audit_records where seq > $1 order by seq", [floor])).rows;
   const running = async () => (await pool().query("select action_id, kind, state from actions_in_progress")).rows;
-  const readsOf = async (person: string) =>
-    (await pool().query("select version_id as id, recorded_scope_id as scope, kind from readlog.entries where person_handle = $1 order by version_id, kind", [person])).rows;
   /** A read of the past, as the read log holds it. */
   async function didRead(person: string, id: string, scope: string, minutesAgo = 0) {
     const at = new Date(Date.now() - minutesAgo * 60_000);
@@ -118,6 +118,7 @@ describe("erase (T7)", () => {
     "public.actions_in_progress": "names the action, not the version",
     "public.audit_records": "the audit log names it by ID (REQ-AUD-010)",
     "public.directory_upgrade": "names the action of the upgrade",
+    "public.erased_sources": "the copy of its source IDs, for a day (REQ-SEC-070 item 7)",
     "public.item_numbers": "names the note and a number, so that a number is not used again",
     "public.item_versions": "the tombstone",
     "public.version_events": "events by handle (REQ-ERA-010)",
@@ -392,60 +393,58 @@ describe("erase (T7)", () => {
     expect((await rowOf(two)).version_number).toBe(2);
   });
 
-  describe("what readers keep of it (REQ-SEC-070 item 7)", () => {
-    it("(a) its owner has every direct source, under its recorded scope and kind, at the time of their newest read", async () => {
-      const id = await priv();
-      await a.e.source(id, "iv_observed", "observed", fin());
-      await a.e.source(id, "iv_request", "request", w().scopes.other);
-      await didRead(w().alice, id, w().scopes.priv.alice, 120);
-      await didRead(w().alice, id, w().scopes.priv.alice, 60);
-      expect(await erase(id)).toEqual(ERASED);
-      const added = (await readsOf(w().alice)).filter((r) => r.id !== id);
-      expect(added).toEqual([
-        { id: "iv_observed", scope: fin(), kind: "read" },
-        { id: "iv_request", scope: w().scopes.other, kind: "read" }, // (b): it is a removed version too
-        { id: "iv_request", scope: w().scopes.other, kind: "request" },
-      ]);
-      const ages = await pool().query<{ m: number }>("select round(extract(epoch from now() - read_at) / 60)::int as m from readlog.entries where version_id like 'iv_%ed' or version_id = 'iv_request'");
-      expect(new Set(ages.rows.map((r) => r.m))).toEqual(new Set([60]));
-    });
-
-    it("nothing is kept for a person whose own erasure is running (REQ-CRYPT-053)", async () => {
-      const id = await priv();
-      await a.e.source(id, "iv_observed", "observed", fin());
-      await didRead(w().alice, id, w().scopes.priv.alice);
-      await pool().query("insert into actions_in_progress (action_id, kind, subject_handle, step, state) values ('act_person', 'person.erase', $1, 0, 'running')", [w().alice]);
-      const c = await pool().connect();
+  describe("what its readers write next (REQ-SEC-070 item 7)", () => {
+    const copies = async (id: string) =>
+      (await pool().query("select source_version_id as id, recorded_scope_id as scope, via_version_id as via, kind from erased_sources where version_id = $1 order by 1, 2, 3", [id])).rows;
+    /** The snapshot that a note written now by this person would get. */
+    const nextSnapshot = async (person: "alice" | "bob" | "carol") => {
+      const ctx = await a.e.ctxFor(w()[person]);
       try {
-        await c.query("begin");
-        await c.query("select witan_erase_keep_reads($1)", [id]);
-        expect((await c.query("select version_id from readlog.entries where person_handle = $1", [w().alice])).rows).toEqual([{ version_id: id }]);
+        return await snapshotForWrite(ctx.client, { person: w()[person], privateScopeId: w().scopes.priv[person], declared: [] });
       } finally {
-        await c.query("rollback");
-        c.release();
+        await ctx.abort();
       }
-    });
+    };
 
-    it("(b) another reader has the removed versions behind it, also through a removed link, and none that still exists or that a private scope recorded", async () => {
+    it("is checked against the same sources as without the delete: for its owner, for another reader, and for one who never read it", async () => {
       const live = await a.e.put({ scope: fin(), kind: "group", writer: w().carol, title: "Live", content: "c" });
       const id = await a.proposal();
       await a.e.source(id, live, "observed", fin());
-      await a.e.source(id, "iv_removed", "observed", w().scopes.other);
+      await a.e.source(id, "iv_removed", "request", w().scopes.other);
       await a.e.source(id, "iv_behind", "chain", org(), "iv_removed");
-      await a.e.source(id, "iv_behind_live", "chain", org(), live);
-      await a.e.source(id, "iv_own_draft", "observed", w().scopes.priv.alice);
+      await didRead(w().alice, id, w().scopes.priv.alice, 60);
       await didRead(w().carol, id, fin());
       await didRead(w().bob, id, fin(), 30 * 24 * 60); // outside the window
+      const before = { alice: await nextSnapshot("alice"), bob: await nextSnapshot("bob"), carol: await nextSnapshot("carol") };
+      expect(before.alice.map((r) => r.versionId)).toEqual(expect.arrayContaining([live, "iv_removed", "iv_behind"]));
+      expect(before.carol.filter((r) => r.kind === "chain").map((r) => r.versionId)).toEqual(expect.arrayContaining([live, "iv_removed", "iv_behind"]));
+      expect(before.bob).toEqual([]);
+      const reads = (await pool().query("select * from readlog.entries order by version_id, person_handle")).rows;
+
       expect(await erase(id)).toEqual(ERASED);
-      expect((await readsOf(w().carol)).filter((r) => r.id !== id)).toEqual([
-        { id: "iv_behind", scope: org(), kind: "read" },
-        { id: "iv_removed", scope: w().scopes.other, kind: "read" },
-      ]);
-      expect((await readsOf(w().bob)).filter((r) => r.id !== id)).toEqual([]);
-      expect((await readsOf(w().alice)).filter((r) => r.id !== id)).toEqual([]); // she never read it: nothing was given to her
+
+      expect({ alice: await nextSnapshot("alice"), bob: await nextSnapshot("bob"), carol: await nextSnapshot("carol") }).toEqual(before);
+      expect((await pool().query("select * from readlog.entries order by version_id, person_handle")).rows).toEqual(reads);
     });
 
-    it("a note with many sources goes within the time a call has", async () => {
+    it("the copy goes with the read log maintenance once it is a day old, and nobody reads the table", async () => {
+      const [old, fresh] = [await priv(), await priv()];
+      for (const id of [old, fresh]) {
+        await a.e.source(id, "iv_observed", "observed", fin());
+        expect(await erase(id)).toEqual(ERASED);
+      }
+      await pool().query("update erased_sources set kept_at = now() - interval '24 hours 1 minute' where version_id = $1", [old]);
+      const timer = startReadLogMaintenance(a.e.k.db.app, (m) => a.logs.push(m), 20);
+      try {
+        await vi.waitFor(async () => expect(await copies(old)).toEqual([]), { timeout: 5000 });
+      } finally {
+        timer.stop();
+      }
+      expect(await copies(fresh)).toEqual([{ id: "iv_observed", scope: fin(), via: null, kind: "observed" }]);
+      await expect(a.e.k.db.app.query("select 1 from erased_sources")).rejects.toThrow(/permission denied/);
+    });
+
+    it("a note with many sources goes within the time a call has, and so does one with 1,000 earlier drafts", async () => {
       const id = await priv();
       await pool().query(
         `insert into version_sources (version_id, source_version_id, kind, recorded_scope_id, via_version_id)
@@ -453,23 +452,31 @@ describe("erase (T7)", () => {
          union all select $1, 'iv_chain_' || g, 'chain', $2, 'iv_direct_' || (1 + g % 400) from generate_series(1, 2000) g`,
         [id, fin()],
       );
-      await didRead(w().carol, id, fin());
+      // 1,000 drafts before it, each read and each a source of the later ones, as in a day of rewriting one note.
+      await pool().query(
+        `insert into item_versions (id, item_id, org_id, scope_id, scope_kind, status, writer_handle, body, dek_id, trust_level, agent_written, supersedes, superseded_at)
+         select 'iv_old_' || g, v.item_id, v.org_id, v.scope_id, v.scope_kind, 'superseded', v.writer_handle, v.body, 'dk_old_' || g, v.trust_level, v.agent_written, case when g > 1 then 'iv_old_' || (g - 1) end, now()
+           from item_versions v, generate_series(1, 1000) g where v.id = $1`,
+        [id],
+      );
+      await pool().query("update item_versions set supersedes = 'iv_old_1000' where id = $1", [id]);
+      await pool().query("insert into version_sources (version_id, source_version_id, kind, recorded_scope_id) select 'iv_old_' || g, 'iv_old_' || h, 'observed', $1 from generate_series(1, 1000) g, generate_series(1, 100) h where h < g", [w().scopes.priv.alice]);
+      const ring: EraseDeps["ring"] = new Proxy(a.e.ring, { get: (t, k) => (k === "eraseDataKey" ? () => Promise.resolve(true) : ((v: unknown) => (typeof v === "function" ? v.bind(t) : v))(Reflect.get(t, k))) });
       const started = performance.now();
-      expect(await erase(id)).toEqual(ERASED);
-      expect(performance.now() - started).toBeLessThan(5000);
-      expect((await readsOf(w().carol)).filter((r) => r.id !== id)).toHaveLength(2400);
+      expect(await erase(id, w().alice, { ring })).toEqual({ ...ERASED, drafts: 1000 });
+      expect(performance.now() - started).toBeLessThan(10_000);
+      expect(await copies(id)).toHaveLength(2400);
     });
 
-    it("when they cannot be recorded nothing changes", async () => {
+    it("when the copy cannot be stored nothing changes", async () => {
       const id = await priv();
       await a.e.source(id, "iv_observed", "observed", fin());
-      await didRead(w().alice, id, w().scopes.priv.alice);
       const before = await rowOf(id);
-      await pool().query("alter table readlog.entries add constraint no_more check (version_id <> 'iv_observed') not valid");
+      await pool().query("alter table erased_sources add constraint no_more check (source_version_id <> 'iv_observed') not valid");
       try {
         await expect(erase(id)).rejects.toThrow();
       } finally {
-        await pool().query("alter table readlog.entries drop constraint no_more");
+        await pool().query("alter table erased_sources drop constraint no_more");
       }
       expect(await rowOf(id)).toEqual(before);
       expect(await wrapsOf(before.dek_id)).toBeGreaterThan(0);
@@ -513,7 +520,7 @@ describe("erase (T7)", () => {
         expect((await rowOf(id)).status).toBe("private");
         await c.query("commit");
         expect(await erasing).toEqual(ERASED);
-        expect((await readsOf(w().alice)).map((r) => r.id)).toContain("iv_observed");
+        expect((await nextSnapshot("alice")).map((r) => r.versionId)).toContain("iv_observed");
         await expect(late.query(read, [id])).rejects.toMatchObject({ code: "40001" });
       } finally {
         await late.query("rollback").catch(() => undefined);

@@ -68,7 +68,7 @@ export interface InspectResult {
   sealed: { format: number; algorithm: number; dekId: string; wrapKind: "person" | "shared"; epochOrKeyVersion: number; keyPresent: boolean } | null;
 }
 
-export type FaultTarget = "decision_point" | "directory" | "key_provider" | "embedder" | "read_log_write" | "read_audit_write" | "projection" | "audit_append" | "action_write";
+export type FaultTarget = "decision_point" | "directory" | "key_provider" | "embedder" | "read_log_write" | "read_audit_write" | "erased_sources_write" | "projection" | "audit_append" | "action_write";
 export interface Fault {
   target: FaultTarget;
   /**
