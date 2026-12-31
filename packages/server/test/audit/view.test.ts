@@ -208,7 +208,7 @@ describe("the audit view data layer (REQ-AUD-051, REQ-AUTHZ-021, 030, 031 except
   it.each([
     ["version.reject", "target"],
     ["version.declassify_reject", "source"],
-  ] as const)("%s: the line that the server returned notes is there only for who may read one, with no sign of the others (owner ruling #418)", async (action, role) => {
+  ] as const)("%s: the line that the server returned notes is there only for the writer of one, with no sign of the others (owner ruling #418)", async (action, role) => {
     const wren = await makePerson(`wren-${role}`, { admin: true });
     const viewer = (await adminViewerFor(deps, { handle: wren as PersonHandle, kind: "full" }))!;
     const wrenPriv = await ensurePrivateScope(k.db.pool, w.orgId, wren);
@@ -230,6 +230,10 @@ describe("the audit view data layer (REQ-AUD-051, REQ-AUTHZ-021, 030, 031 except
     const mixed = await reject([alices, { scopeId: wrenPriv, writer: wren }]);
     const seen = await viewAll(dave);
     for (const other of [one, mixed]) expect(normal(byId(seen, other.id))).toEqual(normal(byId(seen, none.id)));
+    // A returned note that was proposed again and published tells its readers nothing either: only its writer reads the line.
+    const back = await reject([alices]);
+    await k.db.pool.query("update item_versions set status = 'published', scope_id = $2, scope_kind = 'org', version_number = 1, trust_level = 'reviewed' where id = $1", [back.returned[0], w.scopes.org]);
+    expect(normal(byId(await viewAll(dave), back.id))).toEqual(normal(byId(seen, none.id)));
     // The writer of a returned note reads of that one, and of no other: the entry is the same as one where theirs was the only one.
     const only = await reject([{ scopeId: wrenPriv, writer: wren }]);
     const own = await viewAll(viewer);
