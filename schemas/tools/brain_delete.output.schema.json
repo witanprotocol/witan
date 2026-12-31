@@ -16,6 +16,15 @@
             "confirmation_required"
           ]
         },
+        "earlier_drafts_erased": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "How many earlier private drafts that this item replaced were erased with it."
+        },
+        "shared_version_remains": {
+          "const": true,
+          "description": "An earlier version of this item is shared, was not deleted and can still be read. Absent in every other case; its absence does not mean that no shared version exists."
+        },
         "confirmation_url": {
           "$ref": "../common.schema.json#/$defs/HttpsUrl"
         },
@@ -45,9 +54,26 @@
           "confirmation_url",
           "expires_at",
           "message"
-        ]
+        ],
+        "not": {
+          "anyOf": [
+            {
+              "required": [
+                "earlier_drafts_erased"
+              ]
+            },
+            {
+              "required": [
+                "shared_version_remains"
+              ]
+            }
+          ]
+        }
       },
       "else": {
+        "required": [
+          "earlier_drafts_erased"
+        ],
         "not": {
           "anyOf": [
             {

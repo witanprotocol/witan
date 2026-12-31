@@ -212,7 +212,7 @@ export async function createServer(
   // key service picks up a key, and every hour while it serves. The resumers are registered here, before the
   // first call; each is idempotent, and one that fails keeps its row for the next try. There is none for `person.erase` yet.
   const inProgress = createInProgress({ pool, log: log0 });
-  inProgress.registerResumer("version.delete", eraseResumer({ pool, ring, clock, keys }));
+  inProgress.registerResumer("version.delete", eraseResumer({ pool, ring, clock, keys, report: makeIntegrityReporter({ pool, ring, clock }), log: log0 }));
   extra.registerResumers?.(inProgress);
   const resume = createResumeLoop({ inProgress, keys, clock, log: log0 });
   await resume.startup();

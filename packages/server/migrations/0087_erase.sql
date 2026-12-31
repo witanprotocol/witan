@@ -72,21 +72,30 @@ $$;
 revoke all on function witan_hold_reads(text[]) from public;
 grant execute on function witan_hold_reads(text[]) to witan_app;
 
--- Locks a version the caller may erase and returns what the erase needs of it, never the body: their own, in their private scope, whatever its status there.
--- No row for any other version, as for an unknown ID. `witan.private_scope` is set only when the agent may read the private scope too.
-create function witan_erase_lock(vid text) returns table (id text, org_id text, scope_id text, scope_kind text, status text, writer_handle text, target_scope_id text, dek_id text)
+-- Locks a version the caller may erase, with the earlier drafts that go with it (REQ-TOOL-901), and returns what the erase needs of each, never a body: the version
+-- named, then each one it replaced, as long as it is the caller's own and in their private scope, whatever its status there. The walk stops at the first that is
+-- not, so nothing behind a shared or an erased version is reached; `predecessor` of the last row names it. No row when the version named is not the caller's to
+-- erase, as for an unknown ID. `witan.private_scope` is set only when the agent may read the private scope too.
+create function witan_erase_lock(vid text) returns table (id text, org_id text, scope_id text, scope_kind text, status text, writer_handle text, target_scope_id text, dek_id text, predecessor text)
   language plpgsql volatile security definer set search_path = pg_catalog, pg_temp as $$
+declare
+  cur text := vid;
+  v public.item_versions;
+  ids text[] := '{}';
 begin
-  return query
-    select v.id, v.org_id, v.scope_id, v.scope_kind, v.status, v.writer_handle, v.target_scope_id, v.dek_id
-      from public.item_versions v
-     where v.id = vid and v.status in ('private', 'pending', 'superseded') and v.scope_kind = 'private'
-       and v.writer_handle = current_setting('witan.person', true) and v.scope_id = current_setting('witan.private_scope', true)
+  while cur is not null and cur <> all (ids) loop
+    select * into v from public.item_versions x
+     where x.id = cur and x.status in ('private', 'pending', 'superseded') and x.scope_kind = 'private'
+       and x.writer_handle = current_setting('witan.person', true) and x.scope_id = current_setting('witan.private_scope', true)
        for update;
-  -- The row first and then this lock, as a withdraw takes them. A read holds this lock and never waits for the row, so the two cannot block each other.
-  if found then
-    perform pg_advisory_xact_lock(hashtextextended('witan.erase.' || vid, 0));
-  end if;
+    exit when not found;
+    ids := ids || cur;
+    cur := v.supersedes;
+    return query select v.id, v.org_id, v.scope_id, v.scope_kind, v.status, v.writer_handle, v.target_scope_id, v.dek_id, v.supersedes;
+  end loop;
+  -- The rows first and then these locks, as a withdraw takes them, and in the order of a read. A read holds them and never waits for a row, so the two cannot
+  -- block each other.
+  perform pg_advisory_xact_lock(hashtextextended('witan.erase.' || i, 0)) from (select t.i from unnest(ids) as t(i) order by t.i) as o(i);
 end
 $$;
 revoke all on function witan_erase_lock(text) from public;
@@ -98,7 +107,10 @@ grant execute on function witan_erase_lock(text) to witan_app;
 -- (plpgsql, so that this migration also runs on an item store that was restored without its read log store.)
 create function witan_erase_keep_reads(vid text) returns void language plpgsql volatile security definer set search_path = pg_catalog, pg_temp as $$
 begin
-  with recursive readers as (
+  with recursive gone as materialized (
+    select g.i from public.witan_removed_versions((select array_agg(distinct s.source_version_id) from public.version_sources s where s.version_id = vid)) as g(i)
+  ),
+  readers as (
     select e.person_handle, max(e.read_at) as read_at
       from readlog.entries e, public.read_log_state s
      where e.version_id = vid and e.read_at > now() - make_interval(secs => s.window_seconds)
@@ -114,7 +126,7 @@ begin
     select c.source_version_id, c.recorded_scope_id
       from reached r
       join public.version_sources c on c.version_id = vid and c.kind = 'chain' and c.via_version_id = r.id
-     where exists (select 1 from public.witan_removed_versions(array[r.id]))
+     where r.id in (select i from gone)
   )
   insert into readlog.entries (person_handle, version_id, recorded_scope_id, read_at, kind)
     select r.person_handle, d.id, d.sc, r.read_at, case d.kind when 'request' then 'request' else 'read' end
@@ -126,33 +138,36 @@ begin
     select r.person_handle, x.id, x.sc, r.read_at, 'read'
       from readers r
      cross join reached x
-     where exists (select 1 from public.witan_removed_versions(array[x.id]))
+     where x.id in (select i from gone)
        and not exists (select 1 from public.scopes p where p.id = x.sc and p.kind = 'private');
 end
 $$;
 revoke all on function witan_erase_keep_reads(text) from public;
 
--- The erase itself, for the version `witan_erase_lock` locked: every row that is a part of it goes, the row becomes the tombstone, and a `delete` event names the
--- writer and the agent. A row of another version that names this one stays as it is: it holds the ID only. False when the caller may not: then nothing changed.
-create function witan_erase_version(vid text, at timestamptz, action text, via text, agent text) returns boolean language plpgsql volatile security definer set search_path = pg_catalog, pg_temp as $$
+-- The erase itself, for the versions `witan_erase_lock` locks: every row that is a part of one goes, its row becomes a tombstone, and a `delete` event names the
+-- writer and the agent. The oldest goes first, so that a reader of a later one also keeps what was behind a draft it was built on. A row of another version that
+-- names one of them stays as it is: it holds the ID only. Returns how many were erased: 0 when the caller may not, and then nothing changed.
+create function witan_erase_version(vid text, at timestamptz, action text, via text, agent text) returns int language plpgsql volatile security definer set search_path = pg_catalog, pg_temp as $$
 declare
   person text := current_setting('witan.person', true);
+  one text;
+  n int := 0;
 begin
-  if not exists (select 1 from public.witan_erase_lock(vid)) then
-    return false;
-  end if;
-  perform public.witan_erase_keep_reads(vid);
-  delete from search.entries where version_id = vid;
-  delete from public.version_sources where version_id = vid;
-  delete from public.version_citations where version_id = vid;
-  delete from public.declassifications where proposal_version_id = vid;
-  delete from public.proposals where version_id = vid;
-  update public.item_versions v
-     set status = 'erased', target_scope_id = null, target_scope_kind = null, agent_client_id = null, agent_level = null, agent_name = null, agent_written = null,
-         trust_level = null, version_number = null, supersedes = null, approver_handle = null, body = null, erased_at = at, erase_action_id = action
-   where v.id = vid;
-  insert into public.version_events (version_id, event, actor_handle, agent_client_id, at, channel) values (vid, 'delete', person, agent, at, via);
-  return true;
+  for one in select l.id from public.witan_erase_lock(vid) with ordinality as l order by l.ordinality desc loop
+    perform public.witan_erase_keep_reads(one);
+    delete from search.entries where version_id = one;
+    delete from public.version_sources where version_id = one;
+    delete from public.version_citations where version_id = one;
+    delete from public.declassifications where proposal_version_id = one;
+    delete from public.proposals where version_id = one;
+    update public.item_versions v
+       set status = 'erased', target_scope_id = null, target_scope_kind = null, agent_client_id = null, agent_level = null, agent_name = null, agent_written = null,
+           trust_level = null, version_number = null, supersedes = null, approver_handle = null, body = null, erased_at = at, erase_action_id = action
+     where v.id = one;
+    insert into public.version_events (version_id, event, actor_handle, agent_client_id, at, channel) values (one, 'delete', person, agent, at, via);
+    n := n + 1;
+  end loop;
+  return n;
 end
 $$;
 revoke all on function witan_erase_version(text, timestamptz, text, text, text) from public;

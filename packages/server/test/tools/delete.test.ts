@@ -40,13 +40,42 @@ describe("brain_delete", () => {
   it("erases the caller's own private, pending or superseded version; after that it is an unknown ID to every tool", async () => {
     for (const id of [await note(), await a.proposal(), await note("superseded")]) {
       const out = await del({ item_id: id, reason: "Wrote it against the wrong policy." });
-      expect(out.structured).toEqual({ item_id: id, outcome: "erased" });
+      expect(out.structured).toEqual({ item_id: id, outcome: "erased", earlier_drafts_erased: 0 });
       expect([out.isError, validOutput("brain_delete", out.structured)]).toEqual([false, true]);
       expect(await statusOf(id)).toBe("erased");
       for (const again of [await del({ item_id: id }), await a.e.call("brain_get", { item_id: id }, { person: w().alice }), await a.e.call("brain_withdraw", { item_id: id }, { person: w().alice })]) expect(again).toEqual(NOT_FOUND);
     }
     const kept = JSON.stringify([(await a.e.k.db.pool.query("select refs, attrs, detail from audit_records")).rows, a.e.logs]);
     expect(kept).not.toContain("wrong policy");
+  });
+
+  it("says how many earlier drafts went with it, and that a shared version is left, never which one or that there is none to see (REQ-TOOL-901)", async () => {
+    const put = (o: { shared?: boolean; status?: "superseded"; supersedes?: string }) =>
+      a.e.put({ scope: o.shared ? w().scopes.fin : w().scopes.priv.alice, kind: o.shared ? "group" : "private", writer: w().alice, title: "T", content: "c", ...(o.status ? { status: o.status } : {}), ...(o.supersedes ? { supersedes: o.supersedes } : {}) });
+    const d1 = await put({ status: "superseded" });
+    const d2 = await put({ status: "superseded", supersedes: d1 });
+    const d3 = await put({ supersedes: d2 });
+    const last = await del({ item_id: d3 });
+    expect(last.structured).toEqual({ item_id: d3, outcome: "erased", earlier_drafts_erased: 2 });
+    for (const id of [d1, d2]) {
+      expect(JSON.stringify(last)).not.toContain(id);
+      expect(await a.e.call("brain_get", { item_id: id }, { person: w().alice })).toEqual(NOT_FOUND);
+    }
+    const shared = await put({ shared: true });
+    // An agent that may read Finance, and one that may read every group but that one.
+    for (const agent of ["ag-fin", "ag-nofin"]) {
+      await addAgent(a.e.k.db.pool, w().orgId, agent, "approved");
+      await addGrant(a.e.k.db.pool, agent, { selector: "private", actions: ["read", "delete"], effect: "allow" });
+      await addGrant(a.e.k.db.pool, agent, { selector: "groups", actions: ["read"], effect: "allow" });
+    }
+    await addGrant(a.e.k.db.pool, "ag-nofin", { selector: "scope", scopeId: w().scopes.fin, actions: ["read"], effect: "deny" });
+    const [seen, unseen] = [await put({ supersedes: shared }), await put({ supersedes: shared })];
+    const out = await del({ item_id: seen }, w().alice, "ag-fin");
+    expect(out.structured).toEqual({ item_id: seen, outcome: "erased", earlier_drafts_erased: 0, shared_version_remains: true });
+    expect(JSON.stringify(out)).not.toContain(shared);
+    expect((await del({ item_id: unseen }, w().alice, "ag-nofin")).structured).toEqual({ item_id: unseen, outcome: "erased", earlier_drafts_erased: 0 });
+    for (const r of [last, out]) expect(validOutput("brain_delete", r.structured)).toBe(true);
+    expect(await statusOf(shared)).toBe("published");
   });
 
   it("another person's version, a shared one and an unknown ID get the same answer, from its writer and its steward too, and nothing changes", async () => {

@@ -126,6 +126,20 @@ describe("lookup entries, floors and the marker", () => {
       expect(all.length).toBeGreaterThanOrEqual(2);
     });
 
+    it("an erasure log with an entry stops the way back: it is kept for the life of the deployment (REQ-CRYPT-132)", async () => {
+      const dir = new URL("../../migrations-keyring", import.meta.url).pathname;
+      const files = readdirSync(dir).filter((f) => f.endsWith(".sql")).sort();
+      const count = files.length - files.findIndex((f) => f.endsWith("_erasure_log.sql"));
+      const down = () => runner({ databaseUrl: k.db.cfg.keyringDatabaseUrl, dir, direction: "down", count, migrationsTable: "pgmigrations_keyring", log: () => undefined });
+      await ownerSql.query("insert into erasure_log (entry, kind, version_id, dek_id, at, action_id) values (1, 'version', 'iv_x', 'dk_x', now(), 'act_x')");
+      try {
+        await expect(down()).rejects.toThrow(/erasure log/);
+        expect((await ownerSql.query("select dek_id from erasure_log")).rows).toEqual([{ dek_id: "dk_x" }]);
+      } finally {
+        await ownerSql.query("delete from erasure_log");
+      }
+    });
+
     it("asserts the value in code before any statement: a short, long or missing MAC never reaches the database", async () => {
       await expect(app.insertLookupEntry(Buffer.alloc(31), "per_x")).rejects.toThrow(TypeError);
       await expect(app.insertLookupEntry(Buffer.alloc(33), "per_x")).rejects.toThrow(TypeError);

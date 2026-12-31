@@ -31,16 +31,22 @@ export async function markInProgress(tx: Pick<TxAudit, "client">, client: PoolCl
 type Queryable = Pick<Pool, "query">;
 
 /**
- * The versions that the records of this action say were deleted, from records whose MAC is right only. A resumer destroys keys because a row says so, and a row
- * of `actions_in_progress` proves nothing by itself (#221).
+ * The versions that the records of this action say were deleted, each with the scope it was in, from records whose MAC is right only. Keys are destroyed because
+ * a row says so, and neither a row of `actions_in_progress` nor a tombstone proves anything by itself (#221).
  */
-export async function versionsDeletedBy(db: Queryable, keys: Pick<KeyService, "currentOrgId" | "auditMacKey">, actionId: string): Promise<Set<string>> {
+export async function versionsDeletedBy(db: Queryable, keys: Pick<KeyService, "currentOrgId" | "auditMacKey">, actionId: string): Promise<Map<string, string>> {
   const { rows } = await db.query<AuditRow & { prev_mac: Buffer | null }>(
     "select r.*, (select p.mac from audit_records p where p.seq = r.seq - 1) as prev_mac from audit_records r where r.action_id = $1 and r.action = 'version.delete'",
     [actionId],
   );
   const valid = rows.filter((r) => r.org_id === keys.currentOrgId && r.prev_mac !== null && rowMacValid(keys.auditMacKey(r.epoch), r, r.prev_mac));
-  return new Set(valid.flatMap((r) => safeRefs(r).flatMap(([type, id, role]) => (type === "version" && role === "deleted" ? [id] : []))));
+  return new Map(
+    valid.flatMap((r) => {
+      const refs = safeRefs(r);
+      const scope = refs.find(([type]) => type === "scope")?.[1];
+      return scope === undefined ? [] : refs.flatMap(([type, id, role]) => (type === "version" && role === "deleted" ? [[id, scope] as const] : []));
+    }),
+  );
 }
 
 /** Records that the steps up to `step` are done. Never moves a step back, and a `complete` action never changes again. */

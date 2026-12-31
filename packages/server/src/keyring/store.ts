@@ -561,9 +561,19 @@ export class KeyringStore {
     await this.pool.query("delete from item_data_keys where dek_id = $1", [dekId]);
   }
 
-  /** Destroys the data key of an erased version and adds its entry to the erasure log, in one transaction (REQ-CRYPT-054). A second call for the key adds no entry. */
-  async eraseDataKey(e: { versionId: string; dekId: string; at: Date; actionId: string }): Promise<void> {
-    await this.pool.query("select witan_erase_data_key($1, $2, $3, $4)", [e.versionId, e.dekId, e.at, e.actionId]);
+  /** The sweep's other delete: wraps of the data keys that the erasure log names, with the age checked in the same statement (REQ-CRYPT-032 item 4). */
+  async removeErasedWraps(graceSeconds: number): Promise<number> {
+    const { rows } = await this.pool.query<{ n: number }>("select witan_sweep_erased_keys($1) as n", [graceSeconds]);
+    return rows[0]?.n ?? 0;
+  }
+
+  /**
+   * Destroys the data key of an erased version and adds its entry to the erasure log, in one transaction (REQ-CRYPT-054). A second call for the key adds no entry.
+   * False: the key is not shown to belong to the version, and nothing changed. `scopeId` is the scope that the audit record of the delete names.
+   */
+  async eraseDataKey(e: { versionId: string; dekId: string; scopeId: string; at: Date; actionId: string }): Promise<boolean> {
+    const { rows } = await this.pool.query<{ ok: boolean }>("select witan_erase_data_key($1, $2, $3, $4, $5) as ok", [e.versionId, e.dekId, e.scopeId, e.at, e.actionId]);
+    return rows[0]?.ok === true;
   }
 
   /**

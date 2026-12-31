@@ -9517,7 +9517,7 @@ export const BUNDLED_SCHEMAS = {
    "$schema": "https://json-schema.org/draft/2020-12/schema",
    "$id": "https://witanprotocol.dev/schemas/0.1/tools/brain_delete.input.schema.json",
    "title": "brain_delete input",
-   "description": "Delete an item version. The caller's own items in their private scope are erased at once; deleting a shared item returns a confirmation link that a steward must open and confirm in a browser.",
+   "description": "Delete an item version. Use it only when the person asked for this item to be deleted. The caller's own items in their private scope are erased at once and for good, together with the earlier private drafts that it replaced; deleting a shared item returns a confirmation link that a steward must open and confirm in a browser.",
    "type": "object",
    "properties": {
     "item_id": {
@@ -9785,6 +9785,15 @@ export const BUNDLED_SCHEMAS = {
         "confirmation_required"
        ]
       },
+      "earlier_drafts_erased": {
+       "type": "integer",
+       "minimum": 0,
+       "description": "How many earlier private drafts that this item replaced were erased with it."
+      },
+      "shared_version_remains": {
+       "const": true,
+       "description": "An earlier version of this item is shared, was not deleted and can still be read. Absent in every other case; its absence does not mean that no shared version exists."
+      },
       "confirmation_url": {
        "$ref": "#/$defs/common.schema.json/$defs/HttpsUrl"
       },
@@ -9814,9 +9823,26 @@ export const BUNDLED_SCHEMAS = {
        "confirmation_url",
        "expires_at",
        "message"
-      ]
+      ],
+      "not": {
+       "anyOf": [
+        {
+         "required": [
+          "earlier_drafts_erased"
+         ]
+        },
+        {
+         "required": [
+          "shared_version_remains"
+         ]
+        }
+       ]
+      }
      },
      "else": {
+      "required": [
+       "earlier_drafts_erased"
+      ],
       "not": {
        "anyOf": [
         {
