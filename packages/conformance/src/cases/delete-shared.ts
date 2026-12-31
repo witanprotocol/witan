@@ -261,7 +261,7 @@ export function deleteSharedCases(w: World): void {
         if ((await stateOf(w, f1b)) === "private") await proposeAgain("alice", f1b, "S-fin");
         await publish(f1b, "carol");
         const carol = await session("carol");
-        const current = /current version of this note, so members will no longer see this note/;
+        const current = /current version of this note, so people will no longer find this note/;
         expect((await openPage(carol, await linkFor("carol", f1))).text).toMatch(current);
         expect((await openPage(carol, await linkFor("carol", f1b))).text).not.toMatch(current);
       });

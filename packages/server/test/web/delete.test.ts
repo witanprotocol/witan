@@ -46,9 +46,10 @@ describe("the delete page", () => {
     return { status: r.statusCode, body: r.body };
   };
   const press = async (b: Browser, path: string, shown: string) => b.req("POST", path.split("?")[0] as string, formFields(shown, path.split("?")[0] as string));
-  /** The text of the box, a line per row. */
+  /** The text of the box, a line per heading, row and paragraph. */
   const box = (body: string) =>
-    [...(body.split('class="notice consequences"')[1] ?? "").split("</section>")[0]!.matchAll(/<li>(.*?)<\/li>/gs)].map((m) => (m[1] as string).replace(/<[^>]+>/g, ""));
+    [...(body.split('class="notice consequences"')[1] ?? "").split("</section>")[0]!.matchAll(/<(li|p|h3)>(.*?)<\/\1>/gs)].map((m) => `${m[1] === "h3" ? "# " : ""}${(m[2] as string).replace(/<[^>]+>/g, "")}`);
+  const title = (body: string) => /<title>(.*?) - Witan<\/title>/.exec(body)?.[1];
   const reads = async (person: string) => (await pool().query("select 1 from readlog.entries where person_handle = $1", [person])).rowCount;
   const HIDDEN_LINE = "Shared and waiting notes that you cannot see, and notes built on them, are hidden or go back too, if they were built on this one. Witan shows this line every time, whether there are any or not.";
 
@@ -61,15 +62,19 @@ describe("the delete page", () => {
     const carol = await a.browserFor(w().carol);
     const page = await read(carol, path);
     expect(page.status).toBe(200);
-    expect(page.body).toContain("<title>Delete a note - Witan</title>");
-    for (const s of ["<h1>Delete this note?</h1>", "The wrong &#60;policy&#62;", "Wrong text", "<dt>Version</dt><dd>Current</dd>", "<dt>Asked through</dt>", "Delete for good</button>", ">Keep the note</a>"]) expect(page.body).toContain(s);
+    expect(title(page.body)).toBe("Delete a note");
+    for (const s of ["<h1>Delete this note?</h1>", "The wrong &#60;policy&#62;", "Wrong text", "<dt>Version</dt><dd>Current</dd>", "<dt>Asked through</dt>", "Delete for good</button>", ">Keep the note</a>", "It cannot be undone.</strong> This can take a moment."]) expect(page.body).toContain(s);
     expect(box(page.body)).toEqual([
-      "Nothing is deleted yet. An AI app asked for this in your name. If you did not want it, keep the note.",
-      expect.stringMatching(/^This deletes the note for good, for every member of .+\. Nobody can read it or find it again, and nobody can bring it back\.$/),
+      "Nothing is deleted yet. An AI app asked for this in your name. If you did not want it, close this page.",
+      "# Gone for good",
+      expect.stringMatching(/^This note, for every member of .+\. Nobody can read it or find it again, and nobody can bring it back\.$/),
+      "# Hidden or sent back, not deleted",
       "1 shared note that you can read was built on this one. It will be hidden until a steward brings it back.",
       HIDDEN_LINE,
+      "# What stays",
+      "Backups made before now can still hold an encrypted copy, and the key to it for up to 30 days.",
+      "Copies outside Witan, for example in a chat with an AI app.",
       "Witan does not tell anyone. If people use this note, tell them yourself.",
-      "Backups made before now can still hold an encrypted copy, and the key to it for up to 30 days. Copies outside Witan, for example in a chat with an AI app, stay.",
     ]);
     // The page is a read: it is recorded before it is sent (REQ-SEC-070 item 5).
     expect((await pool().query("select version_id from readlog.entries where person_handle = $1", [w().carol])).rows).toEqual([{ version_id: v }]);
@@ -77,7 +82,8 @@ describe("the delete page", () => {
 
     const done = await press(carol, path, page.body);
     expect(done.statusCode).toBe(200);
-    expect(done.body).toContain("<h1>The note is deleted</h1>");
+    expect(title(done.body)).toBe("Note deleted");
+    expect(done.body).toContain("<h1>The note is deleted</h1><p>Nobody can read it any more, and it cannot be brought back. Any shared or waiting notes that were built on it went back to their writers, or are hidden until a steward brings them back.</p>");
     expect(done.body).not.toContain("still clearing");
     expect([await status(v), await status(d)]).toEqual(["erased", "withheld"]);
     const again = await read(carol, path);
@@ -90,7 +96,7 @@ describe("the delete page", () => {
     const v = await shared("Root");
     const [carol, hana, alice] = [await a.browserFor(w().carol), await a.browserFor(a.hana), await a.browserFor(w().alice)];
     const none = await read(carol, randomLink());
-    expect(none.status).toBe(404);
+    expect([none.status, title(none.body)]).toEqual([404, "Link does not work"]);
     expect(none.body).toContain("works once, for 1 hour, and only for the person who asked for it");
     const path = await link(v);
     const good = (await read(carol, path)).body;
@@ -142,8 +148,8 @@ describe("the delete page", () => {
     const page = await read(carol, path);
     expect(page.body).toContain("<dt>Version</dt><dd>Older version</dd>");
     const rows = box(page.body);
-    expect(rows).toContain("An earlier version of this note stays, and people can still read it. It does not become the current one. If it must go too, ask your AI app to delete that version as well.");
-    expect(rows).toContain("1 shared note that you can read was built on this one. It will be hidden until a steward brings it back. It is the current version of this note, so members will no longer see this note at all.");
+    expect(rows).toContain("An earlier version of this note. People can still read it, but it does not become the current one. If it must go too, ask your AI app to delete that version as well.");
+    expect(rows).toContain("1 shared note that you can read was built on this one. It will be hidden until a steward brings it back. It is the current version of this note, so people will no longer find this note in a search.");
 
     const unseen = await builtOn(await shared("In People", { scope: w().scopes.other, writer: a.hana }), v);
     const behind = await builtOn(await shared("Behind it"), unseen);
@@ -158,7 +164,7 @@ describe("the delete page", () => {
     const v = await shared("Root");
     const path = await link(v);
     const carol = await a.browserFor(w().carol);
-    const middle = async () => box((await read(carol, path)).body).slice(2, -3);
+    const middle = async () => box((await read(carol, path)).body).slice(4, -5);
     expect(await middle()).toEqual(["No shared or waiting note that you can read was built on this one."]);
     await builtOn(await a.proposal(), v);
     expect(await middle()).toEqual(["1 note that you can read and that waits for approval goes back to its writer."]);
@@ -177,9 +183,9 @@ describe("the delete page", () => {
     const old = (await read(carol, path)).body;
     const d = await builtOn(await shared("New"), v);
     const asked = await press(carol, path, old);
-    expect(asked.statusCode).toBe(409);
+    expect([asked.statusCode, title(asked.body)]).toEqual([409, "Delete a note"]);
     expect(asked.body).toMatch(/<div tabindex="-1" autofocus><p class="warning" role="status"><strong>The notes that this delete affects have changed since you opened this page\.<\/strong> Nothing was deleted\./);
-    expect(box(asked.body)[2]).toContain("1 shared note that you can read");
+    expect(box(asked.body)[4]).toContain("1 shared note that you can read");
     expect([await status(v), await status(d)]).toEqual(["published", "published"]);
     const waiting = await builtOn(await a.proposal(), v);
     expect((await press(carol, path, asked.body)).body).toContain("The note is deleted");
@@ -238,7 +244,8 @@ describe("the delete page", () => {
     const v = await shared("Root");
     await pool().query("update item_versions set body = '\\x00' where id = $1", [v]);
     const page = await read(await a.browserFor(w().carol), await link(v));
-    expect(page.body).toContain("This note cannot be shown now, so it cannot be deleted here. Tell the person who runs Witan.");
+    expect(page.body).toContain("<h1>This note cannot be deleted here</h1>");
+    expect(page.body).toContain("It cannot be shown now. Tell the person who runs Witan.");
     expect(page.body).not.toContain("Delete for good");
     expect(await status(v)).toBe("published");
   });
@@ -251,8 +258,9 @@ describe("the delete page", () => {
     a.e.transitionStep.current = async () => Promise.reject(new Error("fault"));
     const failed = await press(carol, path, page);
     a.e.transitionStep.current = undefined;
-    expect(failed.statusCode).toBe(503);
-    expect(failed.body).toContain("Open the link again in a few minutes. If it still works, the note was not deleted.");
+    expect([failed.statusCode, title(failed.body)]).toEqual([503, "Not finished"]);
+    expect(failed.body).toContain("Open the link again. If you see the note, it was not deleted, and you can try once more.");
+    expect(failed.body).toContain("If you see this page again, tell the person who runs Witan. More tries may not help.");
     expect(await status(v)).toBe("published");
     await a.e.kr.query("alter table erasure_log rename to erasure_log_away");
     try {

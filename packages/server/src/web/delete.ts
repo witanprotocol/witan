@@ -26,7 +26,8 @@ import { deletePath, isDeleteRef, oneValue } from "./refs.js";
 import { shellFor } from "./shell.js";
 import { csrfOk, issueCsrf } from "./signin.js";
 
-const TITLE = "Delete a note";
+/** One for each state, so that a screen reader says first what happened (WCAG 2.4.2). */
+const TITLES = { ask: "Delete a note", done: "Note deleted", refused: "Link does not work", failed: "Not finished" } as const;
 const DIGEST = /^[0-9a-f]{64}$/;
 const BACK = html`<p><a href="/">Back to the start</a></p>`;
 
@@ -37,14 +38,14 @@ const refusedPage = (reply: FastifyReply): FastifyReply =>
   sendHtml(
     reply,
     404,
-    page(TITLE, html`<h1>This link does not work</h1><p>A link to delete a note works once, for ${DELETE_LINK_LIFE.words}, and only for the person who asked for it. If you already deleted the note, you are done. If not, ask your AI app for a new link.</p>${BACK}`),
+    page(TITLES.refused, html`<h1>This link does not work</h1><p>A link to delete a note works once, for ${DELETE_LINK_LIFE.words}, and only for the person who asked for it. If you already deleted the note, you are done. If not, ask your AI app for a new link.</p>${BACK}`),
   );
-/** The same words for every cause: "too many notes" would tell that there are some the steward cannot see. */
+/** The same words for every cause: "too many notes" would tell that there are some the steward cannot see. For those a new try never helps, so none is promised. */
 const failedPage = (reply: FastifyReply): FastifyReply =>
   sendHtml(
     reply,
     503,
-    page(TITLE, html`<h1>Witan could not finish this</h1><p>Open the link again in a few minutes. If it still works, the note was not deleted. If this keeps happening, tell the person who runs Witan.</p>${BACK}`),
+    page(TITLES.failed, html`<h1>Witan could not finish this</h1><p>Open the link again. If you see the note, it was not deleted, and you can try once more.</p><p>If you see this page again, tell the person who runs Witan. More tries may not help.</p>${BACK}`),
   );
 /** Sent as the answer to the confirm, so that no address says "deleted" to a person who deleted nothing. */
 const donePage = (reply: FastifyReply, finished: boolean): FastifyReply =>
@@ -52,8 +53,8 @@ const donePage = (reply: FastifyReply, finished: boolean): FastifyReply =>
     reply,
     200,
     page(
-      TITLE,
-      html`<h1>The note is deleted</h1><p>Nobody can read it any more, and it cannot be brought back. Any shared or waiting notes that were built on it are hidden or went back to their writers.</p><p>If people used this note, tell them yourself: Witan does not.</p>${
+      TITLES.done,
+      html`<h1>The note is deleted</h1><p>Nobody can read it any more, and it cannot be brought back. Any shared or waiting notes that were built on it went back to their writers, or are hidden until a steward brings them back.</p><p>If people used this note, tell them yourself: Witan does not.</p>${
         finished ? "" : html`<p>Witan is still clearing the last of it and keeps trying by itself. You do not have to do anything.</p>`
       }${BACK}`,
     ),
@@ -72,7 +73,7 @@ function affectedText(a: Affected): Html[] {
       a.hidden === 1
         ? ["1 shared note that you can read was built on this one. It will be hidden until a steward brings it back.", "It is"]
         : [`${a.hidden} shared notes that you can read were built on this one. They will be hidden until a steward brings them back.`, "One of them is"];
-    lines.push(html`<li>${many}${a.hidesCurrent ? ` ${current} the current version of this note, so members will no longer see this note at all.` : ""}</li>`);
+    lines.push(html`<li>${many}${a.hidesCurrent ? ` ${current} the current version of this note, so people will no longer find this note in a search.` : ""}</li>`);
   }
   if (a.returned > 0) {
     lines.push(html`<li>${a.returned === 1 ? "1 note that you can read and that waits for approval goes back to its writer." : `${a.returned} notes that you can read and that wait for approval go back to their writers.`}</li>`);
@@ -113,7 +114,7 @@ export function registerDeletePage(app: FastifyInstance, deps: ApprovalDeps): vo
       const csrf = issueCsrf(reply);
       let view: Html;
       if (!body || !meta) {
-        view = html`<h1>Delete this note?</h1>\n<p class="error" role="alert">This note cannot be shown now, so it cannot be deleted here. Tell the person who runs Witan.</p>${BACK}`;
+        view = html`<h1>This note cannot be deleted here</h1>\n<p class="error" role="alert">It cannot be shown now. Tell the person who runs Witan.</p>${BACK}`;
         await ctx.abort();
       } else {
         const affected = await affectedBy(ctx.client, asked.ref.id);
@@ -121,7 +122,7 @@ export function registerDeletePage(app: FastifyInstance, deps: ApprovalDeps): vo
         // Recorded and committed before the first byte (REQ-SEC-070 item 5).
         await commitPageReads(ctx, [asked.ref], "content");
       }
-      return sendHtml(reply, notice === CHANGED ? 409 : 200, page(TITLE, view, { shell: await shellFor(reply, session.handle, undefined, csrf) }));
+      return sendHtml(reply, notice === CHANGED ? 409 : 200, page(TITLES.ask, view, { shell: await shellFor(reply, session.handle, undefined, csrf) }));
     } catch (e) {
       if (e instanceof ContextRejected) return refusedPage(reply);
       deps.log?.(`delete page unavailable: ${failureClass(e)}`);
@@ -167,14 +168,22 @@ ${label ? html`<dt>Label</dt><dd>${label}</dd>\n` : ""}<dt>Review status</dt><dd
 <p class="doomed">${title}</p>
 <section class="notice consequences" aria-labelledby="what-happens">
 <h2 id="what-happens">What happens</h2>
+<p><strong>Nothing is deleted yet.</strong> An AI app asked for this in your name. If you did not want it, close this page.</p>
+<h3>Gone for good</h3>
 <ul>
-<li><strong>Nothing is deleted yet.</strong> An AI app asked for this in your name. If you did not want it, keep the note.</li>
-<li><strong>This deletes the note for good,</strong> for every member of ${scope}. Nobody can read it or find it again, and nobody can bring it back.</li>
-${earlierStays ? html`<li>An earlier version of this note stays, and people can still read it. It does not become the current one. If it must go too, ask your AI app to delete that version as well.</li>\n` : ""}${affectedText(v.affected)}
-<li><strong>Shared and waiting notes that you cannot see, and notes built on them, are hidden or go back too, if they were built on this one. Witan shows this line every time, whether there are any or not.</strong></li>
-<li>Witan does not tell anyone. If people use this note, tell them yourself.</li>
-<li>Backups made before now can still hold an encrypted copy, and the key to it for up to ${days === 1 ? "1 day" : `${days} days`}. Copies outside Witan, for example in a chat with an AI app, stay.</li>
+<li>This note, for every member of ${scope}. Nobody can read it or find it again, and nobody can bring it back.</li>
 </ul>
+<h3>Hidden or sent back, not deleted</h3>
+<ul>
+${affectedText(v.affected)}
+<li>Shared and waiting notes that you cannot see, and notes built on them, are hidden or go back too, if they were built on this one. Witan shows this line every time, whether there are any or not.</li>
+</ul>
+<h3>What stays</h3>
+<ul>
+${earlierStays ? html`<li>An earlier version of this note. People can still read it, but it does not become the current one. If it must go too, ask your AI app to delete that version as well.</li>\n` : ""}<li>Backups made before now can still hold an encrypted copy, and the key to it for up to ${days === 1 ? "1 day" : `${days} days`}.</li>
+<li>Copies outside Witan, for example in a chat with an AI app.</li>
+</ul>
+<p><strong>Witan does not tell anyone.</strong> If people use this note, tell them yourself.</p>
 </section>
 <div class="version">
 <section class="about-version" aria-label="About this version">
@@ -185,7 +194,7 @@ ${facts}
 <section class="body">
 <h2>Content</h2>
 ${content}
-<p><strong>This deletes the note for every member of ${scope}. It cannot be undone.</strong></p>
+<p><strong>This deletes the note for every member of ${scope}. It cannot be undone.</strong> This can take a moment.</p>
 <div class="decision">
 <form method="post" action="${deletePath(v.linkRef)}">
 <input type="hidden" name="csrf" value="${v.csrf}">
