@@ -95,6 +95,29 @@ export function anonymised(ref: string, values: readonly string[]): string {
   return forms.reduce((t, f) => t.replace(new RegExp(f.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "gi"), "{client}"), ref);
 }
 
+/** The same address for another client: each of `from`'s values (its identifier, its entry reference), plain or URL-encoded, replaced by the value of `to` in the same place. */
+export function forClient(url: string, from: readonly string[], to: readonly string[]): string {
+  const forms = from.flatMap((v, i) => [[v, to[i] as string], [encodeURIComponent(v), encodeURIComponent(to[i] as string)]] as [string, string][]).sort((a, b) => b[0].length - a[0].length);
+  // One pass, so a value put in is never read again.
+  const any = new RegExp(forms.map(([f]) => f.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|"), "gi");
+  return url.replace(any, (hit) => (forms.find(([f]) => f.toLowerCase() === hit.toLowerCase()) as [string, string])[1]);
+}
+
+/**
+ * What the picture of a client that gives a logo is, beside those of clients that give none, behind the same address: `plain` where one of them has the same,
+ * `own` where they all have one default and this client another (its logo, in whatever form), `generated` where theirs differ too, so that nothing can be told.
+ */
+export function pictureOf(client: string, others: readonly string[]): "plain" | "own" | "generated" {
+  if (others.includes(client)) return "plain";
+  return new Set(others).size === 1 ? "own" : "generated";
+}
+
+/** The `<link>` tags of a page; a `>` inside a quoted value does not end one. */
+const LINK_TAG = /<link\b(?:"[^"]*"|'[^']*'|[^"'>])*>/gi;
+/** The `<link rel="stylesheet">` tags of a page, each with where it starts. */
+export const stylesheetLinks = (html: string): { tag: string; at: number }[] =>
+  [...html.matchAll(LINK_TAG)].filter((m) => /\brel\s*=\s*["']?stylesheet["']?/i.test(m[0])).map((m) => ({ tag: m[0], at: m.index }));
+
 /** A CSS `url(...)`: double-quoted, single-quoted or bare. */
 const CSS_URL = /url\(\s*(?:"((?:[^"\\]|\\.)*)"|'((?:[^'\\]|\\.)*)'|([^"')\s]+))\s*\)/gi;
 const cssUrlOf = (m: readonly (string | undefined)[]): string => (m[1] ?? m[2] ?? m[3] ?? "").replace(/\\(.)/g, "$1");

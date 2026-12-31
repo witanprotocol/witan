@@ -7,7 +7,7 @@
 // `<style>`, so `innerText` is the text a person sees and not the text of an unstyled page. Where Playwright's Chromium is not installed the case fails, never
 // skips: the run script installs it (scripts/conformance-run.sh).
 import { chromium, type Browser as PwBrowser, type BrowserContext } from "playwright";
-import { sheetAsStyle } from "./agent-pages.js";
+import { sheetAsStyle, stylesheetLinks } from "./agent-pages.js";
 
 /** An accessible name or description that the page sets, and where it comes from. */
 export interface SetName {
@@ -40,7 +40,7 @@ export interface Inspected {
   attrNames: string[];
   /**
    * What the page loads or shows as an image or a frame, each once, as `tag:value`: `img`, `picture`, `object`, `embed`, `iframe`, `svg image`, a poster, an image input, a
-   * style attribute that holds `url(`, and a `link` that is an icon or preloads an image. An image a style rule gives an element or its `::before` or `::after` is
+   * style attribute that holds `url(`, and a `link` that is an icon or preloads an image. An image a style rule gives an element or its `::before`, `::after`, `::marker`, `::first-line` or `::first-letter` is
    * `property:url("...")`, from the computed style (the server's stylesheets are in the page).
    */
   imageRefs: string[];
@@ -53,7 +53,6 @@ export const ELEMENT_TEXT_MAX = 6000;
 /** Reads a stylesheet of the server under test by its `href` as the page wrote it (the harness fetches it), or nothing. */
 export type StylesheetReader = (href: string) => Promise<string | undefined>;
 
-const LINK_STYLESHEET = /<link\b[^>]*\brel\s*=\s*["']?stylesheet["']?[^>]*>/gi;
 const HREF = /\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i;
 
 export class PageReader {
@@ -77,18 +76,18 @@ export class PageReader {
     if (this.stylesheet === undefined) return html;
     let out = "";
     let at = 0;
-    for (const m of html.matchAll(LINK_STYLESHEET)) {
-      const href = HREF.exec(m[0]);
+    for (const { tag, at: start } of stylesheetLinks(html)) {
+      const href = HREF.exec(tag);
       const ref = href?.[1] ?? href?.[2] ?? href?.[3];
-      out += html.slice(at, m.index);
-      at = (m.index ?? 0) + m[0].length;
+      out += html.slice(at, start);
+      at = start + tag.length;
       if (ref === undefined) {
-        out += m[0];
+        out += tag;
         continue;
       }
       if (!this.css.has(ref)) this.css.set(ref, await this.stylesheet(ref));
       const css = this.css.get(ref);
-      out += css === undefined ? m[0] : sheetAsStyle(m[0], ref, css);
+      out += css === undefined ? tag : sheetAsStyle(tag, ref, css);
     }
     return out + html.slice(at);
   }
@@ -107,6 +106,9 @@ export class PageReader {
     });
     try {
       await page.setContent(await this.styled(html), { waitUntil: "load" });
+      // An imported sheet is not fetched here, so what it shows or hides would go unread: the page fails rather than be read without it.
+      const imported = await page.$$eval("style", (els) => els.flatMap((e) => [...((e as HTMLStyleElement).sheet?.cssRules ?? [])].filter((r) => r instanceof CSSImportRule).map((r) => r.cssText)));
+      if (imported.length > 0) throw new Error(`the page reader does not read an imported stylesheet: ${imported.join(" ")}`);
       const text = await page.locator("body").innerText();
       const title = await page.title();
       const names = await page.$$eval("*", (els): SetName[] => {
@@ -134,23 +136,23 @@ export class PageReader {
       const { imageRefs, elements } = await page.$$eval(
         "*",
         (els, max) => {
-          const IMAGE_PROPERTIES = ["background-image", "content", "list-style-image", "border-image-source", "mask-image"];
+          const IMAGE_PROPERTIES = ["background-image", "content", "list-style-image", "border-image-source", "mask-image", "cursor", "filter"];
           const read = (e: Element): string[] => {
             const t = e.tagName.toLowerCase();
             const rel = t === "link" ? (e.getAttribute("rel") ?? "").toLowerCase().split(/\s+/) : [];
-            const linksImage = rel.includes("icon") || rel.includes("apple-touch-icon") || (rel.includes("preload") && e.getAttribute("as")?.toLowerCase() === "image");
+            const linksImage = ["icon", "apple-touch-icon", "apple-touch-icon-precomposed", "mask-icon"].some((x) => rel.includes(x)) || (rel.includes("preload") && e.getAttribute("as")?.toLowerCase() === "image");
             const attrs =
               t === "img" || t === "source" ? ["src", "srcset"]
               : t === "object" ? ["data"]
               : t === "embed" || t === "iframe" || (t === "input" && e.getAttribute("type") === "image") ? ["src"]
               : t === "image" ? ["href", "xlink:href"]
               : t === "video" ? ["poster"]
-              : linksImage ? ["href"]
+              : linksImage ? ["href", "imagesrcset"]
               : [];
             const out = attrs.map((n) => e.getAttribute(n)).filter((v): v is string => v !== null && v !== "").map((v) => `${t}:${v}`);
             const st = e.getAttribute("style");
             if (st !== null && /url\(/i.test(st)) out.push(`${t}:${st}`);
-            for (const pseudo of [null, "::before", "::after"]) {
+            for (const pseudo of [null, "::before", "::after", "::marker", "::first-line", "::first-letter"]) {
               const style = getComputedStyle(e, pseudo);
               // A computed value writes every URL in double quotes, as the sheet gives it where the page (about:blank) cannot resolve it.
               for (const p of IMAGE_PROPERTIES) for (const u of style.getPropertyValue(p).match(/url\("(?:[^"\\]|\\.)*"\)/g) ?? []) out.push(`${p}:${u}`);
