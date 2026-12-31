@@ -19,14 +19,14 @@ export type WithdrawDeps = Omit<RejectDeps, "directory" | "audit"> & { audit: Re
 
 /**
  * Who withdraws comes from a verified context only: the request context of the tool, or a page session. The tool returns the version, so its read is recorded
- * in the same transaction (REQ-SEC-070 item 1), unless its content does not open and nothing is returned (`returned: false`). A page binds its form to the
- * proposal it showed: `proposalRef` is the reference the form carried; `readScopes` are the shared scopes the person may read now.
+ * in the same transaction (REQ-SEC-070 item 1), unless its content does not open and nothing is returned (`returned: false`). Both bind the change to one
+ * proposal: `proposalRef` is the one the tool checked, or the reference a page's form carried; `readScopes` are the shared scopes the person may read now.
  */
-export type WithdrawInput = { versionId: string } & ({ caller: RequestCtx; returned: boolean } | { session: PageSession; privateScopeId: string; readScopes: readonly string[]; proposalRef: string });
+export type WithdrawInput = { versionId: string; proposalRef: string } & ({ caller: RequestCtx; returned: boolean } | { session: PageSession; privateScopeId: string; readScopes: readonly string[] });
 
 /**
  * `hidden`: the caller may not see the version (now), or there is none. `not_pending`: it is theirs and in another state. `changed`: it is pending, but not
- * under the proposal the form showed. Nothing changed in any of them.
+ * under the proposal named. Nothing changed in any of them.
  */
 export type WithdrawResult = { kind: "withdrawn" } | { kind: "refused"; why: "hidden" | "not_pending" | "changed" };
 
@@ -72,7 +72,7 @@ async function attemptWithdraw(deps: WithdrawDeps, input: WithdrawInput): Promis
           return null;
         }
         const proposal = (await tx.query<{ ref: string }>("select ref from proposals where version_id = $1 and state = 'open'", [versionId])).rows[0];
-        if (!proposal || ("proposalRef" in input && proposal.ref !== input.proposalRef)) {
+        if (!proposal || proposal.ref !== input.proposalRef) {
           why = "changed";
           return null;
         }
@@ -82,7 +82,7 @@ async function attemptWithdraw(deps: WithdrawDeps, input: WithdrawInput): Promis
         const at = deps.clock.now();
         const done = (await tx.query<{ ok: boolean }>("select witan_withdraw_version($1, $2, $3, $4) as ok", [versionId, at, by.channel, by.agent])).rows[0]?.ok;
         if (!done) throw new WithdrawRefused();
-        const cascade = await systemRejectCascade(tx, ctx, { root: versionId, actionId: deps.audit.newActionId(), cause: "source_removed", at });
+        const cascade = await systemRejectCascade(tx, ctx, { root: versionId, actionId: deps.audit.newActionId(), cause: "source_withdrawn", at });
         if ("caller" in input && input.returned) await record(tx, by.person, [{ versionId, recordedScopeId: row.scopeId }]);
         // The last statement on the client (the interface refuses any other after it, but the commit).
         if (cascade.length > 0) head = await deps.audit.append(tx, floorRead, cascade);
