@@ -404,7 +404,7 @@ describe("the declassification page", () => {
     expect(await logged(a.e.w.carol, src)).not.toEqual([]);
   });
 
-  it("a source behind a removed one still gives its line, in full when the steward can read it", async () => {
+  it("a source behind a removed one is not shown while it is published, and gives a line without its text once it is hidden", async () => {
     const { id } = await laundering();
     const removed = await a.e.put({ scope: org(), kind: "org", status: "published", writer: a.e.w.alice, title: "Removed source", content: "Gone" });
     await pool().query("update item_versions set status = 'withheld' where id = $1", [removed]);
@@ -413,8 +413,13 @@ describe("the declassification page", () => {
     await a.e.source(id, behind, "chain", fin(), removed);
     await a.e.source(id, "iv_gone_behind", "chain", fin(), removed);
     const body = (await carol.req("GET", `/declassifications/${(await requirement(id, fin())).id}`)).body;
-    for (const text of ["Salary bands", "Source behind", "Behind text"]) expect(body).toContain(text);
+    expect(body).toContain("Salary bands");
+    for (const text of ["Source behind", "Behind text"]) expect(body).not.toContain(text);
     expect(body.match(/is removed or that you cannot read/g)).toHaveLength(1);
+    await pool().query("update item_versions set status = 'withheld' where id = $1", [behind]);
+    const after = (await carol.req("GET", `/declassifications/${(await requirement(id, fin())).id}`)).body;
+    for (const text of ["Source behind", "Behind text"]) expect(after).not.toContain(text);
+    expect(after.match(/is removed or that you cannot read/g)).toHaveLength(2);
   });
 
   it("a proposal with no recorded source at all gives no page and records nothing (REQ-SEC-070 item 5)", async () => {
