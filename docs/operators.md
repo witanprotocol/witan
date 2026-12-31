@@ -219,6 +219,37 @@ Witan erases by destroying a key. A backup of the keyring still holds that key, 
 - **It does not protect against someone who has the key file.** The running server has it. After the server or its host was taken over, load only a backup from before that: the later ones can hold what the attacker put into the live database, and loading a backup runs the SQL in it with the rights of the database owner.
 - **An old backup stays genuine.** Someone can put an old pair in place of the new one. `witan load` prints when both files were made, and refuses a file whose name says something else; check that the times are the ones you expect.
 
+### Clearing the database files: `witan maintain` (REQ-CRYPT-056)
+
+When PostgreSQL deletes a row, the bytes stay in its files until they are written over. That is true for a key that Witan destroys, for example a signing key that was replaced, and for the words that leave the search index when a note is replaced. PostgreSQL's own clean-up (autovacuum) runs often on these tables, but it can leave such bytes in a page. `witan maintain` writes the tables again without them: the keys, the search index, and the planner statistics of both databases. It then checks each one. Exit status 0 means that this was proven for every table.
+
+Run it **at least once a week**, after a backup. It runs in the `backup` service, needs no setting of its own, and the server keeps running:
+
+```sh
+docker compose -f deploy/compose/compose.yaml run --rm --no-deps -T backup witan maintain
+```
+
+A line for `cron`, an hour after the backup of the same night:
+
+```
+15 4 * * 0 cd /srv/witan && COMPOSE_PROJECT_NAME=compose docker compose -f deploy/compose/compose.yaml run --rm --no-deps -T backup witan maintain
+```
+
+- **It never runs beside a backup, a load, a restore or a second `witan maintain`.** It says which one is running and exits with 1. If your backup takes longer than an hour, leave more time.
+- **What waits.** While a table is written again, nobody can read or write it: search, opening a note, saving a note and signing in wait. On a laptop, with rows made for the test, 500,000 keys (106 MB) took half a second and a search index of 100,000 notes (680 MB) took 3 seconds. Your times depend on your disk and your notes; each run prints its own. Choose a quiet hour.
+- **Disk space.** It needs free space for a second copy of the largest of these tables.
+- **When a table is in use.** It waits 2 seconds for a table, lets the others go on, and tries 5 times. A transaction that stays open (a monitoring tool, a `pg_dump` of your own), a replication slot or a standby with `hot_standby_feedback` can stop it. It then prints "not clean", the table, who has it and what to do, and exits with 1. The other tables are done. Run it again.
+- **The rights** are those of the rewrite of the planner statistics (see "The rights it needs" further down). The shipped compose file has them.
+
+**What it does not reach.** Treat each of these as a keyring backup, under the same bound (see above):
+
+- **The write-ahead log.** It moves the log on and has a few old files written over. A busy database can have more of them, which PostgreSQL writes over later, and an archive of the log keeps them all.
+- **Copies:** replicas (they clear their files when they have followed the log), snapshots and copies of the volume, database dumps, and the backups of Witan until their date.
+- **The disk itself.** The old files are deleted, not overwritten. Their blocks stay readable to somebody with the raw disk until something else uses them. Use an encrypted disk.
+- **Memory** of the database and of the host.
+
+The time of the last run that proved everything is in the table `storage_maintenance` of the item store. The server does not warn yet when a run is late, so watch the exit status.
+
 ### Loading a backup
 
 Use the release that made the backup. The output of the backup names it; if you no longer have that, use any release that has `witan load`: it refuses the files and names the right one. Tags of releases are never deleted, so you can always check it out. If that release was withdrawn, use it for the load only and do not start its server. Then check out the current release and start that one.
