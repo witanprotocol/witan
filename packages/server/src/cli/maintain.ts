@@ -6,7 +6,7 @@ import { takeBackupLock } from "../backup/lock.js";
 import { BackupError } from "../backup/seal.js";
 import { systemClock, type Clock } from "../clock.js";
 import { loadConfig, type Config } from "../config.js";
-import { filesWithoutOwner, moveWalOn, relationSizes, RewriteConnectionLost, rewriteProven, rewriteRightsMissing, STATISTICS_CATALOGS, type ProvenRewriteOptions } from "../upgrade/physical.js";
+import { filesWithoutOwner, moveWalOn, relationSizes, rewriteProven, rewriteRightsMissing, RewriteStopped, STATISTICS_CATALOGS, type ProvenRewriteOptions } from "../upgrade/physical.js";
 import { exitAfterFlush } from "../util/exit.js";
 import { EXIT } from "./audit.js";
 import { reasonOf, validConfig } from "./backup.js";
@@ -140,7 +140,7 @@ export async function runMaintainCli(argv: readonly string[], deps: MaintainDeps
       try {
         await rewriteProven(s.db, [...s.tables, ...STATISTICS_CATALOGS], o, { before: stillLocked, unproven });
       } catch (e) {
-        throw e instanceof RewriteConnectionLost ? new BackupError(`${s.name}: ${e.message}`) : e;
+        throw e instanceof RewriteStopped ? new BackupError(`${s.name}: ${e.message}`) : e;
       }
       if (!failed) deps.out(`${s.name}: ${s.tables.length === 1 ? "1 table" : `${String(s.tables.length)} tables`} and the planner statistics written again, in ${((performance.now() - since) / 1000).toFixed(1)} s`);
     }

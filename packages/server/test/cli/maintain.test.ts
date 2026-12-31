@@ -9,6 +9,7 @@ import pg from "pg";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { takeRestoreLock } from "../../src/audit/serving-lock.js";
 import { takeBackupLock } from "../../src/backup/lock.js";
+import { BackupError } from "../../src/backup/seal.js";
 import { systemClock } from "../../src/clock.js";
 import { ITEM_SCHEMAS, ITEM_TABLES, keyringTables, runMaintainCli, sampledColumns, spaceNeeded, type MaintainDeps } from "../../src/cli/maintain.js";
 import { loadConfig, type Config } from "../../src/config.js";
@@ -335,26 +336,44 @@ describe("witan maintain", () => {
     expect(lines.join("\n")).toContain("not clean: keyring: public.audit_chain_floor: it stays in use by");
   });
 
-  it.each([
-    ["an error", "XX001", /record_floors: PostgreSQL stopped the rewrite \(db_XX001\)/],
-    ["a full disk", "53100", /record_floors: no space is left on the disk of the database\. Free at least two times the size/],
-  ])("%s at one table becomes a sentence without the message of PostgreSQL, and the others go on", async (_name, code, sentence) => {
+  /** Runs `during` while every rewrite of `record_floors` is stopped with the error `code`. */
+  async function brokenTable(code: string, during: () => Promise<void>): Promise<void> {
     const body = (then: string): string => `create or replace function broken(t text) returns text immutable language plpgsql as $$ begin ${then} return t; end $$`;
     await ring.query(body(""));
     await ring.query("insert into record_floors (person_handle, floor) values ('secretvalue', 1)");
     await ring.query("create index broken_index on record_floors (broken(person_handle))");
     await ring.query(body(`raise exception 'the value is %', t using errcode = '${code}';`));
     try {
-      const signingKeys = await node("signing_keys");
-      const r = await maintain(db.cfg);
-      expect(r.code).toBe(1);
-      expect(r.text).toMatch(sentence);
-      expect(r.text).not.toContain("secretvalue");
-      expect(r.text).toContain("item store: 1 table and the planner statistics written again");
-      expect(await node("signing_keys")).not.toBe(signingKeys);
+      await during();
     } finally {
       await ring.query("drop index broken_index; drop function broken; delete from record_floors where person_handle = 'secretvalue'");
     }
+  }
+
+  it("an error at one table becomes a sentence without the message of PostgreSQL, and the others go on", async () => {
+    await brokenTable("XX001", async () => {
+      const signingKeys = await node("signing_keys");
+      const r = await maintain(db.cfg);
+      expect(r.code).toBe(1);
+      expect(r.text).toMatch(/record_floors: PostgreSQL stopped the rewrite \(db_XX001\)/);
+      expect(r.text).not.toContain("secretvalue");
+      expect(r.text).toContain("item store: 1 table and the planner statistics written again");
+      expect(await node("signing_keys")).not.toBe(signingKeys);
+    });
+  });
+
+  it.each([
+    ["a full disk", "53100", "no space is left on the disk of the database, so the tables after it were not written. Free at least two times the size of this table and some reserve there, then run this again"],
+    ["an error of the disk", "58030", "the disk of the database reports an error, so the tables after it were not written. Check the disk before you run this again"],
+  ])("%s ends the run: more writes on that disk can stop the database", async (_name, code, sentence) => {
+    await brokenTable(code, async () => {
+      const before = await provenAt();
+      const nodes = async (): Promise<unknown> => [await node("signing_keys"), (await db.pool.query("select pg_relation_filenode('search.entries') as n")).rows];
+      const later = await nodes();
+      await expect(maintain(db.cfg)).rejects.toThrow(new BackupError(`keyring: public.record_floors: ${sentence}`));
+      expect(await nodes()).toEqual(later);
+      expect(await provenAt()).toEqual(before);
+    });
   });
 
   it("says before the first rewrite how much free space it needs: the largest table twice, or the log of all of them, and a reserve", async () => {

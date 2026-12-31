@@ -252,8 +252,8 @@ export interface ProvenRewriteOptions {
   notice?: (n: RewriteNotice) => RewriteNotice;
 }
 
-/** The rewrite session ended, so no further relation can be written. The message says what to do and holds no value. */
-export class RewriteConnectionLost extends Error {}
+/** No further relation can or may be written. The message says what to do and holds no value. */
+export class RewriteStopped extends Error {}
 
 export interface ProvenRewriteHooks {
   /** Runs before each relation; a throw ends the run. */
@@ -266,7 +266,8 @@ export interface ProvenRewriteHooks {
  * Rewrites each relation while the server runs, and proves it (`witan maintain`, REQ-CRYPT-056): every file node changed, the TOAST table's too, and PostgreSQL
  * reports 0 kept row versions. Unlike `rewriteStorage` it asks that count of every relation, because the rows were deleted and a kept one is whole. A relation
  * whose lock is not given is tried again, and so is one that kept rows once nothing holds them any more; one that stays unproven, or that PostgreSQL stops with
- * an error, does not stop the others. Only a lost connection ends the run.
+ * an error, does not stop the others. A lost connection ends the run (`RewriteStopped`), and so does a full or failing disk: a write to the WAL that fails there
+ * stops the whole database.
  */
 export async function rewriteProven(owner: Owner, relations: readonly string[], o: ProvenRewriteOptions, hooks: ProvenRewriteHooks): Promise<void> {
   const client = await owner.connect();
@@ -300,14 +301,19 @@ async function rewriteRelation(owner: Owner, client: PoolClient, rel: string, o:
     }
     return result.why;
   } catch (e) {
+    const code = (e as { code?: string }).code;
+    if (code === "53100") {
+      throw new RewriteStopped(`${rel}: no space is left on the disk of the database, so the tables after it were not written. Free at least two times the size of this table and some reserve there, then run this again`);
+    }
+    if (code === "58030") throw new RewriteStopped(`${rel}: the disk of the database reports an error, so the tables after it were not written. Check the disk before you run this again`);
     try {
       await client.query("select 1");
     } catch {
-      throw new RewriteConnectionLost(`${rel}: the connection to the database ended. Look in the log of the database, then run this again`);
+      throw new RewriteStopped(`${rel}: the connection to the database ended. Look in the log of the database, then run this again`);
     }
     if (!(e instanceof DatabaseError)) throw e;
     // Never the message of PostgreSQL: it can hold a value.
-    return `${rel}: PostgreSQL stopped the rewrite (db_${e.code ?? "unknown"}). The log of the database says why. Remove the cause first, then run this again`;
+    return `${rel}: PostgreSQL stopped the rewrite (db_${code ?? "unknown"}). The log of the database says why. Remove the cause first, then run this again`;
   }
 }
 
@@ -325,9 +331,7 @@ async function rewriteOnce(owner: Owner, client: PoolClient, rel: string, notice
   try {
     kept = await vacuumFull(client, rel, notice);
   } catch (e) {
-    const code = (e as { code?: string }).code;
-    if (code === "53100") return { why: `${rel}: no space is left on the disk of the database. Free at least two times the size of this table and some reserve there, then run this again` };
-    if (code !== "55P03") throw e;
+    if ((e as { code?: string }).code !== "55P03") throw e;
     const by = await lockHolders(owner, rel);
     return { why: `${rel}: it stays in use by ${by.length > 0 ? by.join(", ") : "other sessions"}. End the transaction that is open there, or choose a quieter hour, then run this again`, again: true };
   }
