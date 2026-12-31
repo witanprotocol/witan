@@ -13,7 +13,7 @@ const meta = (over: Partial<VersionMeta> = {}): VersionMeta => ({
 });
 const body = (over: Partial<ItemBody> = {}): ItemBody => ({ title: "Title", content: "Content", label: null, external: [], ...over });
 const input = (over: Partial<WireInput> = {}): WireInput => ({
-  meta: meta(), body: body(), viewer: "ph_alice", scopeNames: new Map([["sc_org", "Acme"], ["sc_fin", "Finance"]]), visible: new Set(), declared: [], observed: [], successors: [], labels: [], ...over,
+  meta: meta(), body: body(), viewer: "ph_alice", scopeNames: new Map([["sc_org", "Acme"], ["sc_fin", "Finance"]]), memberScopes: new Set(["sc_fin"]), visible: new Set(), declared: [], observed: [], successors: [], labels: [], ...over,
 });
 const wire = (over: Partial<WireInput> = {}) => {
   const w = toWireItem(input(over));
@@ -88,6 +88,8 @@ describe("toWireItem: the one WireItem producer", () => {
     expect(wire({ meta: pending }).target_scope).toEqual({ id: "sc_fin", type: "group", name: "Finance" });
     // Another viewer of a pending version is a steward of its target (row-level security shows it to no one else), and the schema requires the target.
     expect(toWireItem(input({ meta: pending, viewer: "ph_bob" }))?.target_scope).toEqual({ id: "sc_fin", type: "group", name: "Finance" });
+    // A writer who is no longer a member of the target is not told it (REQ-ITEM-013).
+    expect(wire({ meta: pending, memberScopes: new Set() })).not.toHaveProperty("target_scope");
     // Once it leaves `pending` the target is omitted.
     expect(toWireItem(input({ meta: meta({ status: "published", targetScopeId: "sc_fin", targetScopeKind: "group" }) }))?.target_scope).toBeUndefined();
   });

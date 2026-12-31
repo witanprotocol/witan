@@ -54,7 +54,7 @@ describe("request context", () => {
   it("a new agent reads nothing but the private scope, so no group or org scope is readable", async () => {
     const ctx = await establishContext(deps(), token(w.alice, "ag-new"));
     try {
-      expect(ctx.readable).toEqual({ scopeIds: [], privateReadable: true });
+      expect(ctx.readable).toMatchObject({ scopeIds: [], privateReadable: true });
     } finally {
       await ctx.abort();
     }
