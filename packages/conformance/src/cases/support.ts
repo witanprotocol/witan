@@ -85,6 +85,29 @@ export function makeEnv(get: () => ServerAdapter, harness: () => HarnessListener
 
 export { notBuilt } from "../not-built.js";
 
+const ALERT_WAIT_MS = 5000;
+const NO_ALERT_WAIT_MS = 1000;
+/**
+ * The alerts as `read` gives them, read again until `isNew` says that they hold the one the case expects, for a few seconds at most: the server writes an alert after
+ * its answer (REQ-CRYPT-130 item 8). What the last read gave is returned either way, so the case's own check fails where no alert came.
+ */
+export async function newAlerts<T>(read: () => Promise<T>, isNew: (got: T) => boolean): Promise<T> {
+  for (const end = Date.now() + ALERT_WAIT_MS; ; await new Promise((r) => setTimeout(r, 100))) {
+    const got = await read();
+    if (isNew(got) || Date.now() >= end) return got;
+  }
+}
+/** The alerts as `read` gives them a fixed moment later, for a case that expects none, or none beyond the one it has seen: one written after the answer is counted too. */
+export async function lateAlerts<T>(read: () => Promise<T>): Promise<T> {
+  await new Promise((r) => setTimeout(r, NO_ALERT_WAIT_MS));
+  return read();
+}
+/** The cards of the alerts page as dave sees them, once they differ from `before` (REQ-ADM-051). One session reads them all, so waiting does not move the clock. */
+export async function newPageAlerts(a: ServerAdapter, before: string): Promise<string> {
+  const dave = await a.admin.fresh("dave");
+  return newAlerts(async () => (await a.admin.alertRows(dave)).join("\n"), (shown) => shown !== before);
+}
+
 /** The alert rows as they stand, one JSON text each: a baseline for `alertRowsText`, so a check reads only the rows the run added or changed (an earlier case's alert about
  * the same person's own record, which REQ-CRYPT-130 item 2 allows, is not this run's). */
 export async function alertRowLines(a: ServerAdapter): Promise<string[]> {

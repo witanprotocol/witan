@@ -9,6 +9,7 @@ import { afterAll, beforeAll, describe, expect, it, beforeEach } from "vitest";
 import type { Browser } from "../pages.js";
 import { propose, queueLists, rejectOnPage, stateOf, stepUpAccepted, versionPage, withdraw, type Proposed } from "./approval-support.js";
 import { fixtureSanity, getItem, idsWithMarker, itemIdOf, randomId, search } from "./leak.js";
+import { lateAlerts, newAlerts } from "./support.js";
 import { expectNxEq, type ToolResult, type World } from "./world.js";
 
 const PAST_GRACE_SECONDS = 24 * 3600;
@@ -171,7 +172,7 @@ export function crypt2bCases(w: World): void {
         await a.releaseHold("read_before_wrap_lookup");
         released = true;
         const got = await reading;
-        expect(await alerts(), "no integrity alert is raised").toBe(before);
+        expect(await lateAlerts(alerts), "no integrity alert is raised").toBe(before);
         return got;
       } finally {
         if (!released) {
@@ -224,7 +225,8 @@ export function crypt2bCases(w: World): void {
       expect(Number(gone.trim()), "the wrap was taken away by storage access").toBeGreaterThan(0);
       const before = await alerts();
       expectNxEq(await getItem(w, "alice", "claude", itemId), await getItem(w, "alice", "claude", randomId()), "alice's brain_get of the version with no wrap");
-      expect((await alerts()) - before, "exactly one integrity alert for her first read").toBe(1);
+      await newAlerts(alerts, (n) => n > before);
+      expect((await lateAlerts(alerts)) - before, "exactly one integrity alert for her first read").toBe(1);
     }, 120_000);
 
     it("TC-CRYPT-032 (f) a reject whose old wrap removal fails, a sweep pass held after its read, a propose in between", async () => {
