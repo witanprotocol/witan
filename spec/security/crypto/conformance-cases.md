@@ -80,6 +80,7 @@ Action: collect every pagination token and confirmation link the fixture session
 
 **TC-CRYPT-015. Transport.** Checks REQ-CRYPT-080.
 Action: connect to every client-facing endpoint over plain HTTP, TLS 1.0, TLS 1.1, and TLS 1.2 with a CBC suite. Expected: plain HTTP returns only a redirect with no body data; the other three handshakes fail; HSTS is present on HTTPS responses.
+In a deployment that uses the loopback exception of REQ-CRYPT-080, the steps above do not apply, and a harness reports them as not applicable, never as passed. Instead: send a request for the sign-in page and one to the MCP endpoint with the `Host` `brain.example`. Expected: both are refused, with no cookie and no data.
 
 **TC-CRYPT-016. KEK not with the data.** Checks REQ-CRYPT-031, 063.
 Action: the operator gives the runner the local KEK bytes (test mode, `local` provider). Expected: Grep(item store, keyring, projection, every backup, logs; the KEK bytes and their base64 and hex) passes.
