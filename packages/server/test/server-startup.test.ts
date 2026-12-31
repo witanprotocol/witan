@@ -77,6 +77,19 @@ describe("createServer startup", () => {
     }
   });
 
+  it("a restart keeps the counts of the limit on tool calls (REQ-TOOL-014)", async () => {
+    const e = { ...env(container.getConnectionUri()), WITAN_TOOL_CALLS_PER_MINUTE: "2" };
+    const who = { handle: "ph_restart", clientId: "c" };
+    const one = await createServer(e, new OffsetClock(), { log: () => undefined });
+    expect(one.toolLimiter.take(who, ["brain_get", "brain_get"])).toBeNull();
+    await one.app.close();
+    await one.pool.end();
+    const two = await createServer(e, new OffsetClock(), { log: () => undefined });
+    expect(two.toolLimiter.take(who, ["brain_get"])).toBeGreaterThan(0);
+    await two.app.close();
+    await two.pool.end();
+  });
+
   it("warns at startup when no trusted proxy is set, and says nothing when one is (fix round 1, item 10, Sol 1)", async () => {
     const lines: string[] = [];
     const bare = await createServer(env(container.getConnectionUri()), new OffsetClock(), { log: (m) => lines.push(m) });
