@@ -142,7 +142,7 @@ cleanup() {
     docker exec "$PG" psql -U witan -d witan_keyring -At -c "select id, at, event, reason, count, detail from key_log where event like 'rebuild%' order by id" \
       >"${CONFORMANCE_LOG_DIR:-${TMPDIR:-/tmp}/witan-conformance-logs}/$PG-rebuilds.txt" 2>&1 || true
   fi
-  docker rm -f "$APP" "$PG" "$APP2" "$PG2" "$APP5" "$PG5" "$APP6" "$PG6" "$APP7" "$PG7" "$APP8" "$PG8" "$APP9" "$PG9" "$APP10" "$PG10" "$PEER" >/dev/null 2>&1 || true
+  docker rm -f "$APP-watch" "$APP" "$PG" "$APP2" "$PG2" "$APP5" "$PG5" "$APP6" "$PG6" "$APP7" "$PG7" "$APP8" "$PG8" "$APP9" "$PG9" "$APP10" "$PG10" "$PEER" >/dev/null 2>&1 || true
   docker network rm "$NET" "$NET2" "$NET5" "$NET6" "$NET7" "$NET8" "$NET9" "$NET10" "$PUBNET" >/dev/null 2>&1 || true
   if [ -n "$HARNESS_DIR" ]; then
     # The D9 and D10 snapshots are copied with `cp -a` inside a container, so they keep the database's uid and modes: on a Linux host the runner's user cannot
@@ -436,6 +436,7 @@ WITAN_CONFORMANCE_URL="http://localhost:$PORT" \
   WITAN_CONFORMANCE_KEY_DIR="$KEY_DIR" \
   WITAN_CONFORMANCE_D2_DB_CONTAINER="$PG2" \
   WITAN_CONFORMANCE_APP_CONTAINER="$APP" \
+  WITAN_CONFORMANCE_CAPTURE_IMAGE="$(sed -n 's/^CAPTURE_IMAGE="\([^"]*\)"$/\1/p' scripts/check-no-egress.sh)" \
   WITAN_CONFORMANCE_D4_CONTAINER="$APP2" \
   WITAN_CONFORMANCE_DB_CONTAINER="$PG" \
   WITAN_TEST_HARNESS_HOST="$HARNESS_HOST" \
