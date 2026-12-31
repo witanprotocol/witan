@@ -73,8 +73,10 @@ grant execute on function witan_drop_delete_links() to witan_app;
 -- What goes with a shared version `root` when it is deleted (REQ-SEC-038, REQ-ERA-011): the published and the replaced shared versions that were built on it, to the end
 -- of the chain, are hidden. A waiting version (`waiting`) goes back to its writer when it was built on `root` or on one that is hidden, whoever wrote it, or on one
 -- that goes back and that another person wrote (REQ-SEC-051). A private one stays, and one that is hidden already is passed over. Direct source rows of every kind
--- count, never a `chain` row. With `only_seen` just those that the caller may read, reached through versions that the caller may read (REQ-SEC-040): the versions of
--- their scopes, and the ready proposals that are on their list or their own. Step by step and not as one recursive query, whose plan is a bad guess for thousands.
+-- count. A `chain` row counts when the version it goes through is removed (as in `witan_removed_versions`), because that one can no longer pass the removal on
+-- (REQ-SEC-059); never with `only_seen`, because nobody can see that link any more. With `only_seen` just those that the caller may read, reached through versions that
+-- the caller may read (REQ-SEC-040): the versions of their scopes, and the ready proposals that are on their list or their own. Step by step and not as one
+-- recursive query, whose plan is a bad guess for thousands.
 create function witan_built_on(root text, only_seen boolean) returns table (id text, waiting boolean) language plpgsql stable security definer set search_path = pg_catalog, pg_temp as $$
 #variable_conflict use_column
 declare
@@ -90,7 +92,10 @@ begin
       from (
         select d.id as i, d.status = 'pending' as w
           from public.item_versions d
-         where d.id in (select s.version_id from public.version_sources s where s.source_version_id = any (hide) and s.kind <> 'chain')
+         where d.id in (select s.version_id from public.version_sources s
+                         where s.source_version_id = any (hide)
+                           and (s.kind <> 'chain'
+                             or (not only_seen and not exists (select 1 from public.item_versions x where x.id = s.via_version_id and x.status not in ('withheld', 'erased')))))
            and d.id <> all (done)
            and ((d.status in ('published', 'superseded') and d.scope_kind <> 'private' and (not only_seen or d.scope_id = any (readable)))
              or (d.status = 'pending' and (not only_seen or ((d.target_scope_id = any (stewards) or d.writer_handle = person) and public.witan_proposal_ready(d.id, d.target_scope_id)))))
