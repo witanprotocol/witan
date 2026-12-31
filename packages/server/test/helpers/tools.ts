@@ -16,6 +16,7 @@ import type { PersonHandle } from "../../src/directory/types.js";
 import { buildApp } from "../../src/http/app.js";
 import { InvalidToken, type TokenContext, type TokenService } from "../../src/oauth/tokens.js";
 import { ready } from "../../src/search/projection.js";
+import { SearchQueue } from "../../src/search/queue.js";
 import { brainGet } from "../../src/tools/get.js";
 import { brainListPending } from "../../src/tools/list-pending.js";
 import { brainListScopes } from "../../src/tools/list-scopes.js";
@@ -30,6 +31,9 @@ import type { ToolDeps } from "../../src/tools/shared.js";
 import { sealScopeName } from "../../src/items/sealing.js";
 import { addAgent, addGrant } from "./authz.js";
 import { startSearchEnv, type SearchEnv } from "./search.js";
+
+/** The session of every token that `token()` and `bearer()` make. */
+export const SESSION = "00000000-0000-4000-8000-000000000001";
 
 export const LABELS = [
   { name: "Public", rank: 0 },
@@ -84,7 +88,7 @@ export interface ToolEnv extends SearchEnv {
   depsFor(wrapPdp?: (pdp: Pdp) => Pdp, wrapRing?: Who["wrapRing"]): ToolDeps;
   token(person: string, agent?: string): TokenContext;
   call(tool: ToolName, args: unknown, who: Who): Promise<ToolOutcome>;
-  http(toolLimits?: ToolLimits): Promise<Http>;
+  http(toolLimits?: ToolLimits, over?: Partial<ToolDeps>, tokenService?: TokenService): Promise<Http>;
   /** Declared item citations of a seeded version, at positions 0, 1, ... */
   cite(versionId: string, cited: string[]): Promise<void>;
   /** One `version_sources` row of a seeded version (owner pool). */
@@ -103,6 +107,8 @@ export async function startToolEnv(): Promise<ToolEnv> {
   const e = await startSearchEnv();
   await addAgent(e.k.db.pool, e.w.orgId, "ag-blocked", "blocked");
   const pool = e.k.db.pool;
+  // One live session stands behind every token of this environment: a call that waited looks at it again.
+  await pool.query("insert into oauth_sessions (id, person_id, client_id, created_at, sid_hash, expires_at) select $1, id, 'ag-all', now(), 'test', 'infinity' from persons where person_handle = $2", [SESSION, e.w.bob]);
   // Names of the group and org scopes, sealed as setup and the admin page seal them (REQ-CRYPT-124).
   for (const [id, name] of [[e.w.scopes.fin, "Finance"], [e.w.scopes.other, "People"], [e.w.scopes.org, "Acme"]] as const) {
     await pool.query("update scopes set sealed_name = $2 where id = $1", [id, sealScopeName(e.k.keys, id, name)]);
@@ -126,7 +132,7 @@ export async function startToolEnv(): Promise<ToolEnv> {
   const transitionStep: ToolEnv["transitionStep"] = { current: undefined };
   const audit: ToolEnv["audit"] = { current: undefined };
   const accounts: ToolEnv["accounts"] = { current: undefined };
-  const token = (person: string, agent = "ag-all"): TokenContext => ({ handle: person as PersonHandle, clientId: agent, sessionId: "sess-1", orgId: e.w.orgId, tokenId: `jti-${agent}` });
+  const token = (person: string, agent = "ag-all"): TokenContext => ({ handle: person as PersonHandle, clientId: agent, sessionId: SESSION, orgId: e.w.orgId, tokenId: `jti-${agent}` });
   const depsFor = (wrapPdp?: (pdp: Pdp) => Pdp, wrapRing?: Who["wrapRing"]): ToolDeps => ({
     changePool: spiedChangePool,
     ...(audit.current ? { audit: audit.current } : {}),
@@ -144,6 +150,7 @@ export async function startToolEnv(): Promise<ToolEnv> {
     ring: wrapRing ? wrapRing(e.ring) : e.ring,
     clock: e.k.clock,
     embedder: e.embedder,
+    searches: new SearchQueue(),
     transition: { pool: transitionPool, bounds: e.k.db.cfg.transition, step: (n) => transitionStep.current?.(n) },
     labels: LABELS,
     alarm: (a) => e.alarms.push(a),
@@ -161,7 +168,7 @@ export async function startToolEnv(): Promise<ToolEnv> {
     depsFor,
     token,
     call: (tool, args, who) => RUN[tool](depsFor(who.wrapPdp, who.wrapRing), token(who.person, who.agent), args),
-    async http(toolLimits) {
+    async http(toolLimits, over, tokenService) {
       const table = new Map<string, TokenContext>();
       const tokens: TokenService = {
         warm: async () => undefined,
@@ -173,7 +180,7 @@ export async function startToolEnv(): Promise<ToolEnv> {
           return c;
         },
       };
-      const app = buildApp({ cfg: { ...e.k.db.cfg, ...(toolLimits ? { toolLimits } : {}) }, pool: e.k.db.app, directory: e.w.directory, sessions: createSessions(e.k.db.app, e.k.clock), clock: e.k.clock, tokens, tools: depsFor(), log: (m) => logs.push(m) });
+      const app = buildApp({ cfg: { ...e.k.db.cfg, ...(toolLimits ? { toolLimits } : {}) }, pool: e.k.db.app, directory: e.w.directory, sessions: createSessions(e.k.db.app, e.k.clock), clock: e.k.clock, tokens: tokenService ?? tokens, tools: { ...depsFor(), ...over }, log: (m) => logs.push(m) });
       apps.push(app);
       await app.ready();
       const rpc: Http["rpc"] = async (method, params, bearer) => {

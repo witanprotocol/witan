@@ -21,6 +21,7 @@ import { loadSealedRows, loadVersionLinks, loadVersionMeta, type SealedRow, type
 import type { TokenContext } from "../oauth/tokens.js";
 import type { Embedder } from "../search/embedder.js";
 import type { SearchAlarm } from "../search/query.js";
+import type { SearchQueue } from "../search/queue.js";
 import { linkedVersionIds, toWireItem, type WireItem } from "./wire.js";
 
 export interface ToolDeps {
@@ -30,6 +31,8 @@ export interface ToolDeps {
   ring: OpenContext["ring"];
   clock: Clock;
   embedder: Embedder;
+  /** The places and turns of `brain_search`, one for the whole server. */
+  searches: SearchQueue;
   labels: Config["labels"];
   /** An enforcement-point deny on a version the search had already filtered in: an invariant violation, raised for the operator (never to the caller). */
   alarm: (a: SearchAlarm) => void;

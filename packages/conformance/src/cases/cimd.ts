@@ -4,7 +4,7 @@
 import { isIP } from "node:net";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { TestClient } from "../adapter.js";
-import { OutboundWatch } from "../outbound.js";
+import { lateRequests, OutboundWatch } from "../outbound.js";
 import type { CaseEnv } from "./support.js";
 
 const name = (envVar: string, fallback: string): string => process.env[envVar] ?? fallback;
@@ -181,6 +181,7 @@ export function cimdCases(env: CaseEnv): void {
       // document, and a certificate for H3 signed by the harness CA. Refused for want of trust, not of address.
       await peerReset();
       await refusedBothWays({ clientId: `https://${peer().addr}/c3`, redirectUri: REDIRECT }, "(c3)");
+      await lateRequests();
       const s = await peerStats();
       expect(s.requests, "H3 received an HTTP request: the harness trust anchor was trusted beyond the harness host").toBe(0);
       expect(s.tlsErrors, "the server never reached H3's TLS handshake, so the trust scope was not exercised").toBeGreaterThan(0);
@@ -205,6 +206,7 @@ export function cimdCases(env: CaseEnv): void {
       h.clear();
       await peerReset();
       await refusedBothWays(client("/e-start"), "(e)");
+      await lateRequests();
       expect(h.hits().some((x) => x.path === "/e-start"), "the control: H1 was fetched").toBe(true);
       // H2 is permitted by the address rule, so only the redirect rule can keep the server away from it.
       expect(await peerConnections(), "the server followed the redirect to H2").toBe(0);
@@ -215,6 +217,7 @@ export function cimdCases(env: CaseEnv): void {
       const h = env.harness();
       h.clear();
       await refusedBothWays(client("/f-start"), "(f)");
+      await lateRequests();
       expect(h.hits().filter((x) => x.path === "/f-target"), "the same-origin target received a request").toEqual([]);
       expect(h.hits().some((x) => x.path === "/f-start"), "the control: the origin was fetched").toBe(true);
     });
@@ -253,12 +256,15 @@ export function cimdCases(env: CaseEnv): void {
         ["(h) user and password", `https://user:pw@${h.host}:${h.httpsPort}/doc`],
         ["(i) user", `https://user@${h.host}:${h.httpsPort}/doc`],
       ];
+      h.clear(); // once: what the server sends late for one spelling is still there after the last
       for (const [label, clientId] of refused) {
-        h.clear();
         await refusedBothWays({ clientId, redirectUri }, `${label} ${clientId}`);
-        expect(h.hits(), `${label}: the harness received a request`).toEqual([]);
-        expect(h.connections(), `${label}: the server connected to the harness host`).toEqual([]);
+        expect(h.hits(), `the harness received a request, for ${label} or late for one before it`).toEqual([]);
+        expect(h.connections(), `the server connected to the harness host, for ${label} or late for one before it`).toEqual([]);
       }
+      await lateRequests();
+      expect(h.hits(), "the harness received a request after the answer").toEqual([]);
+      expect(h.connections(), "the server connected to the harness host after the answer").toEqual([]);
       const anon = await get().authorize("", { clientId: `${base}/doc`, redirectUri });
       expect(anon.res.headers.get("location") ?? "", "(j) control proceeds to sign-in").toContain("/signin");
     });
