@@ -105,7 +105,7 @@ export function sharedWideningText(d: AgentDetail, w: SharedWidening): string[] 
   const rows = rowsOf(d).map((r) => r.key);
   const place = (c: GrantCell): number => rows.indexOf(rowKey(c.selector)) * GRANT_ACTIONS.length + GRANT_ACTIONS.indexOf(c.action);
   const sorted = (cells: readonly GrantCell[]): GrantCell[] => [...cells].sort((x, y) => place(x) - place(y));
-  return [...sorted(w.allowed).map((c) => cellText(d, c)), ...sorted(w.noLongerDenied).map((c) => AGENTS.noLongerDenied(AGENTS.actions[c.action], rowLabel(d, c)))];
+  return [...sorted(w.allowed).map((c) => cellText(d, c)), ...sorted(w.noLongerDenied).map((c) => AGENTS.noLongerDenied(cellText(d, c)))];
 }
 
 /** The access of an agent in words: what it may and may not do, or that it uses only private notes. */
@@ -114,8 +114,9 @@ export function accessSummary(d: AgentDetail): string[] {
   const denied = d.grants.filter((g) => g.effect === "deny").map((g) => cellText(d, g));
   // With no grant, only a `new` agent has its private notes: an approved one has exactly what is stored (REQ-AUTHZ-044 item 2).
   const approved = d.agent.status === "approved" || d.returnsTo === "approved";
-  if (allowed.length === 0 && denied.length === 0) return [approved ? AGENTS.accessNothing : AGENTS.accessNone];
-  return [...(allowed.length > 0 ? [`${AGENTS.accessAllowed}: ${allowed.join("; ")}.`] : []), ...(denied.length > 0 ? [`${AGENTS.accessDenied}: ${denied.join("; ")}.`] : [])];
+  if (approved && allowed.length === 0 && denied.length === 0) return [AGENTS.accessNothing];
+  // A `new` one keeps the rest of its private notes beside a deny a reset kept (REQ-PRIN-022), so that is said first.
+  return [...(approved ? [] : [AGENTS.accessNone]), ...(allowed.length > 0 ? [`${AGENTS.accessAllowed}: ${allowed.join("; ")}.`] : []), ...(denied.length > 0 ? [`${AGENTS.accessDenied}: ${denied.join("; ")}.`] : [])];
 }
 
 /** Whether a grant's selector matches a cell's, as the decision point matches them: `groups` is every group scope, never the organisation or private notes. */

@@ -7,6 +7,13 @@ The Witan reference server container image includes the components below in addi
 ## Base image and operating system packages
 
 - The image is built on the official Node.js image (`node:26.13.1-slim`), which is Debian. Its operating system packages keep their own licences, in `/usr/share/doc/*/copyright` inside the image, and Node.js keeps its own in `/usr/local/LICENSE`. The source of the Debian packages is available from Debian (<https://www.debian.org/distrib/packages>, <https://sources.debian.org/>); the base image's own build files are at <https://github.com/nodejs/docker-node>. Witan changes none of them.
+- Two more Debian packages, `libgssapi-krb5-2` and `libldap2`, are installed with what they need; the PostgreSQL client library below uses them.
+
+## PostgreSQL client tools (pg_dump, pg_restore, libpq)
+
+- Used by `witan backup` and `witan load`. The two programs and the client library `libpq` are copied unchanged from the image `pgvector/pgvector` that the Dockerfile names, whose PostgreSQL packages come from the PostgreSQL project's Debian repository (<https://apt.postgresql.org>).
+- Portions Copyright (c) 1996-2026, The PostgreSQL Global Development Group. Portions Copyright (c) 1994, The Regents of the University of California.
+- Licence: the PostgreSQL Licence. The packages' own copyright files, which list every part, are in the image at `/opt/witan/licenses/postgresql/`.
 
 ## npm packages
 

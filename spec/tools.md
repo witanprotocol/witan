@@ -320,7 +320,7 @@ Withdraws one of the caller's `pending` versions (T15). The same version returns
 
 Input: `item_id`. Output: `{ "item": WireItem }`, the version now `private`.
 
-**REQ-TOOL-121.** The caller MUST be the writer of the version and the call MUST pass `REQ-TOOL-012` (else `not_found`), and the version MUST be `pending` (else `invalid_state`). The server MUST apply `REQ-WRT-036` and return the version with the same `id`, status `private` and no `target_scope`. When the version's content fails to open, the server MUST still apply `REQ-WRT-036` and MUST answer `not_found`.
+**REQ-TOOL-121.** The caller MUST be the writer of the version and the call MUST pass `REQ-TOOL-012` (else `not_found`), and the version MUST be `pending` (else `invalid_state`). The server MUST apply `REQ-WRT-036` and return the version with the same `id`, status `private` and no `target_scope`. When the version's content fails to open, the server MUST still apply `REQ-WRT-036` and MUST answer `not_found`. The withdraw MUST apply only to the proposal that was open when the server checked the call. When that proposal is no longer open at the moment of the change, the server MUST change nothing and MUST return `invalid_state`, also when the version's content fails to open, unless the caller may no longer see the version (`not_found`).
 
 Request:
 

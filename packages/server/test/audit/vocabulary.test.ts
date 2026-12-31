@@ -253,6 +253,11 @@ describe("validateEntry", () => {
     }
   });
 
+  it("a system reject says whether its source was removed, withdrawn or rolled back (REQ-AUD-070)", () => {
+    for (const cause of ["source_removed", "source_withdrawn", "rollback"]) expect(() => validateEntry({ ...valid["version.system_reject"]!, attrs: { cause } }), cause).not.toThrow();
+    refused({ ...valid["version.system_reject"]!, attrs: { cause: "because" } });
+  });
+
   it("refuses a value outside an attribute's closed set", () => {
     refused({ ...valid["factor.bind"]!, attrs: { kind: "sms" } });
     refused({ ...valid["version.restore"]!, attrs: { status: "pending" } });

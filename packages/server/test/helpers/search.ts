@@ -13,7 +13,7 @@ import { indexTextOf } from "../../src/items/sealing.js";
 import { createKeyringStore, type KeyringStore } from "../../src/keyring/store.js";
 import type { TokenContext } from "../../src/oauth/tokens.js";
 import type { Embedder } from "../../src/search/embedder.js";
-import { createProjection, index, vectorLiteral, type Projection } from "../../src/search/projection.js";
+import { createProjection, index, projectionId, tsvParams, tsvSql, vectorLiteral, type Projection } from "../../src/search/projection.js";
 import type { SearchAlarm, SearchDeps } from "../../src/search/query.js";
 import { addAgent, addGrant, makeWorld, type World } from "./authz.js";
 import type { ExternalCitation } from "../../src/items/sealing.js";
@@ -151,15 +151,16 @@ export async function startSearchEnv(dbOpts: { hostPort?: number } = {}): Promis
          select id, 'it_' || id, $2, $3, $4, 'published', $5, true, 'unreviewed', 1, 'dk_' || id, '\\x00' from unnest($1::text[]) as t(id)`,
         [ids, w.orgId, o.scope, o.kind, o.writer],
       );
+      const params = texts.map(tsvParams);
       await k.db.pool.query(
-        "insert into search.entries (version_id, tsv, embedding) select id, to_tsvector('simple', t), v::vector from unnest($1::text[], $2::text[], $3::text[]) as x(id, t, v)",
-        [ids, texts, vectors.map(vectorLiteral)],
+        `insert into search.entries (version_id, tsv, embedding) select id, ${tsvSql("w", "t", "f")}, v::vector from unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::text[]) as x(id, w, t, f, v)`,
+        [ids, params.map((p) => p[0]), params.map((p) => p[1]), params.map((p) => p[2]), vectors.map(vectorLiteral)],
       );
       return ids;
     },
     async markReady() {
       await k.db.pool.query("delete from search.state");
-      await k.db.pool.query("insert into search.state (built_at, model_id, row_count) values (now(), $1, 0)", [embedder.modelId]);
+      await k.db.pool.query("insert into search.state (built_at, model_id, row_count) values (now(), $1, 0)", [projectionId(embedder.modelId)]);
     },
     async stop() {
       await kr.end().catch(() => undefined);

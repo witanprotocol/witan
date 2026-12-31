@@ -103,7 +103,7 @@ if [ -n "$gpu" ]; then
 fi
 # The model with its manifest, licence and attribution, and the licence texts; the runtime's own telemetry switched off.
 if ! docker run --rm --entrypoint sh "$IMG" -c \
-  'test -f /opt/witan/models/all-MiniLM-L6-v2/witan-model.json && test -f /opt/witan/models/all-MiniLM-L6-v2/LICENSE && test -f /opt/witan/models/all-MiniLM-L6-v2/ATTRIBUTION.txt && test -f /opt/witan/licenses/THIRD_PARTY_NOTICES.md && test -f /opt/witan/licenses/LICENSE-CC-BY-4.0 && test -s /opt/witan/licenses/npm-licenses.txt && test -f /opt/witan/licenses/onnxruntime/ThirdPartyNotices.txt && test "$ORT_DISABLE_TELEMETRY" = 1'; then
+  'test -f /opt/witan/models/all-MiniLM-L6-v2/witan-model.json && test -f /opt/witan/models/all-MiniLM-L6-v2/LICENSE && test -f /opt/witan/models/all-MiniLM-L6-v2/ATTRIBUTION.txt && test -f /opt/witan/licenses/THIRD_PARTY_NOTICES.md && test -f /opt/witan/licenses/LICENSE-CC-BY-4.0 && test -s /opt/witan/licenses/npm-licenses.txt && test -f /opt/witan/licenses/onnxruntime/ThirdPartyNotices.txt && test -s /opt/witan/licenses/postgresql/libpq5.txt && test -s /opt/witan/licenses/postgresql/postgresql-client-18.txt && test "$ORT_DISABLE_TELEMETRY" = 1'; then
   echo "FAIL: the embedding model, its licence files or the runtime telemetry switch are missing from the release image" >&2
   exit 1
 fi

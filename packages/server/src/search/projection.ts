@@ -28,7 +28,7 @@ export function vectorLiteral(v: readonly number[]): string {
  * rebuild must never fail because of it. The cap is far above the longest title and content `brain_remember` accepts (16,384 code points), so today
  * it changes nothing; it holds if that limit is raised. The embedder always gets the whole text.
  */
-export const KEYWORD_TEXT_CAP = 100_000;
+export const KEYWORD_TEXT_CAP = 50_000;
 /**
  * PostgreSQL text cannot hold U+0000, and a note may carry one (the schema allows any code point), so the keyword index sees a space in its place.
  * Every path that feeds the keyword index goes through here: the write and the rebuild. The stored text is not touched.
@@ -38,9 +38,49 @@ export const keywordText = (text: string): string => {
   return capped.replaceAll("\u0000", " ");
 };
 
+/** The one cut into words, for the text of a note and for a search: every run of letters and digits. */
+export const wordsIn = (text: string): string[] => text.match(/[\p{L}\p{N}]+/gu) ?? [];
+
+/**
+ * The addresses and codes of a text or a search, as written: a piece of three words or more, one of two or more with a digit ("AB-1234"), or a domain
+ * name. So "don't", "and/or" and "e.g." are not among them, nor is a piece of letters and dashes alone ("up-to-date", "a-t-il"). Signs at its ends and
+ * the scheme of an address are left out, so the full stop after a web address does not make it another one (the database's parser keeps that stop).
+ */
+export const wholeForms = (text: string): string[] => {
+  const forms = text
+    .toLowerCase()
+    .split(/[\s<>()[\]{}"'’`|,;*]+/u)
+    .map((piece) => (/[\p{L}\p{N}](?:.*[\p{L}\p{N}])?/su.exec(piece)?.[0] ?? "").replace(/^(?:[a-z][a-z0-9+.-]*:\/\/|mailto:)/, ""))
+    .filter((form) => {
+      const words = wordsIn(form).length;
+      const marked = (words > 2 && /[^\p{L}\p{M}\p{Pd}]/u.test(form)) || (words === 2 && (/\p{N}/u.test(form) || /\p{L}{2}\.\p{L}{2}/u.test(form)));
+      // The database refuses a longer word in a tsvector.
+      return marked && Buffer.byteLength(form) <= 2000;
+    });
+  return [...new Set(forms)];
+};
+
+/**
+ * The keyword index of one version, from the parameters of `tsvParams` (#190). PostgreSQL's parser keeps some signs inside a word ("brakes/gears" is one file
+ * name to it), so the words are cut first, and each one counts as often as it is written. Added without positions, to be matched and not counted: the
+ * parser's own forms of the whole text, and the pieces of `wholeForms`, by which a search for a whole address finds the version that holds it.
+ */
+export const tsvSql = (words: string, text: string, forms: string): string =>
+  `to_tsvector('simple', ${words}) || strip(to_tsvector('simple', ${text})) || array_to_tsvector(string_to_array(${forms}, ' '))`;
+export const tsvParams = (text: string): [words: string, text: string, forms: string] => {
+  const kept = keywordText(text);
+  return [wordsIn(kept).join(" "), kept, wholeForms(kept).join(" ")];
+};
+
+/**
+ * What the readiness row names: the model, and the form of the keyword index. A change of that form gets a new suffix, so an index built in another form is not
+ * ready and is rebuilt. An earlier release looks for the model ID alone, so it rebuilds too when it starts on this index.
+ */
+export const projectionId = (modelId: string): string => `${modelId}#words-2`;
+
 /** Adds the projection row of one version: on the request's transaction at write time, so the item and its row commit or roll back together. */
 export async function index(db: Db, versionId: string, text: string, vector: readonly number[]): Promise<void> {
-  await db.query("insert into search.entries (version_id, tsv, embedding) values ($1, to_tsvector('simple', $2), $3::vector)", [versionId, keywordText(text), vectorLiteral(vector)]);
+  await db.query(`insert into search.entries (version_id, tsv, embedding) values ($1, ${tsvSql("$2", "$3", "$4")}, $5::vector)`, [versionId, ...tsvParams(text), vectorLiteral(vector)]);
 }
 
 /** Removes the projection row of one version (the indexer role or the owner; the app role cannot). */
@@ -48,14 +88,14 @@ export async function remove(db: Db, versionId: string): Promise<void> {
   await db.query("delete from search.entries where version_id = $1", [versionId]);
 }
 
-/** Whether a finished rebuild by this model is on record. `search.state` is unlogged: a crash empties it, which is what makes search unavailable. */
+/** Whether a finished rebuild by this model, in this form of the keyword index, is on record. `search.state` is unlogged: a crash empties it, which is what makes search unavailable. */
 export async function ready(db: Db, modelId: string): Promise<boolean> {
   return (await readiness(db, modelId)) !== null;
 }
 
 /** The readiness row for this model ID: the size of the vectors the projection holds (null while it holds none), or null when it is not ready. */
 export async function readiness(db: Db, modelId: string): Promise<{ dimension: number | null } | null> {
-  const { rows } = await db.query<{ dimension: number | null }>("select dimension from search.state where model_id = $1", [modelId]);
+  const { rows } = await db.query<{ dimension: number | null }>("select dimension from search.state where model_id = $1", [projectionId(modelId)]);
   return rows.length === 1 ? { dimension: (rows[0] as { dimension: number | null }).dimension } : null;
 }
 
@@ -151,9 +191,10 @@ export function createProjection(d: ProjectionDeps): Projection {
         if (ok.length > 0) {
           const vectors = await d.embedder.embed(ok.map((o) => o.text));
           if (vectors.length !== ok.length) throw new Error("the embedder returned a different number of vectors");
-          // Only what is still to be indexed: a version that was deleted or replaced while its batch was embedded is left out (migration 0087).
+          // Only what is still to be indexed: a version that was deleted or replaced while its batch was embedded is left out (migration 0088).
+          const params = ok.map((o) => tsvParams(o.text));
           await retryOnDeadlock(() =>
-            d.indexer.query("select search.add_entries($1::text[], $2::text[], $3::text[])", [ok.map((o) => o.id), ok.map((o) => keywordText(o.text)), vectors.map(vectorLiteral)]),
+            d.indexer.query("select search.add_entries($1::text[], $2::text[], $3::text[], $4::text[], $5::text[])", [ok.map((o) => o.id), params.map((p) => p[0]), params.map((p) => p[1]), params.map((p) => p[2]), vectors.map(vectorLiteral)]),
           );
         }
       }
@@ -179,7 +220,7 @@ export function createProjection(d: ProjectionDeps): Projection {
       if (reason === undefined) {
         // Every stored vector has one size (checked just above), and the dimension is read back from the table.
         const dimension = indexed === 0 ? null : await count(d.indexer, "select vector_dims(embedding) as n from search.entries limit 1");
-        await d.indexer.query("insert into search.state (built_at, model_id, row_count, dimension) values (now(), $1, $2, $3)", [d.embedder.modelId, indexed, dimension]);
+        await d.indexer.query("insert into search.state (built_at, model_id, row_count, dimension) values (now(), $1, $2, $3)", [projectionId(d.embedder.modelId), indexed, dimension]);
       }
       await d.ring.log({
         event: "rebuild_end",

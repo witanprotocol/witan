@@ -193,6 +193,8 @@ export function fieldError(key: FieldErrorKey, kind: NameKind | "other" = "other
       return "This name is already taken. Names that differ only in capital letters count as the same name.";
     case "group_name_taken":
       return "A group with this name already exists. Names that differ only in capital letters count as the same name.";
+    case "group_gone":
+      return "The group you chose no longer exists. Choose another one.";
     case "scope_name_taken":
       return "A scope with this name already exists. Names that differ only in capital letters count as the same name.";
     case "name_reserved":
@@ -636,14 +638,15 @@ export const AGENTS = {
   becauseReset: "Because of this, it was set back to New and its access was removed.",
   earlierAccess: "Access it had before (not given back):",
   giveBackHint: "You can give these back one by one when you approve it again, if you still trust this agent.",
-  /** A reset removes the denies too, so they are listed on their own, never as access the agent had (#165). */
+  /** A reset removes the denies on shared scopes too, so they are listed on their own, never as access the agent had (#165). */
   earlierDenied: "Denied to it before (no longer in force):",
   denyBackHint: "You can deny these again when you approve it.",
   earlierOverridden: "Allowed before, but a Deny overrode it, so it did not have it:",
-  /** After an allow that a deny on a narrower place limited, in the list of access it had. */
-  limitedMark: "(limited by a Deny, so it did not have all of it)",
+  /** After an allow that a deny on a narrower place limited, in the list of access it had. The denied places can be all there were, so it may have had none (#174). */
+  limitedMark: "(limited by a Deny, so it had less than this, possibly none of it)",
   /** Beside an "Allow again" box on the approval form, for an allow that an earlier deny overrode or limited. */
-  deniedPartHelp: { overridden: "Overridden by a Deny, so it did not have it.", limited: "Limited by a Deny, so it did not have all of it." } as const,
+  deniedPartHelp: { overridden: "Overridden by a Deny, so it did not have it.", limited: "Limited by a Deny, so it had less than this, possibly none of it." } as const,
+  /** Only when a listed allow was overridden or limited by a deny (#174). */
   withoutDenies: "Giving access back without its denies can give more than it had before.",
   statusH: "Status",
   statusNew: "New. It can use only each person's private notes.",
@@ -690,7 +693,7 @@ export const AGENTS = {
   // True whatever the table holds, since the table counts under every option (Uma U-3, Quinn Q-5), and with "Allow again" ticked (Rex round 5 issue 4). It names
   // "Allow again" only where the form has such a box (Uma DB-4 S1).
   modePersonalHelp: (allowAgain: boolean): string =>
-    `It reads, writes and deletes each person's own private notes, unless you change those cells in the table below. Shared scopes stay closed unless you allow them there${allowAgain ? ` or tick "Allow again" for them under "${EARLIER_H}"` : ""}. These are saved as access you can change later.`,
+    `It reads, writes and deletes each person's own private notes, unless the table below says otherwise. Shared scopes stay closed unless you allow them there${allowAgain ? ` or tick "Allow again" for them under "${EARLIER_H}"` : ""}. These are saved as access you can change later.`,
   modePreset: "Read, propose and propose corrections in every shared scope the person belongs to",
   modePresetHelp: "Rejecting and deleting are not included; add them for a scope below if you need them.",
   modePresetOff: "Not available for this agent, because its identity is not checked well enough. Choose specific scopes below.",
@@ -717,7 +720,7 @@ export const AGENTS = {
   approveButton: "Approve and save access",
   // The warning page before a save (Uma, with Kai's words).
   sharedAllowH: "On shared scopes, this will allow:",
-  noLongerDenied: (action: string, row: string): string => `No longer denied: ${action}, ${row}`,
+  noLongerDenied: (cell: string): string => `No longer denied: ${cell}`,
   nothingSaved: "Nothing is saved yet.",
   saveAccess: "Save access",
   changeH1: (name: string): string => `Change the access of ${name}`,
