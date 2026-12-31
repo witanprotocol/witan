@@ -777,6 +777,11 @@ export const ALERT_KIND: Record<string, { short: string; text: (subject: string,
     short: "stored note could not be opened",
     text: () => "A stored note could not be opened. It is hidden from everyone until this is fixed. The person who runs the server can find which note with the command line.",
   },
+  item_row_mismatch: {
+    short: "note does not match its record",
+    text: () =>
+      "The stored data of a note does not match what Witan recorded about it, so nobody can see that note. If somebody deleted it, the delete is not finished: its key still exists, and Witan tries again every hour. This can mean the database was changed outside Witan. Tell the person who runs the server.",
+  },
   status_scope: {
     short: "note in a state that is not allowed",
     text: () => "Witan found a note in a state that only a change outside Witan can cause. Nobody can see it. Tell the person who runs the server.",

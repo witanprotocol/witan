@@ -52,6 +52,17 @@ describe("alerts page (wireframe 17)", () => {
     expect(r.body).toMatch(/<a href="\/admin\/scopes">Open scopes<\/a>/);
   });
 
+  it("a note that does not match its record has its own text, because a deleted note does not come back (REQ-CRYPT-130)", async () => {
+    const a = await list([alert("M1", { kind: "item_row_mismatch", count: 2 })]);
+    const r = await a.get("/admin/alerts", "admin");
+    const t = textOf(r.body);
+    expect(t).toContain("If somebody deleted it, the delete is not finished: its key still exists, and Witan tries again every hour.");
+    expect(t).not.toContain("hidden from everyone until this is fixed");
+    expect(r.body).toContain('aria-label="Mark as seen: note does not match its record"');
+    const old = textOf((await (await list([alert("M2", { kind: "item_auth_failed", count: 1 })])).get("/admin/alerts", "admin")).body);
+    expect(old).toContain("A stored note could not be opened.");
+  });
+
   it("an alert about a note shows no reference and no link; the passkey alert names the account only when it has one", async () => {
     const a = await list([
       alert("N1", { kind: "item_unwrap", count: 4 }),
