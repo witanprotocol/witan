@@ -22,7 +22,7 @@ import { ContextRejected, ContextUnavailable } from "../authz/context.js";
 import type { PagePermit, VersionRef } from "../authz/permit.js";
 import type { Clock } from "../clock.js";
 import type { Config } from "../config.js";
-import { isOwnProposal, offeredTo, removedAmong, removedSourceWalk, storedSnapshot, type OfferedRequest } from "../items/declass.js";
+import { isOwnProposal, notPassing, offeredTo, removedSourceWalk, storedSnapshot, type OfferedRequest } from "../items/declass.js";
 import { confirmDeclassification } from "../items/declassify.js";
 import { rejectDeclassification } from "../items/reject.js";
 import { makeIntegrityReporter } from "../items/integrity.js";
@@ -168,7 +168,7 @@ ${items}
    */
   async function sourcesOf(ctx: PageCtx, offered: OfferedRequest): Promise<{ items: SourceLine[]; refs: VersionRef[]; later: () => Promise<void> }> {
     const rows = await storedSnapshot(ctx.client, offered.versionId);
-    const reached = removedSourceWalk(rows, await removedAmong(ctx.client, rows.map((r) => r.versionId)));
+    const reached = removedSourceWalk(rows, await notPassing(ctx.client, rows));
     const ids = reached.filter((r) => r.recordedScopeId === offered.recordedScopeId).map((r) => r.versionId).sort().slice(0, SOURCE_LIMIT);
     const refs = await ctx.versionRefs(ids);
     const permits = (await Promise.all(refs.map((r) => checkSourceForPage(ctx, r)))).filter((p): p is PagePermit => p !== null);

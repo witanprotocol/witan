@@ -98,6 +98,17 @@ describe("the requirement over the stored snapshot, stewards and readiness", () 
       const got = await requirementScopes(db(), { rows, targetScopeId: e.w.scopes.org, ownPrivateScopeId: e.w.scopes.priv.alice });
       expect(got).toEqual([e.w.scopes.other]);
     });
+    it("a source that is private, waiting, or published in another place is looked through", async () => {
+      const { org, fin, other, priv } = e.w.scopes;
+      const put = (scope: string, kind: "private" | "group" | "org", status: "private" | "pending" | "published" | "superseded") =>
+        e.put({ scope, kind, status, writer: e.w.bob, title: "Between", content: "x", ...(status === "pending" ? { target: { id: org, kind: "org" as const } } : {}) });
+      const asked = async (between: string) =>
+        requirementScopes(db(), { rows: [row(between, org, "observed"), row("iv_gone", other, "chain", between)], targetScopeId: org, ownPrivateScopeId: priv.alice });
+      for (const between of [await put(priv.bob, "private", "private"), await put(priv.bob, "private", "pending"), await put(priv.bob, "private", "superseded"), await put(fin, "group", "published")]) {
+        expect(await asked(between)).toEqual([other]);
+      }
+      for (const between of [await put(org, "org", "published"), await put(org, "org", "superseded")]) expect(await asked(between)).toEqual([]);
+    });
   });
 
   describe("openProposal and readiness (Kai PI10)", () => {

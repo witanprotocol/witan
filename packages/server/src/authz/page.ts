@@ -11,7 +11,7 @@ import type { PoolClient } from "pg";
 import { raiseAlert } from "../alerts/raise.js";
 import { getOrgId } from "../directory/org.js";
 import { stewardScopesOf } from "../directory/stewards.js";
-import { removedAmong, removedSourceWalk, storedSnapshot } from "../items/declass.js";
+import { notPassing, removedAmong, removedSourceWalk, storedSnapshot } from "../items/declass.js";
 import { ReadAudit, type Displayed, type ShownVersions } from "../items/read-audit.js";
 import { record, recordedScope, type ReadEntry } from "../items/read-log.js";
 import type { PersonHandle } from "../directory/types.js";
@@ -233,7 +233,7 @@ async function requestSources(c: PageCtx, versionId: string): Promise<ReadEntry[
   const rows = await storedSnapshot(c.client, versionId);
   if (rows.length === 0) throw new Error("a proposal with an open declassification has no recorded source");
   const removed = await removedAmong(c.client, rows.map((r) => r.versionId));
-  const reached = removedSourceWalk(rows, removed);
+  const reached = removedSourceWalk(rows, await notPassing(c.client, rows));
   const scopes = await c.scopeInfo([...new Set(reached.map((r) => r.recordedScopeId))]);
   return reached.filter((r) => scopes.get(r.recordedScopeId)?.kind !== "private").map((r) => ({ ...r, kind: "request", removed: removed.has(r.versionId) }));
 }

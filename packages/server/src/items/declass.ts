@@ -2,7 +2,7 @@
 // Copyright 2026 The Witan Authors
 // The declassification requirement of a proposal (REQ-WRT-037, REQ-SEC-036, REQ-SEC-037, REQ-SEC-059). When a version is proposed (T2 or T14) every source in
 // its stored snapshot is checked against the target scope: a source whose recorded scope is the org scope, the target itself or the writer's own private
-// scope is compatible, every other one is not, and so is every version the removed-source walk reaches, judged by the scope recorded in the snapshot as if
+// scope is compatible, every other one is not. The same goes for every version the removed-source walk reaches, judged by the scope recorded in the snapshot as if
 // it still existed. One requirement is made per distinct recorded scope of an incompatible source (call 16 Q4); a steward of that scope has to confirm it
 // before the proposal reaches the stewards of the target. Nothing here names a title, a content or a source in a result: it keeps scope IDs only.
 import type { Pool, PoolClient } from "pg";
@@ -17,12 +17,12 @@ export interface Reached {
 }
 
 /**
- * The versions the check covers (REQ-SEC-059): every member of the effective source set, and, through every removed version, the removed ones among the
- * entries the snapshot recorded as reached through it, recursively. A source behind a removed one that is itself still `published` or `superseded` is not
- * checked: it counts only as a member of the effective source set. A removed version is gone, `withheld` or `erased`; `removed` holds those. Cycles end (each
+ * The versions the check covers (REQ-SEC-059): every member of the effective source set, and, through every version that does not pass removals on, those among
+ * the entries the snapshot recorded as reached through it that do not either, recursively. A source behind one that passes removals on is not checked: it counts
+ * only as a member of the effective source set. `notPassing` holds the versions that do not (see the function of that name). Cycles end (each
  * version once), and the depth is bounded by the number of rows, which are finite. Pure: the rows are the snapshot of one version.
  */
-export function removedSourceWalk(rows: readonly SnapshotRow[], removed: ReadonlySet<string>): Reached[] {
+export function removedSourceWalk(rows: readonly SnapshotRow[], notPassing: ReadonlySet<string>): Reached[] {
   const out = new Map<string, Reached>();
   const queue: string[] = [];
   const expanded = new Set<string>();
@@ -35,9 +35,9 @@ export function removedSourceWalk(rows: readonly SnapshotRow[], removed: Readonl
   for (const r of rows) if (r.kind !== "chain") add(r.versionId, r.recordedScopeId);
   while (queue.length > 0) {
     const node = queue.shift() as string;
-    if (expanded.has(node) || !removed.has(node)) continue;
+    if (expanded.has(node) || !notPassing.has(node)) continue;
     expanded.add(node);
-    for (const r of rows) if (r.kind === "chain" && r.viaVersionId === node && removed.has(r.versionId)) add(r.versionId, r.recordedScopeId);
+    for (const r of rows) if (r.kind === "chain" && r.viaVersionId === node && notPassing.has(r.versionId)) add(r.versionId, r.recordedScopeId);
   }
   return [...out.values()];
 }
@@ -50,13 +50,22 @@ export async function removedAmong(db: Db, ids: readonly string[]): Promise<Set<
 }
 
 /**
+ * The versions of this snapshot that do not pass removals on (REQ-SEC-059): all but those that are `published` or `superseded` in the shared place the snapshot
+ * recorded for them. So also a proposal that went back or still waits, and one that was published in another place.
+ */
+export async function notPassing(db: Db, rows: readonly SnapshotRow[]): Promise<Set<string>> {
+  if (rows.length === 0) return new Set();
+  const found = await db.query<{ id: string }>("select witan_sources_not_passing($1::text[], $2::text[]) as id", [rows.map((r) => r.versionId), rows.map((r) => r.recordedScopeId)]);
+  return new Set(found.rows.map((r) => r.id));
+}
+
+/**
  * The recorded scopes that need a declassification for this snapshot, proposed to `targetScopeId` by the owner of `ownPrivateScopeId`: the distinct
  * recorded scopes of every incompatible version the walk reaches. A scope that no longer exists, or a private scope that is not the writer's, is
  * incompatible (fail closed). Sorted, so the same snapshot always gives the same list.
  */
 export async function requirementScopes(db: Db, a: { rows: readonly SnapshotRow[]; targetScopeId: string; ownPrivateScopeId: string }): Promise<string[]> {
-  const removed = await removedAmong(db, a.rows.map((r) => r.versionId));
-  const reached = removedSourceWalk(a.rows, removed);
+  const reached = removedSourceWalk(a.rows, await notPassing(db, a.rows));
   const scopeIds = [...new Set(reached.map((r) => r.recordedScopeId))];
   if (scopeIds.length === 0) return [];
   const { rows } = await db.query<{ id: string; kind: string }>("select id, kind from scopes where id = any($1::text[])", [scopeIds]);

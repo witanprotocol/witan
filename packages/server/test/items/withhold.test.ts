@@ -93,6 +93,36 @@ describe("deleting a shared version (T8)", () => {
     expect((await pool().query("select source_version_id as id, kind, via_version_id as via from version_sources where version_id = $1 order by kind desc", [y])).rows).toEqual([{ id: z, kind: "observed", via: null }, { id: f, kind: "chain", via: z }]);
     return { f, z, y };
   };
+  const hanaStewardsTheCompany = (): void => {
+    for (const [when, sql] of [[beforeAll, "insert into scope_stewards (scope_id, person_id) select $1, id from persons where person_handle = $2"], [afterAll, "delete from scope_stewards where scope_id = $1 and person_id = (select id from persons where person_handle = $2)"]] as const) {
+      when(() => pool().query(sql, [org(), a.hana]));
+    }
+  };
+  const tool = async (name: Parameters<typeof a.e.call>[0], args: object, person: string): Promise<string> => {
+    const r = await a.e.call(name, args as never, { person });
+    expect(r.isError, `${name}: ${JSON.stringify(r.structured)}`).toBe(false);
+    return (r.structured as { item: { id: string } }).item.id;
+  };
+  const offer = (person: string, id: string, target = org()) => tool("brain_propose", { item_id: id, target_scope_id: target }, person);
+  const withdraw = (person: string, id: string) => tool("brain_withdraw", { item_id: id }, person);
+  /** Carol confirms for Finance that this proposal may go on. */
+  const confirmForFinance = async (id: string) => {
+    const path = `/declassifications/${(await pool().query("select id from declassifications where proposal_version_id = $1 and recorded_scope_id = $2 and state = 'required'", [id, fin()])).rows[0].id}`;
+    const b = await a.browserFor(w().carol);
+    expect((await b.req("POST", `${path}/confirm`, formFields((await b.req("GET", path)).body, `${path}/confirm`))).statusCode).toBeLessThan(400);
+  };
+  /** Carol's Finance note, alice's proposal to the Company built on it, and hana's private note, which she wrote after she opened the proposal on its page. */
+  const throughProposal = async () => {
+    const f = await shared("Finance note", { writer: w().carol });
+    await tool("brain_get", { item_id: f }, w().alice);
+    const z = await tool("brain_remember", { title: "Alice's proposal", content: "From the Finance note" }, w().alice);
+    await offer(w().alice, z);
+    await confirmForFinance(z);
+    expect((await (await a.browserFor(a.hana)).req("GET", `/approvals/${z}`)).statusCode).toBe(200);
+    const y = await tool("brain_remember", { title: "Hana's note", content: "From the proposal" }, a.hana);
+    expect((await pool().query("select source_version_id as id, kind, via_version_id as via from version_sources where version_id = $1 order by kind desc", [y])).rows).toEqual([{ id: z, kind: "observed", via: null }, { id: f, kind: "chain", via: z }]);
+    return { f, z, y };
+  };
   const audited = async () => (await pool().query("select action, action_id, actor_kind, refs, attrs, counts from audit_records where seq > $1 order by seq", [floor])).rows;
   const indexed = async (ids: string[]) => (await pool().query<{ id: string }>("select version_id as id from search.entries where version_id = any ($1) order by 1", [ids])).rows.map((r) => r.id);
 
@@ -152,9 +182,7 @@ describe("deleting a shared version (T8)", () => {
   });
 
   describe("a note that was built on it through another one, which was deleted before (REQ-SEC-059)", () => {
-    for (const [when, sql] of [[beforeAll, "insert into scope_stewards (scope_id, person_id) select $1, id from persons where person_handle = $2"], [afterAll, "delete from scope_stewards where scope_id = $1 and person_id = (select id from persons where person_handle = $2)"]] as const) {
-      when(() => pool().query(sql, [org(), a.hana]));
-    }
+    hanaStewardsTheCompany();
 
     it("published: it is hidden, and the page does not count it", async () => {
       const { f, z, y } = await through();
@@ -187,6 +215,107 @@ describe("deleting a shared version (T8)", () => {
       expect(await affected(f)).toMatchObject({ hidden: 2 });
       expect(await remove(f)).toEqual(DONE);
       expect([await status(z), await status(y)]).toEqual(["withheld", "withheld"]);
+    });
+  });
+
+  describe("a note built on it through a proposal that went back (REQ-SEC-059)", () => {
+    hanaStewardsTheCompany();
+    const goesBack = async (how: string, z: string) => {
+      if (how !== "rejected") return void (await withdraw(w().alice, z));
+      const b = await a.browserFor(a.hana);
+      expect((await b.req("POST", `/approvals/${z}/reject`, formFields((await b.req("GET", `/approvals/${z}`)).body, `/approvals/${z}/reject`))).statusCode).toBeLessThan(400);
+    };
+    const publish = async (person: string, id: string, state = "published") => {
+      expect((await approveAs(person, id)).statusCode).toBeLessThan(400);
+      expect(await status(id)).toBe(state);
+    };
+    const forFinance = () => [{ state: "required", scope: fin() }];
+
+    it.each(["withdrawn", "rejected", "waiting again"])("published, the proposal was %s: it is hidden", async (how) => {
+      const { f, z, y } = await throughProposal();
+      await goesBack(how, z);
+      await offer(a.hana, y);
+      await publish(a.hana, y);
+      if (how === "waiting again") await offer(w().alice, z);
+      expect(await remove(f)).toEqual(DONE);
+      expect([await status(y), await status(z)]).toEqual(["withheld", "private"]);
+      expect(await a.e.call("brain_get", { item_id: y }, { person: w().bob })).toEqual(NOT_FOUND);
+    });
+
+    it.each(["withdrawn", "rejected"])("waiting, the proposal was %s: it goes back, and proposed again it waits for Finance", async (how) => {
+      const { f, z, y } = await throughProposal();
+      await goesBack(how, z);
+      await offer(a.hana, y);
+      expect(await remove(f)).toEqual(DONE);
+      expect(await status(y)).toBe("private");
+      await offer(a.hana, y);
+      expect(await requiredOf(y)).toEqual(forFinance());
+    });
+
+    it("private, proposed after the delete: it waits for Finance, whose page shows and records the source that is gone", async () => {
+      const { f, z, y } = await throughProposal();
+      await goesBack("withdrawn", z);
+      expect(await remove(f)).toEqual(DONE);
+      await offer(a.hana, y);
+      expect(await requiredOf(y)).toEqual(forFinance());
+      const request = (await pool().query("select id from declassifications where proposal_version_id = $1 and state = 'required'", [y])).rows[0].id;
+      await pool().query("delete from readlog.entries where person_handle = $1", [w().carol]);
+      const page = await (await a.browserFor(w().carol)).req("GET", `/declassifications/${request}`);
+      expect(page.body.match(/is removed or that you cannot read/g)).toHaveLength(1);
+      expect((await pool().query("select kind from readlog.entries where person_handle = $1 and version_id = $2", [w().carol, f])).rows).toEqual([{ kind: "request" }]);
+    });
+
+    it("private, proposed after the delete: it waits for Finance, also when the proposal was published in Finance since", async () => {
+      const { f, z, y } = await throughProposal();
+      await goesBack("withdrawn", z);
+      expect(await remove(f)).toEqual(DONE);
+      await offer(w().alice, z, fin());
+      await publish(w().carol, z);
+      await offer(a.hana, y);
+      expect(await requiredOf(y)).toEqual(forFinance());
+    });
+
+    it("control: the source is still there, nobody is asked", async () => {
+      const { z, y } = await throughProposal();
+      await goesBack("withdrawn", z);
+      await offer(a.hana, y);
+      expect(await requiredOf(y)).toEqual([]);
+      await publish(a.hana, y);
+    });
+
+    it("control: Finance confirmed the proposal again after the delete, nobody is asked twice", async () => {
+      const { f, z, y } = await throughProposal();
+      await goesBack("withdrawn", z);
+      expect(await remove(f)).toEqual(DONE);
+      await offer(w().alice, z);
+      await confirmForFinance(z);
+      await publish(a.hana, z);
+      await offer(a.hana, y);
+      expect(await requiredOf(y)).toEqual([]);
+      await publish(a.hana, y);
+    });
+
+    it("a waiting note behind a deleted one goes back with the proposal it knows by its chain", async () => {
+      // Alice's own note is private when she builds the proposal on it, and is published in Finance later. So hana's and bob's notes do not name it.
+      const n = await tool("brain_remember", { title: "Alice's note", content: "c" }, w().alice);
+      const p = await tool("brain_remember", { title: "Alice's proposal", content: "c" }, w().alice);
+      await offer(w().alice, n, fin());
+      await publish(w().carol, n);
+      await offer(w().alice, p);
+      expect((await (await a.browserFor(a.hana)).req("GET", `/approvals/${p}`)).statusCode).toBe(200);
+      const z = await tool("brain_remember", { title: "Hana's note", content: "c" }, a.hana);
+      await withdraw(w().alice, p);
+      await offer(a.hana, z);
+      await publish(a.hana, z);
+      await tool("brain_get", { item_id: z }, w().bob);
+      const y = await tool("brain_remember", { title: "Bob's note", content: "c" }, w().bob);
+      expect((await pool().query("select source_version_id as id, kind, via_version_id as via from version_sources where version_id = $1 order by kind desc", [y])).rows).toEqual([{ id: z, kind: "observed", via: null }, { id: p, kind: "chain", via: z }]);
+      expect(await remove(z, { person: a.hana })).toEqual(DONE);
+      await offer(w().bob, y);
+      await offer(w().alice, p);
+      expect([await status(p), await status(y)]).toEqual(["pending", "pending"]);
+      expect(await remove(n)).toEqual(DONE);
+      expect([await status(p), await status(y)]).toEqual(["private", "private"]);
     });
   });
 
@@ -532,6 +661,47 @@ describe("deleting a shared version (T8)", () => {
       if ((await status(y)) === "private") expect((await propose("bob", y)).isError).toBe(false);
       expect(await status(y)).toBe("pending");
       expect(await requiredOf(y)).toEqual([{ state: "required", scope: fin() }]);
+    });
+
+    describe("with a note that was built on it through a proposal that went back", () => {
+      hanaStewardsTheCompany();
+      it.each((["a withdrawal", "an approval", "a new proposal"] as const).flatMap((what) => (["delete", "the other"] as const).map((first) => [what, first] as const)))("%s, %s first", async (what, first) => {
+        const { f, z, y } = await throughProposal();
+        await withdraw(w().alice, z);
+        // The note is published and the proposal waits again, or the note is what is proposed.
+        if (what !== "a new proposal") {
+          await offer(a.hana, y);
+          expect((await approveAs(a.hana, y)).statusCode).toBeLessThan(400);
+          await offer(w().alice, z);
+          await confirmForFinance(z);
+          expect([await status(y), await status(z)]).toEqual(["published", "pending"]);
+        }
+        const steward = await a.browserFor(a.hana);
+        const fields = what === "an approval" ? formFields((await steward.req("GET", `/approvals/${z}`)).body, `/approvals/${z}/confirm`) : {};
+        const other = async (): Promise<unknown> => {
+          if (what === "a withdrawal") return a.e.call("brain_withdraw", { item_id: z }, { person: w().alice });
+          if (what === "an approval") return steward.req("POST", `/approvals/${z}/confirm`, fields);
+          return a.e.call("brain_propose", { item_id: y, target_scope_id: org() }, { person: a.hana });
+        };
+        const [seen, link] = [(await affected(f)).digest, await makeLink(f)];
+        const del = (over: Partial<EraseDeps> = {}) => remove(f, { seen, link, over });
+        const [deleted] = first === "delete" ? await race((over) => del(over), other) : (await race(() => other(), del)).reverse();
+        if (what === "an approval" && first === "the other") {
+          // The steward had not seen the approved one among the shared ones: they are asked again.
+          expect(deleted).toMatchObject({ value: CHANGED });
+          expect(await status(z)).toBe("published");
+          expect(await remove(f, { link })).toEqual(DONE);
+          expect(await status(z)).toBe("withheld");
+        } else {
+          expect(deleted).toMatchObject({ value: DONE });
+          expect(await status(z)).toBe("private");
+        }
+        if (what !== "a new proposal") return void expect(await status(y)).toBe("withheld");
+        // The proposal went back, or was refused, or saw that the source is gone.
+        if ((await status(y)) === "private") await offer(a.hana, y);
+        expect(await status(y)).toBe("pending");
+        expect(await requiredOf(y)).toEqual([{ state: "required", scope: fin() }]);
+      });
     });
 
     it("a second press waits for the first and finds a link that does not work; a withdraw of what goes back ends with a private note", async () => {
