@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Pdp } from "../../src/authz/pdp.js";
 import { wholeForms } from "../../src/search/projection.js";
 import { search, SearchUnavailable, type SearchRequest } from "../../src/search/query.js";
@@ -124,6 +124,37 @@ describe("search: filtering before ranking", () => {
 
   it("takes addresses and codes as whole forms, and not two words that a sign joins in ordinary writing", () => {
     expect(wholeForms("Don't and/or e.g. follow-up: <https://shop.io/>, anna@x.io. AB-1234 (v1.2) brakes/gears")).toEqual(["shop.io", "anna@x.io", "ab-1234", "v1.2"]);
+    // Three words or more joined by hyphens alone are ordinary writing too (review R6).
+    expect(wholeForms("up-to-date step-by-step a-t-il PO-2026-0042 INV-2026/0042 v1.2.3 disc-brakes.example.com")).toEqual(["po-2026-0042", "inv-2026/0042", "v1.2.3", "disc-brakes.example.com"]);
+  });
+
+  // Review R5: a planner that expects few rows joined the keyword half again for every version, so the time grew with the square of their number.
+  it("computes each half of the rank once, also when the database has no statistics and expects few of them", async () => {
+    await e.bulk(300, { scope: org(), kind: "org", writer: e.w.carol, text: (i) => `car note number ${i}` });
+    const ctx = await e.ctxFor(e.w.bob);
+    try {
+      const sent = vi.spyOn(ctx.client, "query");
+      await search(ctx, e.deps, { query: "car", limit: 10, scopeIds: null, after: null });
+      const [sql, params] = sent.mock.calls.find(([q]) => String(q).includes("kw as")) as unknown as [string, unknown[]];
+      sent.mockRestore();
+      // The plan a planner without good estimates may choose, whatever autovacuum has collected by now.
+      await ctx.client.query("set local enable_hashjoin = off");
+      await ctx.client.query("set local enable_mergejoin = off");
+      const plan = (await ctx.client.query<{ "QUERY PLAN": unknown }>(`explain (analyze, format json) ${sql}`, params)).rows[0]?.["QUERY PLAN"];
+      const loops: unknown[] = [];
+      JSON.stringify(plan, (_key, node) => {
+        if (node?.["Node Type"] === "WindowAgg") loops.push(node["Actual Loops"]);
+        return node;
+      });
+      expect(loops).toEqual([1, 1]);
+    } finally {
+      await ctx.abort();
+    }
+  });
+
+  it("answers a search with U+0000 inside an address", async () => {
+    const id = await e.put({ scope: org(), kind: "org", writer: e.w.carol, title: "Contact", content: "anna.smith@example.com" });
+    expect((await run(e.w.bob, { query: "anna.smith\u0000@example.com" })).ids).toEqual([id]);
   });
 
   it("a projection row cannot widen the result: a withheld version, a missing version and another person's private note stay out", async () => {

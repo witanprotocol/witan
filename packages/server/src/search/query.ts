@@ -6,6 +6,7 @@
 //  - both the vector ranking and the keyword ranking are computed over that one filtered set, with no LIMIT on either half, so no hidden version
 //    can sit in either half's top ranks, change a rank, or fill a page;
 //  - reciprocal rank fusion of the two ranks orders the result, ties by version ID in code point order;
+//  - the keyword half is materialized: a planner that expects few rows would otherwise compute it again for every version (#190);
 //  - the cursor's keyset applies only in the outer query, after fusion, so every page ranks the same filtered set; only the outer query has a LIMIT.
 // No approximate vector index and no corpus-wide statistics: whether a version matches is a function of the query and that version alone.
 //
@@ -21,7 +22,7 @@ import type { Permit } from "../authz/permit.js";
 import type { Position } from "./cursor.js";
 import { canonicalScopeIds } from "./cursor.js";
 import type { Embedder } from "./embedder.js";
-import { readiness, vectorLiteral, wholeForms, wordsIn } from "./projection.js";
+import { keywordText, readiness, vectorLiteral, wholeForms, wordsIn } from "./projection.js";
 
 /** The search cannot answer for reasons that depend on the request context only: the projection, the embedder or the database (REQ-RET-004). */
 export class SearchUnavailable extends Error {
@@ -75,7 +76,7 @@ with candidates as (
        or ($3::text <> '' and v.scope_id = $3 and v.writer_handle = $4 and v.status in ('private', 'pending')))
 ), vec as (
   select version_id, row_number() over (order by embedding <=> $5::vector, version_id collate "C") as r from candidates
-), kw as (
+), kw as materialized (
   select c.version_id, row_number() over (order by ts_rank(c.tsv, q.tsq) desc, c.version_id collate "C") as r,
          tsvector_to_array(c.tsv) && $10::text[] as whole
     from candidates c, (select to_tsquery('simple', $6::text) as tsq) q
@@ -127,7 +128,7 @@ export async function search(ctx: RequestCtx, deps: SearchDeps, req: SearchReque
       req.after?.score ?? null,
       req.after?.versionId ?? null,
       req.limit + 1,
-      wholeForms(req.query).slice(0, 32),
+      wholeForms(keywordText(req.query)).slice(0, 32),
     ]));
   } catch (e) {
     // pgvector refuses to compare vectors of two sizes. The projection then holds a size other than the query's (the column has no fixed size, and the
