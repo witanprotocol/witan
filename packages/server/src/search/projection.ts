@@ -9,8 +9,9 @@ import type { Pool, PoolClient } from "pg";
 import type { Clock } from "../clock.js";
 import type { KeyService } from "../crypto/key-service.js";
 import { makeIntegrityReporter } from "../items/integrity.js";
-import { openForIndex } from "../items/sealing.js";
-import { scanSealedRows } from "../items/store.js";
+import { retryOnDeadlock } from "../items/reject.js";
+import { openForIndex, type IndexOpen } from "../items/sealing.js";
+import { loadSealedRows, scanSealedRows, type SealedRow } from "../items/store.js";
 import type { KeyringStore } from "../keyring/store.js";
 import type { Embedder } from "./embedder.js";
 
@@ -106,6 +107,20 @@ export function createProjection(d: ProjectionDeps): Projection {
 
   const count = async (db: Db, sql: string): Promise<number> => Number(((await db.query<{ n: number }>(sql)).rows[0] as { n: number }).n);
 
+  /**
+   * Opens a version for the index, or null when it is no longer one to index. A missing data key is a failure only when the row still names it (REQ-CRYPT-032
+   * item 3): a delete ends the row before it destroys the key, and a transition moves the row before it removes the old wrap.
+   */
+  async function open(row: SealedRow): Promise<IndexOpen | null> {
+    let r = await openForIndex(row, { keys: d.keys, ring: d.ring });
+    for (let again = 0; again < 2 && !r.ok && r.reason === "missing_data_key"; again++) {
+      const now = (await loadSealedRows(d.indexer, [row.id]))[0];
+      if (!now || !["private", "pending", "published"].includes(now.status)) return null;
+      r = await openForIndex(now, { keys: d.keys, ring: d.ring });
+    }
+    return r;
+  }
+
   async function run(): Promise<RebuildResult> {
     const expectedAtStart = await count(d.indexer, "select search.indexable_count() as n");
     await d.ring.log({ event: "rebuild_start", at: d.clock.now(), count: expectedAtStart, trigger: "rebuild" });
@@ -123,8 +138,9 @@ export function createProjection(d: ProjectionDeps): Projection {
         after = (rows[rows.length - 1] as { id: string }).id;
         const ok: Array<{ id: string; text: string }> = [];
         for (const row of rows) {
+          const r = await open(row);
+          if (r === null) continue;
           scanned++;
-          const r = await openForIndex(row, { keys: d.keys, ring: d.ring });
           if (r.ok) ok.push({ id: row.id, text: r.text.text });
           else {
             unopened.push(row.id);
@@ -136,11 +152,9 @@ export function createProjection(d: ProjectionDeps): Projection {
           const vectors = await d.embedder.embed(ok.map((o) => o.text));
           if (vectors.length !== ok.length) throw new Error("the embedder returned a different number of vectors");
           // Only what is still to be indexed: a version that was deleted or replaced while its batch was embedded is left out (migration 0087).
-          await d.indexer.query("select search.add_entries($1::text[], $2::text[], $3::text[])", [
-            ok.map((o) => o.id),
-            ok.map((o) => keywordText(o.text)),
-            vectors.map(vectorLiteral),
-          ]);
+          await retryOnDeadlock(() =>
+            d.indexer.query("select search.add_entries($1::text[], $2::text[], $3::text[])", [ok.map((o) => o.id), ok.map((o) => keywordText(o.text)), vectors.map(vectorLiteral)]),
+          );
         }
       }
       // A row for a version that is not to be indexed goes, whatever wrote it. The three counts are read in one statement, so

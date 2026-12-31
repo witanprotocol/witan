@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
 import { settleAllAlerts } from "../../src/alerts/raise.js";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { search, SearchUnavailable } from "../../src/search/query.js";
 import { startSearchEnv, type SearchEnv } from "../helpers/search.js";
 
@@ -106,6 +106,62 @@ describe("projection rebuild", () => {
       await e.k.db.pool.query("drop table if exists seen_entries");
     }
     expect(added).toEqual([ids.org, ids.fin].sort()); // not even for a moment
+  });
+
+  it.each([["one of three", 2], ["the only one", 0]] as const)("a version that is erased before its key is looked up is no failure: %s (REQ-CRYPT-032 item 3)", async (_, indexed) => {
+    const ids = await seed();
+    if (indexed === 0) await e.k.db.pool.query("delete from search.entries; delete from item_versions where id <> '" + ids.note + "'");
+    const { dek_id: dek } = (await e.k.db.pool.query("select dek_id from item_versions where id = $1", [ids.note])).rows[0];
+    const lookup = e.idxRing.getDataKey.bind(e.idxRing);
+    e.idxRing.getDataKey = async (id, ...rest) => {
+      if (id === dek) {
+        await e.k.db.pool.query(
+          "update item_versions set status = 'erased', body = null, dek_id = null, trust_level = null, agent_written = null, agent_client_id = null, agent_level = null, agent_name = null, erased_at = now(), erase_action_id = 'act_x' where id = $1",
+          [ids.note],
+        );
+        await e.kr.query("delete from item_data_keys where dek_id = $1", [dek]);
+      }
+      return lookup(id, ...rest);
+    };
+    try {
+      expect(await e.projection.rebuild()).toEqual({ ready: true, indexed, reported: 0, expected: indexed });
+    } finally {
+      e.idxRing.getDataKey = lookup;
+    }
+    expect(await alertCount("item_missing_data_key")).toBe(0);
+    expect(await keyLog("unwrap_failed")).toEqual([]);
+  });
+
+  it("the rows of a batch hold their versions, so a delete waits, and a batch that PostgreSQL ended as the victim of a deadlock is stored again", async () => {
+    const ids = await seed();
+    const query = e.k.db.indexer.query.bind(e.k.db.indexer) as (...a: unknown[]) => unknown;
+    let first = true;
+    const spy = vi.spyOn(e.k.db.indexer, "query").mockImplementation(((sql: unknown, ...rest: unknown[]) => {
+      if (first && String(sql).includes("search.add_entries")) {
+        first = false;
+        return Promise.reject(Object.assign(new Error("deadlock detected"), { code: "40P01" }));
+      }
+      return query(sql, ...rest);
+    }) as never);
+    try {
+      expect(await e.projection.rebuild()).toMatchObject({ ready: true, indexed: 3 });
+      expect(first).toBe(false);
+    } finally {
+      spy.mockRestore();
+    }
+    const [batch, other] = [await e.k.db.indexer.connect(), await e.k.db.pool.connect()];
+    try {
+      await batch.query("begin");
+      await batch.query("select search.add_entries(array[$1], array['x'], array['[1]'])", [ids.note]);
+      await other.query("begin");
+      await other.query("set local lock_timeout = '500ms'");
+      await expect(other.query("select 1 from item_versions where id = $1 for update", [ids.note])).rejects.toMatchObject({ code: "55P03" });
+    } finally {
+      for (const c of [batch, other]) {
+        await c.query("rollback").catch(() => undefined);
+        c.release();
+      }
+    }
   });
 
   it("one tampered version: the rebuild becomes ready, leaves it out, and writes one failed-unwrap entry and one integrity alert", async () => {
