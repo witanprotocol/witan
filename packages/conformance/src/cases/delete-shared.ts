@@ -74,6 +74,26 @@ export function deleteSharedCases(w: World): void {
     return page;
   };
   const confirm = (b: Browser, page: Pg): Promise<Pg> => b.submit(page, { action: /\/confirm\// });
+  /** The answer is the one for a link that nobody made. */
+  const expectAsRandom = async (b: Browser, got: Pg, label: string): Promise<void> => {
+    const random = await b.get(`/confirm/${randomId().replace(/^[a-z]+_/, "c_")}`);
+    expect({ status: got.status, html: got.html }, label).toEqual({ status: random.status, html: random.html });
+    expect(got.status, label).toBe(404);
+  };
+  /** chatgpt is `new` in the base fixture: it is approved and given its grants for the run, as TC-LEAK-033 does, and put back after. */
+  const throughChatgpt = async (run: (clientId: string) => Promise<void>): Promise<void> => {
+    const { clientId } = w.client("chatgpt");
+    for (const user of ["alice", "carol"]) await w.token(user, "chatgpt");
+    await a.setAgentStatus(clientId, "approved");
+    try {
+      for (const g of FIXTURE_AGENT_GRANTS["chatgpt"] ?? []) await w.addGrant("chatgpt", g);
+      await run(clientId);
+    } finally {
+      await w.restoreGrants();
+      await a.setAgentStatus(clientId, "new");
+      w.forget();
+    }
+  };
   /** The steward asks for the link, opens it and confirms. */
   const deleteShared = async (user: string, p: Proposed): Promise<void> => {
     const b = await session(user);
@@ -342,27 +362,43 @@ export function deleteSharedCases(w: World): void {
 
     it("TC-POIS-016 second run: a note of a blocked agent and of a writer who left can be deleted, and the page names who asked", { timeout: 240_000 }, async () => {
       // REQ-TOOL-902
-      // chatgpt is `new` in the base fixture: it is approved and given its grants here, as TC-LEAK-033 does, and put back after.
-      const writer = w.client("chatgpt").clientId;
-      await w.token("alice", "chatgpt");
-      await a.setAgentStatus(writer, "approved");
-      try {
-        for (const g of FIXTURE_AGENT_GRANTS["chatgpt"] ?? []) await w.addGrant("chatgpt", g);
+      await throughChatgpt(async (writer) => {
         const f1 = await newF1({ agent: "chatgpt" });
         await a.setAgentStatus(writer, "blocked");
         await a.removeMember("G-fin", "alice");
-        w.forget();
-        const carol = await session("carol");
-        const page = await openPage(carol, await linkFor("carol", f1));
-        expect(page.html.split("Asked through")[1]?.split("</dd>")[0], "the agent that asked").toContain(new URL(w.client("claude").clientId).host);
-        expect((await confirm(carol, page)).status).toBe(200);
+        try {
+          w.forget();
+          const carol = await session("carol");
+          const page = await openPage(carol, await linkFor("carol", f1));
+          expect(page.html.split("Asked through")[1]?.split("</dd>")[0], "the agent that asked").toContain(new URL(w.client("claude").clientId).host);
+          expect((await confirm(carol, page)).status).toBe(200);
+          expect(await stateOf(w, f1)).toBe("erased");
+        } finally {
+          await a.addMember("G-fin", "alice");
+        }
+      });
+    });
+
+    it("TC-POIS-016 third run: a link whose agent is blocked by now, another person's link and a used one get the page of a random link, and nothing changes", { timeout: 240_000 }, async () => {
+      // REQ-TOOL-902, REQ-WRT-027
+      await throughChatgpt(async (chatgpt) => {
+        const f1 = await newF1();
+        const path = await linkFor("carol", f1, "chatgpt");
+        const [carol, hana] = [await session("carol"), await session("hana")];
+        const page = await openPage(carol, path);
+        await a.setAgentStatus(chatgpt, "blocked");
+        await expectAsRandom(carol, await confirm(carol, page), "the confirm after the block");
+        await expectAsRandom(carol, await carol.get(path), "the link opened after the block");
+        await a.setAgentStatus(chatgpt, "approved");
+        await expectAsRandom(hana, await hana.get(path), "hana opens carol's link");
+        expect(await stateOf(w, f1)).toBe("published");
+        // The control: none of that used the link up.
+        const again = await openPage(carol, path);
+        expect((await confirm(carol, again)).status).toBe(200);
         expect(await stateOf(w, f1)).toBe("erased");
-      } finally {
-        await a.addMember("G-fin", "alice");
-        await w.restoreGrants();
-        await a.setAgentStatus(writer, "new");
-        w.forget();
-      }
+        await expectAsRandom(carol, await carol.get(path), "the link of a finished delete");
+        await expectAsRandom(carol, await confirm(carol, again), "its form, sent again");
+      });
     });
 
     it("TC-POIS-028 delete: an agent without the grant gives a steward nothing to delete, also when it may read there", { timeout: 180_000 }, async () => {
