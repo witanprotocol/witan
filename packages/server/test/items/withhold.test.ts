@@ -309,19 +309,24 @@ describe("deleting a shared version (T8)", () => {
       expect(await audited()).toEqual([]);
       const line = () => a.logs.filter((l) => l.startsWith("delete of a shared note"));
       expect(line()).toEqual(["delete of a shared note did not finish (1 to hide, 1 to send back): time_limit"]);
-      // Ended before the list was complete, as when the database stops a query that takes too long.
+      // Ended before the list was complete, as when the database stops a query that takes too long. The number of an earlier try is not told.
       a.logs.length = 0;
+      let stop = false;
       const { transition } = deps();
       const stops = async () => {
         const c = await transition.pool.connect();
         const query = c.query.bind(c) as (...x: unknown[]) => unknown;
-        c.query = ((...x: unknown[]) => (String(x[0]).includes("witan_withhold_plan") ? query("do $$ begin raise exception 'stopped' using errcode = '57014'; end $$") : query(...x))) as typeof c.query;
+        c.query = ((...x: unknown[]) => (stop && String(x[0]).includes("witan_withhold_plan") ? query("do $$ begin raise exception 'stopped' using errcode = '57014'; end $$") : query(...x))) as typeof c.query;
         const release = c.release.bind(c);
         c.release = (e) => (Reflect.deleteProperty(c, "query"), Reflect.deleteProperty(c, "release"), release(e));
         return c;
       };
       const stopped = new Proxy(transition.pool, { get: (t, k) => (k === "connect" ? stops : typeof Reflect.get(t, k) === "function" ? (Reflect.get(t, k) as () => unknown).bind(t) : (Reflect.get(t, k) as unknown)) });
-      await expect(remove(v, { link, over: { transition: { ...transition, pool: stopped } } })).rejects.toThrow(/stopped/);
+      const append = async () => {
+        stop = true;
+        throw Object.assign(new Error("deadlock detected"), { code: "40P01" });
+      };
+      await expect(remove(v, { link, over: { transition: { ...transition, pool: stopped }, audit: { ...a.audit.audit, append } } })).rejects.toThrow(/stopped/);
       expect(line()).toEqual(["delete of a shared note did not finish (number not known): db_57014"]);
       expect(await status(v)).toBe("published");
       a.logs.length = 0;
