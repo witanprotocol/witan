@@ -178,8 +178,12 @@ export function createPdp(deps: { db: Db; directory: Directory; orgId: string; o
         if (props.status === "superseded") return scope.kind === "private" ? scope.ownerHandle === handle : memberOf(scope, f);
         return false; // withheld, erased: nobody
       case "write_private":
-      case "delete": // the owner's own scope only (T7); the delete of a shared version comes with its confirmation page (T8)
         return scope.kind === "private" && scope.ownerHandle === handle;
+      case "delete":
+        // The owner in their own scope (T7); a steward of the scope, who is a member of it now, for a shared version that members can read (T8, REQ-TOOL-902).
+        if (scope.kind === "private") return scope.ownerHandle === handle;
+        if (props.status !== "published" && props.status !== "superseded") return false;
+        return (await memberOf(scope, f)) && (await stewardScopesOf(db, handle, orgId)).includes(scope.id);
       case "propose":
       case "supersede": // a shared version; the caller's own draft is `write_private` (REQ-AUTHZ-042)
         return scope.kind !== "private" && (await memberOf(scope, f));

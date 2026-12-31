@@ -27,6 +27,8 @@ export interface PageCtx extends PepContext {
   client: PoolClient;
   /** The scopes this person stewards now, from live facts (not narrowed by any agent). */
   stewardScopes: string[];
+  /** The group and org scopes this person may read now. */
+  readScopes: string[];
   /** As on `RequestCtx`: the read audit record is written by `commit` and by `abort`. */
   audit: ReadAudit;
   commit(shown: ShownVersions): Promise<void>;
@@ -108,7 +110,7 @@ export async function establishPageContext(deps: ContextDeps, handle: PersonHand
       stewardScopes,
       ...(opts.declassScope !== undefined ? { declassScope: opts.declassScope } : {}),
     });
-    return { ...ctx, client, stewardScopes, audit, commit: (shown) => finish("commit", shown), abort: () => finish("rollback") };
+    return { ...ctx, client, stewardScopes, readScopes, audit, commit: (shown) => finish("commit", shown), abort: () => finish("rollback") };
   } catch (e) {
     await finish("rollback").catch(() => undefined);
     if (e instanceof ContextRejected || e instanceof ContextUnavailable) throw e;
@@ -161,22 +163,30 @@ export async function checkPredecessorForPage(c: PageCtx, v: VersionRef): Promis
   return isShown(v) ? userMayRead(c, v, "approve") : null;
 }
 
+/** May this steward delete this shared version on the delete page (REQ-TOOL-902)? The user evaluation alone: they read it as any member does, and `delete` holds. */
+export async function checkDeleteForPage(c: PageCtx, v: VersionRef): Promise<PagePermit | null> {
+  return isShown(v) && (await userMay(c, v, "delete")) && (await userMay(c, v, "read")) ? issuePagePermit(v, { personHandle: c.person, purpose: "delete" }) : null;
+}
+
 const isShown = (v: VersionRef): boolean => v.status === "published" || v.status === "superseded";
 
-/** The user evaluation of `read` for one version: a failure of the decision point is a deny. */
 async function userMayRead(c: PageCtx, v: VersionRef, purpose: PagePurpose): Promise<PagePermit | null> {
+  return (await userMay(c, v, "read")) ? issuePagePermit(v, { personHandle: c.person, purpose }) : null;
+}
+
+/** The user evaluation of one action on one version: a failure of the decision point is a deny. */
+async function userMay(c: PageCtx, v: VersionRef, action: "read" | "delete"): Promise<boolean> {
   const context = requestContextOf(c);
   try {
     const resp = await guarded(c, () =>
       c.pdp.evaluations({
-        evaluations: [{ subject: { type: "user", id: c.person }, action: { name: "read" }, resource: { type: "item", id: v.id, properties: { scope: v.scopeId, status: v.status, writer: v.writerHandle } }, context }],
+        evaluations: [{ subject: { type: "user", id: c.person }, action: { name: action }, resource: { type: "item", id: v.id, properties: { scope: v.scopeId, status: v.status, writer: v.writerHandle } }, context }],
         options: { evaluations_semantic: "deny_on_first_deny" },
       }),
     );
-    const d = strictDecisions(resp, 1);
-    return d !== null && d[0] === true ? issuePagePermit(v, { personHandle: c.person, purpose }) : null;
+    return strictDecisions(resp, 1)?.[0] === true;
   } catch {
-    return null;
+    return false;
   }
 }
 

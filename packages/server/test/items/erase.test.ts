@@ -117,6 +117,7 @@ describe("erase (T7)", () => {
   const KEPT: Record<string, string> = {
     "public.actions_in_progress": "names the action, not the version",
     "public.audit_records": "the audit log names it by ID (REQ-AUD-010)",
+    "public.delete_links": "a link ends with the state of its version, so none is left for a tombstone",
     "public.directory_upgrade": "names the action of the upgrade",
     "public.erased_sources": "the copy of its source IDs, for a day (REQ-SEC-070 item 7)",
     "public.item_numbers": "names the note and a number, so that a number is not used again",

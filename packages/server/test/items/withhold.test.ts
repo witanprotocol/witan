@@ -1,0 +1,412 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Witan Authors
+import { randomBytes } from "node:crypto";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { createInProgress } from "../../src/audit/in-progress.js";
+import { SESSION_COOKIE } from "../../src/auth/sessions.js";
+import { establishPageContext } from "../../src/authz/page.js";
+import type { PersonHandle } from "../../src/directory/types.js";
+import { eraseResumer, type EraseDeps } from "../../src/items/erase.js";
+import { affectedBy, eraseSharedVersion, type Affected, type EraseSharedResult } from "../../src/items/withhold.js";
+import { NOT_FOUND } from "../../src/tools/result.js";
+import { formFields, startApprovalEnv, type ApprovalEnv } from "../helpers/approval.js";
+import { addGrant } from "../helpers/authz.js";
+
+// T8, the change itself (REQ-TOOL-902, REQ-SEC-038, 040, 051, REQ-ERA-011): what goes with a shared version that is deleted, and what races with it. The link and the
+// page are in `test/web/delete.test.ts`.
+describe("deleting a shared version (T8)", () => {
+  let a: ApprovalEnv;
+  let floor = 0;
+  beforeAll(async () => {
+    a = await startApprovalEnv();
+  });
+  afterAll(async () => {
+    await a.stop();
+  });
+  beforeEach(async () => {
+    a.e.transitionStep.current = undefined;
+    await a.e.reset();
+    await pool().query("truncate actions_in_progress, item_numbers");
+    await a.e.kr.query("truncate erasure_log");
+    a.logs.length = 0;
+    floor = (await pool().query<{ n: number }>("select coalesce(max(seq), 0)::int as n from audit_records")).rows[0]?.n ?? 0;
+  });
+
+  const pool = () => a.e.k.db.pool;
+  const w = () => a.e.w;
+  const fin = () => w().scopes.fin;
+  const people = () => w().scopes.other;
+  const org = () => w().scopes.org;
+  const status = async (id: string) => (await a.stateOf(id)).status;
+  const deps = (over: Partial<EraseDeps> = {}): EraseDeps => {
+    const d = a.e.depsFor();
+    return { keys: d.keys, ring: d.ring, transition: d.transition as NonNullable<typeof d.transition>, clock: d.clock, audit: a.audit.audit, directory: d.context.directory, log: (m) => a.logs.push(m), ...over };
+  };
+  const shared = (title: string, o: { scope?: string; kind?: "group" | "org"; writer?: string; status?: "published" | "superseded" | "withheld"; supersedes?: string } = {}) =>
+    a.e.put({ scope: o.scope ?? fin(), kind: o.kind ?? "group", status: o.status ?? "published", writer: o.writer ?? w().alice, title, content: `Words of ${title}`, ...(o.supersedes ? { supersedes: o.supersedes } : {}) });
+  /** `id` was built on `source`, by a row of this kind. */
+  const builtOn = async (id: string, source: string, kind: "declared" | "observed" | "request" = "observed") => {
+    const s = await a.stateOf(source);
+    await a.e.source(id, source, kind, s.target_scope_id ?? s.scope_id);
+    return id;
+  };
+  /** What the page would show this steward now. */
+  const affected = async (id: string, person = w().carol): Promise<Affected> => {
+    const ctx = await establishPageContext(a.e.depsFor().context, person as PersonHandle, "sess-page");
+    try {
+      return await affectedBy(ctx.client, id);
+    } finally {
+      await ctx.abort();
+    }
+  };
+  const makeLink = async (id: string, person = w().carol): Promise<Buffer> => {
+    const link = randomBytes(32);
+    await pool().query("insert into delete_links values ($1, $2, $3, 'ag-all', now(), now() + interval '1 hour')", [link, id, person]);
+    return link;
+  };
+  async function remove(id: string, o: { person?: string; seen?: string; link?: Buffer; over?: Partial<EraseDeps> } = {}): Promise<EraseSharedResult> {
+    const person = o.person ?? w().carol;
+    const browser = await a.browserFor(person);
+    const session = await a.sessions.getPageSession(browser.jar.get(SESSION_COOKIE) as string);
+    const ctx = await establishPageContext(a.e.depsFor().context, person as PersonHandle, "sess-page");
+    await ctx.abort();
+    const input = { versionId: id, link: o.link ?? (await makeLink(id, person)), seen: o.seen ?? (await affected(id, person)).digest, session: session!, orgId: ctx.org, privateScopeId: ctx.privateScopeId, readScopes: ctx.readScopes };
+    return eraseSharedVersion(deps(o.over), input);
+  }
+  const DONE = { kind: "erased", finished: true };
+  const CHANGED = { kind: "refused", why: "changed" };
+  const audited = async () => (await pool().query("select action, action_id, actor_kind, refs, attrs, counts from audit_records where seq > $1 order by seq", [floor])).rows;
+  const indexed = async (ids: string[]) => (await pool().query<{ id: string }>("select version_id as id from search.entries where version_id = any ($1) order by 1", [ids])).rows.map((r) => r.id);
+
+  it("hides what was built on it, to the end of the chain and in every place, in one action; the note itself is erased and its data key destroyed", async () => {
+    const v = await shared("Root");
+    const d1 = await builtOn(await shared("One", { writer: w().carol }), v);
+    const d2 = await builtOn(await shared("Two", { scope: people(), writer: a.hana }), d1, "declared");
+    const d3 = await builtOn(await shared("Three", { scope: org(), kind: "org", writer: w().bob }), d2, "request");
+    const old = await builtOn(await shared("Replaced", { status: "superseded" }), v);
+    const other = await shared("Not built on it");
+    const dek = (await pool().query<{ dek_id: string }>("select dek_id from item_versions where id = $1", [v])).rows[0]!.dek_id;
+
+    expect(await remove(v)).toEqual(DONE);
+
+    expect(await status(v)).toBe("erased");
+    for (const id of [d1, d2, d3, old]) expect(await status(id)).toBe("withheld");
+    expect(await status(other)).toBe("published");
+    expect((await a.e.kr.query("select 1 from item_data_keys where dek_id = $1", [dek])).rowCount).toBe(0);
+    expect((await a.e.kr.query("select version_id from erasure_log")).rows).toEqual([{ version_id: v }]);
+    expect(await indexed([v, d1, d2, d3, old, other])).toEqual([other]);
+    for (const id of [v, d1]) expect(await a.e.call("brain_get", { item_id: id }, { person: w().alice })).toEqual(NOT_FOUND);
+    // The hidden ones keep their words and their keys: a steward can bring them back.
+    expect((await pool().query("select 1 from item_versions v where v.id = $1 and v.body is not null and v.version_number = 1", [d1])).rowCount).toBe(1);
+    expect((await a.e.kr.query("select k.wrap_id from item_data_keys k where k.dek_id = (select $1::text)", [(await pool().query("select dek_id from item_versions where id = $1", [d1])).rows[0].dek_id])).rowCount).toBe(1);
+
+    // One delete, one record of what it hid, and neither says how many on the first one.
+    const records = await audited();
+    expect(records.map((r) => [r.action, r.actor_kind])).toEqual([["version.delete", "person"], ["version.withhold", "system"]]);
+    expect(new Set(records.map((r) => r.action_id)).size).toBe(1);
+    expect(records[0].refs).toEqual(expect.arrayContaining([["version", v, "deleted"]]));
+    expect(JSON.stringify(records[0])).not.toContain("withheld");
+    expect(records[1].refs.map((r: string[]) => r[1]).sort()).toEqual([d1, d2, d3, old].sort());
+    // The event of a hidden version names nobody, no agent and no version, so its stewards do not learn who deleted what.
+    expect((await pool().query("select event, actor_handle, agent_client_id, channel from version_events where version_id = $1", [d1])).rows).toEqual([{ event: "withhold", actor_handle: null, agent_client_id: null, channel: "system" }]);
+    expect((await pool().query("select event, actor_handle, channel from version_events where version_id = $1", [v])).rows).toEqual([{ event: "delete", actor_handle: w().carol, channel: "approval_page" }]);
+    expect((await pool().query("select kind, state from actions_in_progress")).rows).toEqual([{ kind: "version.delete", state: "complete" }]);
+  });
+
+  it("a chain row alone hides nothing, one that is hidden already is passed over, and the version it replaced stays replaced", async () => {
+    const before = await shared("Version one", { status: "superseded" });
+    const v = await shared("Version two", { supersedes: before });
+    await a.e.source(v, before, "observed", fin());
+    const far = await shared("Knows it by the chain");
+    await a.e.source(far, v, "chain", fin(), "iv_between");
+    const hidden = await builtOn(await shared("Hidden before", { status: "withheld" }), v);
+    const behind = await builtOn(await shared("Brought back since"), hidden);
+    expect(await affected(v)).toMatchObject({ hidden: 0, returned: 0 });
+    expect(await remove(v)).toEqual(DONE);
+    expect(await status(before)).toBe("superseded");
+    expect(await status(far)).toBe("published");
+    expect(await status(hidden)).toBe("withheld");
+    expect(await status(behind)).toBe("published");
+    expect((await audited()).map((r) => r.action)).toEqual(["version.delete"]);
+  });
+
+  it("waiting versions go back: from the note and from a hidden one those of every writer, from a waiting one only those of others (REQ-SEC-051); private ones stay", async () => {
+    const v = await shared("Root");
+    const d = await builtOn(await shared("Hidden with it", { writer: w().carol }), v);
+    const correction = await builtOn(await a.proposal(), v); // by the writer of the note
+    const onHidden = await builtOn(await a.proposal({ writer: w().carol }), d);
+    const onWaitingOwn = await builtOn(await a.proposal(), correction);
+    const onWaitingOther = await builtOn(await a.proposal({ writer: w().carol }), correction);
+    const draft = await builtOn(await a.e.put({ scope: w().scopes.priv.alice, kind: "private", writer: w().alice, title: "Draft", content: "c" }), v);
+
+    expect(await remove(v)).toEqual(DONE);
+
+    for (const id of [correction, onHidden, onWaitingOther]) {
+      expect(await a.stateOf(id)).toMatchObject({ status: "private", target_scope_id: null });
+      expect((await pool().query("select state, decided_by from proposals where version_id = $1", [id])).rows).toEqual([{ state: "rejected", decided_by: null }]);
+      expect((await pool().query("select 1 from version_events where version_id = $1", [id])).rowCount).toBe(0);
+    }
+    expect(await status(onWaitingOwn)).toBe("pending");
+    expect(await status(draft)).toBe("private");
+    // The writer opens it again: it has the wrap of a private note.
+    expect((await a.e.call("brain_get", { item_id: correction }, { person: w().alice })).isError).toBe(false);
+    expect((await audited()).map((r) => r.action).sort()).toEqual(["version.delete", "version.system_reject", "version.system_reject", "version.system_reject", "version.withhold"]);
+  });
+
+  describe("what the steward is told, and agreed to (REQ-SEC-040)", () => {
+    it("counts what they may read and reach through what they may read; the rest is hidden too, and named nowhere", async () => {
+      const v = await shared("Root", { status: "superseded" });
+      const current = await builtOn(await shared("Current", { supersedes: v }), v);
+      await pool().query("update item_versions set item_id = (select item_id from item_versions where id = $2), version_number = 2 where id = $1", [current, v]);
+      const unseen = await builtOn(await shared("In People", { scope: people(), writer: a.hana }), v);
+      const behind = await builtOn(await shared("Readable, behind one that is not"), unseen);
+      const ready = await builtOn(await a.proposal(), v);
+      const own = await builtOn(await a.proposal({ writer: w().carol, target: org(), kind: "org" }), v);
+      await builtOn(await a.proposal({ requires: [people()] }), v); // still waits for the confirmation of another place
+      await builtOn(await a.proposal({ target: people() }), v); // on another steward's list
+
+      const seen = await affected(v);
+      expect(seen).toMatchObject({ hidden: 1, hidesCurrent: true, returned: 2 });
+      expect(await affected(v, a.hana)).toMatchObject({ hidden: 0, returned: 0 }); // not a steward of its place
+      expect(await remove(v)).toEqual(DONE);
+      for (const id of [current, unseen, behind]) expect(await status(id)).toBe("withheld");
+      for (const id of [ready, own]) expect(await status(id)).toBe("private");
+    });
+
+    it("one more that they may read stops the delete and changes nothing; one that they may not read, or a waiting one, does not", async () => {
+      const v = await shared("Root");
+      const { digest: seen } = await affected(v);
+      const link = await makeLink(v);
+      const more = await builtOn(await shared("New"), v);
+      expect(await remove(v, { seen, link })).toEqual(CHANGED);
+      expect(await status(v)).toBe("published");
+      expect(await status(more)).toBe("published");
+      expect(await audited()).toEqual([]);
+      await pool().query("update item_versions set scope_id = $2 where id = $1", [more, people()]);
+      await builtOn(await a.proposal(), v);
+      // The link is not used up by a refusal.
+      expect(await remove(v, { seen, link })).toEqual(DONE);
+      expect(await status(more)).toBe("withheld");
+    });
+  });
+
+  it("a rebuild of the search index that read a version before the delete hid it leaves no row of it", async () => {
+    const v = await shared("Root");
+    const d = await builtOn(await shared("Built on it"), v);
+    let at!: () => void;
+    let go!: () => void;
+    const reached = new Promise<void>((r) => (at = r));
+    const gate = new Promise<void>((r) => (go = r));
+    const embed = a.e.embedder.embed.bind(a.e.embedder);
+    a.e.embedder.embed = async (t) => {
+      at();
+      await gate;
+      return embed(t);
+    };
+    try {
+      const rebuild = a.e.projection.rebuild();
+      await reached;
+      expect(await remove(v)).toEqual(DONE);
+      go();
+      expect(await rebuild).toMatchObject({ ready: true });
+    } finally {
+      a.e.embedder.embed = embed;
+      await a.e.markReady();
+    }
+    expect(await indexed([v, d])).toEqual([]);
+  });
+
+  it("the database functions act only for a steward with a link of their own, only after the erase in the same transaction, and only for the whole set", async () => {
+    const v = await shared("Root");
+    const d = await builtOn(await shared("Built on it"), v);
+    const link = await makeLink(v);
+    const as = async (person: string, steward: string, run: (q: (sql: string, p?: unknown[]) => Promise<{ rows: Record<string, unknown>[] }>) => Promise<void>) => {
+      const c = await a.e.k.db.app.connect();
+      try {
+        await c.query("begin");
+        await c.query("select set_config('witan.person', $1, true), set_config('witan.steward_scopes', $2, true)", [person, steward]);
+        await run((sql, p) => c.query(sql, p));
+      } finally {
+        await c.query("rollback");
+        c.release();
+      }
+    };
+    const erase = "select witan_erase_shared($1, $2, now(), 'act_x', 'approval_page') as ok";
+    await as(a.hana, fin(), async (q) => expect((await q(erase, [v, link])).rows).toEqual([{ ok: false }])); // another person's link
+    await as(w().carol, people(), async (q) => expect((await q(erase, [v, link])).rows).toEqual([{ ok: false }])); // not a steward of its scope
+    await as(w().carol, fin(), async (q) => expect((await q(erase, [d, link])).rows).toEqual([{ ok: false }])); // a link for another version
+    await as(w().carol, fin(), async (q) => void (await expect(q("select * from witan_withhold_plan($1)", [v])).rejects.toThrow(/not erased in this transaction/)));
+    for (const [hide, back] of [[[], []], [[], [d]], [[d, "iv_x"], []]]) {
+      await as(w().carol, fin(), async (q) => {
+        expect((await q(erase, [v, link])).rows).toEqual([{ ok: true }]);
+        await expect(q("select witan_withhold_apply($1, $2, $3, now())", [v, hide, back])).rejects.toThrow(/not what was built on the root/);
+      });
+    }
+    await expect(a.e.k.db.app.query("select 1 from delete_links")).rejects.toThrow(/permission denied/);
+    expect(await status(v)).toBe("published");
+  });
+
+  describe("how much one delete can hold", () => {
+    it("5,000 shared and 1,000 waiting versions fit in the time a change has", async () => {
+      const v = await shared("Root");
+      await a.e.bulk(5000, { scope: fin(), kind: "group", writer: w().carol, text: (i) => `note ${i}` });
+      const waiting: string[] = [];
+      for (let i = 0; i < 1000; i += 20) waiting.push(...(await Promise.all(Array.from({ length: 20 }, () => a.proposal()))));
+      await pool().query("insert into version_sources (version_id, source_version_id, kind, recorded_scope_id) select id, $1, 'observed', $2 from item_versions where id <> $1", [v, fin()]);
+      const seen = await affected(v);
+      expect(seen).toMatchObject({ hidden: 5000, returned: 1000 });
+      const started = performance.now();
+      expect(await remove(v, { seen: seen.digest })).toEqual(DONE);
+      const ms = Math.round(performance.now() - started);
+      console.log(`5,000 hidden and 1,000 returned in ${ms} ms`);
+      expect(ms).toBeLessThan(a.e.k.db.cfg.transition.transactionTimeoutSeconds * 1000);
+      expect((await pool().query("select status, count(*)::int as n from item_versions group by 1 order by 1")).rows).toEqual([{ status: "erased", n: 1 }, { status: "private", n: 1000 }, { status: "withheld", n: 5000 }]);
+      expect(waiting).toHaveLength(1000);
+    }, 300_000);
+
+    it("past the limit nothing changed, the link still works, and only the operator's log has the number", async () => {
+      const v = await shared("Root");
+      const d = await builtOn(await shared("Built on it"), v);
+      await builtOn(await a.proposal(), v);
+      const link = await makeLink(v);
+      let first = true;
+      const monotonicMs = () => (first ? ((first = false), 0) : Number.MAX_SAFE_INTEGER);
+      await expect(remove(v, { link, over: { transition: { ...deps().transition, monotonicMs } } })).rejects.toThrow(/ran past its bound/);
+      expect(await status(v)).toBe("published");
+      expect(await status(d)).toBe("published");
+      expect(await audited()).toEqual([]);
+      expect(a.logs.filter((l) => l.includes("1 to hide, 1 to send back"))).toHaveLength(1);
+      expect(await remove(v, { link })).toEqual(DONE);
+    });
+  });
+
+  it("a stop after the item store committed: the note is gone, the caller is told so, and the resumer destroys the key", async () => {
+    const v = await shared("Root");
+    const d = await builtOn(await shared("Built on it"), v);
+    const ring: EraseDeps["ring"] = new Proxy(a.e.ring, { get: (t, k) => (k === "eraseDataKey" ? () => Promise.reject(new Error("keyring down")) : (Reflect.get(t, k) as unknown)) });
+    expect(await remove(v, { over: { ring } })).toEqual({ kind: "erased", finished: false });
+    expect(await status(v)).toBe("erased");
+    expect(await status(d)).toBe("withheld");
+    const ip = createInProgress({ pool: a.e.k.db.app, log: (m) => a.logs.push(m) });
+    ip.registerResumer("version.delete", eraseResumer({ pool: a.e.k.db.app, ring: a.e.ring, clock: a.e.k.clock, keys: a.e.k.keys }));
+    await ip.resumeAll();
+    expect((await pool().query("select dek_id from item_versions where id = $1", [v])).rows).toEqual([{ dek_id: null }]);
+    expect((await pool().query("select state from actions_in_progress")).rows).toEqual([{ state: "complete" }]);
+  });
+
+  // Whoever comes first holds the rows and the other waits for it. Either order must end with nothing readable that was built on a note that is gone.
+  describe("at the same time as another change", () => {
+    /**
+     * Starts `one`, holds it with its locks, starts `two`, and lets go once `two` waits for one. A delete that comes first is held at its last statement, by the
+     * audit it gets here; any other change just before its item-store change.
+     */
+    async function race<A, B>(one: (over: Partial<EraseDeps>) => Promise<A>, two: () => Promise<B>): Promise<[PromiseSettledResult<A>, PromiseSettledResult<B>]> {
+      let reached!: () => void;
+      let release!: () => void;
+      const at = new Promise<void>((r) => (reached = r));
+      const gate = new Promise<void>((r) => (release = r));
+      const hold = async (): Promise<void> => (reached(), await gate);
+      const over: Partial<EraseDeps> = { audit: { ...a.audit.audit, append: async (...args) => (await hold(), a.audit.audit.append(...args)) } };
+      let taken = !one.toString().startsWith("()");
+      a.e.transitionStep.current = async (step) => {
+        if (step !== "after_new_wrap" || taken) return;
+        taken = true;
+        await hold();
+      };
+      const p1 = one(over);
+      await at;
+      const p2 = two();
+      p2.catch(() => undefined);
+      for (let i = 0; i < 40 && (await pool().query("select 1 from pg_locks where not granted")).rows.length === 0; i++) await new Promise((r) => setTimeout(r, 25));
+      release();
+      return (await Promise.allSettled([p1, p2])) as [PromiseSettledResult<A>, PromiseSettledResult<B>];
+    }
+    const approve = async (id: string) => {
+      const carol = await a.browserFor(w().carol);
+      const fields = formFields((await carol.req("GET", `/approvals/${id}`)).body, `/approvals/${id}/confirm`);
+      return () => carol.req("POST", `/approvals/${id}/confirm`, fields);
+    };
+    beforeAll(async () => {
+      await addGrant(pool(), "ag-all", { selector: "private", actions: ["delete"], effect: "allow" });
+    });
+
+    it.each(["delete", "approve"] as const)("an approval of a version that was built on it, %s first: never published at the end", async (first) => {
+      const v = await shared("Root");
+      const d = await builtOn(await a.proposal(), v);
+      const seen = (await affected(v)).digest;
+      const [confirm, link] = [await approve(d), await makeLink(v)];
+      const del = (over: Partial<EraseDeps> = {}) => remove(v, { seen, link, over });
+      if (first === "delete") {
+        const [r] = await race((over) => del(over), confirm);
+        expect(r).toMatchObject({ value: DONE });
+        expect(await status(d)).toBe("private");
+      } else {
+        const [, r] = await race(() => confirm(), del);
+        // The steward had not seen it among the shared ones: they are asked again.
+        expect(r).toMatchObject({ value: CHANGED });
+        expect(await status(d)).toBe("published");
+        expect(await remove(v, { link })).toEqual(DONE);
+        expect(await status(d)).toBe("withheld");
+      }
+    });
+
+    it.each(["delete", "propose"] as const)("a proposal of a note that was built on it, %s first: it does not stay with a source that is gone", async (first) => {
+      const v = await shared("Root");
+      const n = await builtOn(await a.e.put({ scope: w().scopes.priv.bob, kind: "private", writer: w().bob, title: "Bob's", content: "c" }), v);
+      const propose = () => a.e.call("brain_propose", { item_id: n, target_scope_id: org() }, { person: w().bob });
+      const link = await makeLink(v);
+      if (first === "delete") await race((over) => remove(v, { link, over }), propose);
+      else await race(() => propose(), () => remove(v, { link }));
+      if ((await status(v)) !== "erased") expect(await remove(v, { link })).toEqual(DONE);
+      const now = await status(n);
+      // Proposed after the delete it waits with a source that is gone, and then a steward of that source must confirm it. Before it, it went back.
+      if (now === "pending") expect((await pool().query("select state, recorded_scope_id as scope from declassifications where proposal_version_id = $1", [n])).rows).toEqual([{ state: "required", scope: fin() }]);
+      else expect(now).toBe("private");
+    });
+
+    it("a second press waits for the first and finds a link that does not work; a withdraw of what goes back ends with a private note", async () => {
+      const v = await shared("Root");
+      const d = await builtOn(await a.proposal(), v);
+      const link = await makeLink(v);
+      const seen = (await affected(v)).digest;
+      const [one, two] = await race((over) => remove(v, { link, seen, over }), () => remove(v, { link, seen }));
+      expect(one).toMatchObject({ value: DONE });
+      expect(two).toMatchObject({ value: { kind: "refused", why: "link" } });
+      expect((await audited()).filter((r) => r.action === "version.delete")).toHaveLength(1);
+      expect(await status(d)).toBe("private");
+
+      const v2 = await shared("Root 2");
+      const d2 = await builtOn(await a.proposal(), v2);
+      await race((over) => remove(v2, { over }), () => a.e.call("brain_withdraw", { item_id: d2 }, { person: w().alice }));
+      expect([await status(v2), await status(d2)]).toEqual(["erased", "private"]);
+    });
+
+    it.each(["the source", "the one built on it"] as const)("two deletes, %s first: the second finds its link ended, or is asked again", async (first) => {
+      const v = await shared("Root");
+      const d = await builtOn(await shared("Built on it"), v);
+      const [forV, forD, seenV, seenD] = [await makeLink(v), await makeLink(d), (await affected(v)).digest, (await affected(d)).digest];
+      const delV = (over: Partial<EraseDeps> = {}) => remove(v, { link: forV, seen: seenV, over });
+      const delD = (over: Partial<EraseDeps> = {}) => remove(d, { link: forD, seen: seenD, over });
+      if (first === "the source") {
+        expect(await race((over) => delV(over), delD)).toMatchObject([{ value: DONE }, { value: { kind: "refused", why: "link" } }]);
+        expect([await status(v), await status(d)]).toEqual(["erased", "withheld"]);
+      } else {
+        expect(await race((over) => delD(over), delV)).toMatchObject([{ value: DONE }, { value: CHANGED }]);
+        expect([await status(v), await status(d)]).toEqual(["published", "erased"]);
+      }
+    });
+  });
+
+  it("a link ends with any change of the note's state, and stays dead when the state comes back; a link past its time is removed with the maintenance", async () => {
+    const v = await shared("Root");
+    const link = await makeLink(v);
+    await pool().query("update item_versions set status = 'withheld' where id = $1", [v]);
+    await pool().query("update item_versions set status = 'published' where id = $1", [v]);
+    expect(await remove(v, { link })).toEqual({ kind: "refused", why: "link" });
+    await makeLink(v);
+    const old = await makeLink(v);
+    await pool().query("update delete_links set created_at = 'epoch', expires_at = 'epoch'::timestamptz + interval '1 hour' where link_hash = $1", [old]);
+    expect(await remove(v, { link: old })).toEqual({ kind: "refused", why: "link" });
+    expect((await a.e.k.db.app.query("select witan_drop_delete_links() as n")).rows).toEqual([{ n: 1 }]);
+  });
+});

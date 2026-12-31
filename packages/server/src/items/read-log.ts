@@ -84,6 +84,12 @@ export async function dropErasedSources(db: Db): Promise<number> {
   return rows[0]?.n ?? 0;
 }
 
+/** Removes the delete links that are past their time (REQ-WRT-027). */
+export async function dropDeleteLinks(db: Db): Promise<number> {
+  const { rows } = await db.query<{ n: number }>("select witan_drop_delete_links() as n");
+  return rows[0]?.n ?? 0;
+}
+
 /** Test hooks of the pause start: the crash order of REQ-SEC-071 item 6 is tested by failing between its two halves. */
 export interface PauseHooks {
   /** Runs after the resume time and the item store marker are stored, before the read log store's marker is replaced. */
@@ -113,6 +119,11 @@ async function setReadLogMarker(c: pg.Client, marker: Buffer): Promise<void> {
   await c.query("insert into readlog.marker (singleton, marker) values (true, $1) on conflict (singleton) do update set marker = excluded.marker", [marker]);
 }
 
+const EMPTIED_BY_A_RESTORE = [
+  "public.erased_sources", // only used together with the read log, which is gone (REQ-SEC-070 item 7)
+  "public.delete_links", // a link that was used since the backup could work again
+] as const;
+
 /**
  * Starts the write pause (REQ-SEC-071 items 5, 6). The resume time is the longer of the stored one and now plus the window in the item store, so a
  * pause that starts while another is in force never shortens it. Order: resume time and the item store's new marker in one transaction, then the
@@ -130,8 +141,10 @@ export async function startPause(c: pg.Client, clock: Clock, log: (m: string) =>
     const fresh = new Date(clock.now().getTime() + row.window_seconds * 1000);
     resume = row.resume_at !== null && row.resume_at.getTime() > fresh.getTime() ? row.resume_at : fresh;
     await c.query("update read_log_state set resume_at = $1, marker = $2", [resume, marker]);
-    // Only used together with the read log, which a restore empties (REQ-SEC-070 item 7).
-    await c.query("truncate erased_sources");
+    for (const table of EMPTIED_BY_A_RESTORE) {
+      // A store from an earlier release that is restored has none of them yet.
+      if ((await c.query<{ there: boolean }>("select to_regclass($1) is not null as there", [table])).rows[0]?.there) await c.query(`truncate ${table}`);
+    }
     await c.query("commit");
   } catch (e) {
     await c.query("rollback").catch(() => undefined);
@@ -181,6 +194,7 @@ export async function readLogStartup(cfg: Config, clock: Clock, log: (m: string)
     await ensurePartitions(c);
     await purge(c);
     await dropErasedSources(c);
+    await dropDeleteLinks(c);
     const stored = (await c.query<{ window_seconds: number }>("select window_seconds from read_log_state")).rows[0]?.window_seconds;
     if (cfg.readLogWindowSeconds !== undefined && stored !== undefined && cfg.readLogWindowSeconds !== stored) {
       log("witan: WITAN_READ_LOG_WINDOW_SECONDS differs from the stored observation window and is ignored. Only an admin changes the window after setup.");
@@ -200,6 +214,7 @@ export function startReadLogMaintenance(db: Db, log: (m: string) => void, interv
         await db.query("select public.witan_apply_observation_window()");
         await purge(db);
         await dropErasedSources(db);
+        await dropDeleteLinks(db);
       } catch {
         log("read log maintenance failed; will retry");
       }

@@ -21,10 +21,10 @@ const COMMON = ["--format=custom", "--no-password", "--no-statistics", "--no-unl
 /**
  * What each dump leaves out. The search projection (REQ-CRYPT-012): its tables are kept, empty. The read log (REQ-CRYPT-118 item 2): the whole schema, so the
  * dump also takes no lock on it; with one, dropping an expired partition would wait for the dump, and every read behind it. `witan restore` creates it again.
- * The copies of the source IDs of deleted versions, which are only used together with the read log: the table is kept, empty.
+ * The copies of the source IDs of deleted versions, which are only used together with the read log, and the delete links: the tables are kept, empty.
  */
 export const DUMP_ARGS = {
-  items: [...COMMON, "--exclude-schema=readlog", "--exclude-table-data=search.*", "--exclude-table-data=public.erased_sources"],
+  items: [...COMMON, "--exclude-schema=readlog", "--exclude-table-data=search.*", "--exclude-table-data=public.erased_sources", "--exclude-table-data=public.delete_links"],
   keyring: COMMON,
 } as const;
 const RESTORE_ARGS = ["--single-transaction", "--exit-on-error", "--no-owner", "--no-password"];

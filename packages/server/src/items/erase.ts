@@ -128,7 +128,7 @@ export interface FinishDeps {
 }
 
 /** Steps 2 and 3 for every version of the action that still names its data key. A stop between them destroys the key again next time, which changes nothing. */
-async function finishErase(deps: FinishDeps, actionId: string): Promise<void> {
+export async function finishErase(deps: FinishDeps, actionId: string): Promise<void> {
   const refuse = async (why: string, dekIds: readonly string[]): Promise<never> => {
     for (const dekId of dekIds) await deps.report?.("row_mismatch", dekId);
     deps.log?.(`action ${actionId} (version.delete): ${why}`);

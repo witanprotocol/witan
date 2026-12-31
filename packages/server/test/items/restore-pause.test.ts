@@ -4,7 +4,7 @@ import { readdirSync } from "node:fs";
 import { runner } from "node-pg-migrate";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { loadConfig } from "../../src/config.js";
-import { readLogStartup, writesPausedUntil } from "../../src/items/read-log.js";
+import { readLogStartup, startPause, writesPausedUntil } from "../../src/items/read-log.js";
 import { runItemMigrations } from "../../src/db/migrate.js";
 import { runtimeConfig } from "../../src/db/roles.js";
 import { makeWorld, type World } from "../helpers/authz.js";
@@ -99,6 +99,8 @@ describe("read log markers, the write pause and the observation window", () => {
         await setup();
         await q("update read_log_state set resume_at = null");
         await q("insert into erased_sources (version_id, source_version_id, recorded_scope_id, kind) values ('iv_deleted', 'iv_source', 'sc_x', 'observed')");
+        await q("insert into delete_links select sha256('x'), id, 'ph_x', 'ag-x', now(), now() + interval '1 hour' from item_versions limit 1");
+        expect(await q("select 1 from delete_links")).toMatchObject({ rowCount: 1 });
         logs.length = 0;
         const before = (await state()).marker;
         await start();
@@ -109,12 +111,31 @@ describe("read log markers, the write pause and the observation window", () => {
         expect(await writesPausedUntil(k.db.app, k.clock)).toEqual(s.resume_at);
         expect(logs.join("\n")).toContain(s.resume_at?.toISOString());
         expect(await q("select 1 from erased_sources"), "no copy is left for a read log that is gone").toMatchObject({ rowCount: 0 });
+        expect(await q("select 1 from delete_links"), "no link that was used since the backup works again").toMatchObject({ rowCount: 0 });
         // A restart does not end or shorten it.
         await start();
         expect((await state()).resume_at).toEqual(s.resume_at);
         expect(await writesPausedUntil(k.db.app, k.clock)).toEqual(s.resume_at);
       });
     }
+
+    it("starts in a store of an earlier release, which has neither the copies nor the links", async () => {
+      await q("alter table erased_sources rename to erased_sources_later");
+      await q("alter table delete_links rename to delete_links_later");
+      try {
+        await q("update read_log_state set resume_at = null");
+        const c = await k.db.pool.connect();
+        try {
+          expect(await startPause(c as never, k.clock, () => undefined, {})).toBeInstanceOf(Date);
+        } finally {
+          c.release();
+        }
+        expect((await state()).resume_at).not.toBeNull();
+      } finally {
+        await q("alter table erased_sources_later rename to erased_sources");
+        await q("alter table delete_links_later rename to delete_links");
+      }
+    });
 
     it("a pause that starts while another is in force never sets an earlier resume time, and a longer window sets a later one", async () => {
       const far = new Date(k.clock.now().getTime() + 20 * 3600 * 1000);
