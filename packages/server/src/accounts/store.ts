@@ -318,6 +318,7 @@ export class AccountRecordStore {
    * Opens the records of several accounts for a page that names many people: one keyring read for all their keys and floors, then every row on one
    * connection, with no row lock. The floors are read before the rows, so a change that commits in between leaves a record above its floor, never below it.
    * Whatever does not open here is opened again by `openRecord`, which decides and alerts. An item store failure is thrown.
+   * For names only: never for a sign-in or a factor check, which need the row lock of `openRecord`.
    */
   async openRecords(handles: readonly PersonHandle[]): Promise<Map<PersonHandle, OpenOutcome>> {
     const people = [...new Set(handles)];

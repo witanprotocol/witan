@@ -61,6 +61,20 @@ describe("brain_list_pending", () => {
     for (const { item } of read(r).items) expect(item).toEqual((await a.e.call("brain_get", { item_id: item.id }, { person: w().carol })).structured["item"]);
     expect(ids(await list(w().carol, { relation: "steward" }))).toEqual([[toFin, "steward"]]);
     expect(ids(await list(w().carol, { relation: "writer" }))).toEqual([[hers, "writer"]]);
+    // The writer's display name, as brain_get gives it, read with no connection of the request held (REQ-PROV-009).
+    const db = a.e.k.db.app;
+    a.e.accounts.current = {
+      openRecords: async (hs) => {
+        expect(db.totalCount - db.idleCount, "no connection of the pool is out").toBe(0);
+        return new Map(hs.map((h) => [h, (h === w().alice ? { kind: "ok", record: { displayName: "Alice Smith" } } : { kind: "unreadable" }) as never]));
+      },
+    };
+    try {
+      const writers = read(await list(w().carol)).items.map((i) => i.item.provenance.writer);
+      expect(writers).toEqual([{ id: w().alice, type: "user", display_name: "Alice Smith" }, { id: w().carol, type: "user" }]);
+    } finally {
+      a.e.accounts.current = undefined;
+    }
     expect(ids(await list(w().alice, undefined))).toEqual([[toFin, "writer"]]);
   });
 

@@ -114,14 +114,17 @@ describe("brain_get (REQ-TOOL-301, 007, 008, 009; REQ-ITEM-013, 021; REQ-RET-007
       expect(await get(mine, e.w.carol)).toBe(UNAVAILABLE);
       expect(await e.call("brain_search", { query: "blue ink" }, { person: e.w.carol })).toBe(UNAVAILABLE);
       expect(await e.call("brain_propose", { item_id: mine, target_scope_id: e.w.scopes.org }, { person: e.w.carol })).toBe(UNAVAILABLE);
+      expect(await e.call("brain_list_pending", {}, { person: e.w.carol })).toEqual(expect.objectContaining({ isError: false })); // nobody to name
       expect((await e.k.db.pool.query("select status from item_versions where id = $1", [mine])).rows).toEqual([{ status: "private" }]);
       const made = await e.call("brain_remember", { title: "New", content: "green" }, { person: e.w.carol });
       expect((made.structured as { item: WireItem }).item.provenance.writer).toEqual({ id: e.w.carol, type: "user" });
-      // Any other failure after the permit: `not_found` from brain_get and `unavailable` from brain_search (REQ-AUTHZ-043), with a line for the operator.
+      // A record that cannot be read at all: every reading tool is unavailable, with a line for the operator (REQ-AUTHZ-043, Display names).
+      await e.put({ scope: e.w.scopes.priv.carol, kind: "private", status: "pending", writer: e.w.carol, title: "Waiting", content: "w", target: { id: e.w.scopes.org, kind: "org" } });
       e.accounts.current = { openRecords: async () => Promise.reject(new Error("timeout exceeded when trying to connect")) };
-      expect(await get(mine, e.w.carol)).toBe(NOT_FOUND);
-      expect(e.logs.at(-1)).toMatch(/^brain_get: names not read: /);
-      expect(await e.call("brain_search", { query: "blue ink" }, { person: e.w.carol })).toBe(UNAVAILABLE);
+      for (const [tool, args] of [["brain_get", { item_id: mine }], ["brain_search", { query: "blue ink" }], ["brain_list_pending", {}]] as const) {
+        expect(await e.call(tool, args, { person: e.w.carol }), tool).toBe(UNAVAILABLE);
+        expect(e.logs.at(-1)).toMatch(new RegExp(`^${tool} unavailable: names: `));
+      }
     });
   });
 
