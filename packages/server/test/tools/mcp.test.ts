@@ -104,6 +104,44 @@ describe("the MCP surface (REQ-TOOL-001 to 005, 013; REQ-EXT-002, 003)", () => {
     expect(blocked.raw).not.toContain("not_found");
   });
 
+  it("REQ-TOOL-014: past the limit every call gets the one HTTP 429, whatever it names, and no tool runs; other people and other methods go on", async () => {
+    const strict = await e.http({ callsPerMinute: 3, callsPerDay: 100, writesPerMinute: 1, writesPerDay: 100, rejectsPerHour: 1 });
+    const bearer = strict.bearer(e.w.alice);
+    expect((await strict.call("brain_remember", { title: "t", content: "c" }, bearer)).status).toBe(200);
+    expect((await strict.call("brain_get", { item_id: "iv_00000000000000000000000000" }, bearer)).result.structuredContent.error.code).toBe("not_found");
+    // Over the writing limit, not yet over the limit on all calls; the refused call is not counted.
+    const write = await strict.rpc("tools/call", { name: "brain_remember", arguments: { title: "t2", content: "c" } }, bearer);
+    expect(write.status).toBe(429);
+    expect((await strict.call("brain_search", { query: "t" }, bearer)).status).toBe(200);
+    const refused = [write];
+    for (const params of [{ name: "brain_get", arguments: { item_id: "iv_1" } }, { name: "brain_search", arguments: { bad: 1 } }, { name: "no_such_tool", arguments: {} }]) refused.push(await strict.rpc("tools/call", params, bearer));
+    for (const r of refused) {
+      expect(r.status).toBe(429);
+      expect(r.body).toBe('{"error":"rate_limited"}');
+      expect(Number(r.headers["retry-after"])).toBeGreaterThan(0);
+      expect(r.headers["cache-control"]).toBe("no-store");
+    }
+    expect((await e.k.db.pool.query("select 1 from item_versions")).rowCount).toBe(1);
+    expect((await strict.rpc("tools/list", {}, bearer)).status).toBe(200);
+    expect((await strict.call("brain_search", { query: "t" }, strict.bearer(e.w.bob))).status).toBe(200);
+    // A token that does not verify is refused as such and counts on nobody.
+    expect((await strict.rpc("tools/call", { name: "brain_get", arguments: {} }, "not-a-token")).status).toBe(401);
+  });
+
+  it("a request holds at most ten messages of any kind, and a refused one counts on no limit", async () => {
+    const strict = await e.http({ callsPerMinute: 10, callsPerDay: 100, writesPerMinute: 1, writesPerDay: 100, rejectsPerHour: 1 });
+    const headers = { authorization: `Bearer ${strict.bearer(e.w.alice)}`, "content-type": "application/json", accept: "application/json, text/event-stream" };
+    const send = (n: number, method: string, params: object) =>
+      strict.app.inject({ method: "POST", url: "/mcp", headers, payload: JSON.stringify(Array.from({ length: n }, (_, id) => ({ jsonrpc: "2.0", id, method, params }))) });
+    for (const [method, params] of [["tools/list", {}], ["tools/call", { name: "brain_list_scopes", arguments: {} }]] as const) {
+      const r = await send(11, method, params);
+      expect(r.statusCode).toBe(400);
+      expect(r.json()).toEqual({ jsonrpc: "2.0", error: { code: -32600, message: "Invalid Request: at most 10 messages in one request" }, id: null });
+      expect((await send(10, method, params)).statusCode).toBe(200);
+    }
+    expect((await send(1, "tools/call", { name: "brain_list_scopes", arguments: {} })).statusCode).toBe(429);
+  });
+
   it("an unknown tool is the SDK's own protocol error, not a tool result", async () => {
     const r = await h.rpc("tools/call", { name: "brain_delete", arguments: {} }, h.bearer(e.w.alice));
     expect(JSON.stringify(r.json())).toMatch(/error/);

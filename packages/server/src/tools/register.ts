@@ -8,6 +8,7 @@ import { McpServer, type StandardSchemaWithJSON } from "@modelcontextprotocol/se
 import { ContextRejected } from "../authz/context.js";
 import type { TokenContext } from "../oauth/tokens.js";
 import { brainGet } from "./get.js";
+import { brainListPending } from "./list-pending.js";
 import { brainListScopes } from "./list-scopes.js";
 import { brainPropose } from "./propose.js";
 import { brainReject } from "./reject.js";
@@ -35,6 +36,7 @@ const RUN: Record<ToolName, (d: ToolDeps, t: TokenContext, args: unknown) => Pro
   brain_propose: brainPropose,
   brain_withdraw: brainWithdraw,
   brain_list_scopes: brainListScopes,
+  brain_list_pending: brainListPending,
   brain_reject: brainReject,
 };
 
