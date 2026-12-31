@@ -463,7 +463,6 @@ export function auditCases(a: ServerAdapter, w: World): void {
         await actionsDone(1);
       });
       notBuilt("TC-AUD-001 (d)", "person erase is not built (slice 5); the version delete whose keyring step fails is in erase.ts");
-      notBuilt("TC-AUD-001 version system reject", "version.system_reject is not built (rollback and source removal, slices 4 and 5)");
       notBuilt("TC-AUD-001 factor bind", "factor.bind and the second factor pages are not built (slice 2b)");
       notBuilt("TC-AUD-001 recovery codes issue", "recovery_codes.issue is not built (slice 2b)");
       notBuilt("TC-AUD-001 account recovery", "account.recovery is not built (slice 2b)");

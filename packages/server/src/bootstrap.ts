@@ -113,6 +113,8 @@ export async function createServer(
     /** Test build only: runs once the start-time credential entry step has started (slice 2d); it may throw `KeyServiceUnavailable`. */
     credentialBackfillFault?: () => void;
     wrapHealth?: <H extends { projection?: () => boolean | Promise<boolean> }>(h: H) => H;
+    /** Test build only: the origin of the delete links. The published output takes an https link alone, and a test server is on plain http. */
+    publicOrigin?: string;
     /** The sign-in page's line saying this is a test build. */
     notice?: string;
     /** Sign-in throttle values: only the test entry point passes any (short waits). The release entry point builds from `cfg.signin` alone. */
@@ -279,7 +281,7 @@ export async function createServer(
     clock,
     embedder,
     labels: cfg.labels,
-    publicOrigin: cfg.publicBaseUrl.origin,
+    publicOrigin: extra.publicOrigin ?? cfg.publicBaseUrl.origin,
     ...(projection ? { rebuild: () => projection.ensure() } : {}),
     alarm: (a) => log(`tools: a version was filtered in and then denied (${a.kind}) ${a.versionId}`),
     log,

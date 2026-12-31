@@ -713,7 +713,6 @@ export function declassificationCases(w: World): void {
       });
     });
 
-    notBuilt("TC-LEAK-084 run 4", "SA1 is deleted through the approval page: deletion is not built (slice 5)");
     notBuilt("TC-LEAK-084 run 5", "M is withheld and then erased: deletion and erasure are not built (slice 5)");
 
     it("TC-LEAK-084 run 6: every source of Z is recorded, more than the page shows", { timeout: 120000 }, async () => {

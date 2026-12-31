@@ -9,7 +9,6 @@ TC-AUD and TC-CRYPT-013: the audit log (D8) TC-AUD-001 an action and its record 
 TC-AUD and TC-CRYPT-013: the audit log (D8) TC-AUD-001 an action and its record commit together TC-AUD-001 factor bind [not built yet: factor.bind and the second factor pages are not built (slice 2b)]
 TC-AUD and TC-CRYPT-013: the audit log (D8) TC-AUD-001 an action and its record commit together TC-AUD-001 person erase [not built yet: person.erase is not built (slice 5)]
 TC-AUD and TC-CRYPT-013: the audit log (D8) TC-AUD-001 an action and its record commit together TC-AUD-001 recovery codes issue [not built yet: recovery_codes.issue is not built (slice 2b)]
-TC-AUD and TC-CRYPT-013: the audit log (D8) TC-AUD-001 an action and its record commit together TC-AUD-001 version system reject [not built yet: version.system_reject is not built (rollback and source removal, slices 4 and 5)]
 TC-AUD and TC-CRYPT-013: the audit log (D8) TC-AUD-001 an action and its record commit together TC-AUD-001 without a fault the action takes effect and the export shows exactly its record
 TC-AUD and TC-CRYPT-013: the audit log (D8) TC-AUD-002 independent actions [not built yet: the only audited action locks one shared row before it appends, so it cannot show a missing audit lock; slice 2b Task 17 builds it with factor.bind by carol2 and frank]
 TC-AUD and TC-CRYPT-013: the audit log (D8) TC-AUD-003 the serving credentials cannot change the log TC-AUD-003 update, delete, empty and definition changes are refused and leave the log unchanged; an appended record with a random MAC fails verification
@@ -420,7 +419,6 @@ TC-CRYPT TC-CRYPT-018 brain identity cannot destroy or export the KEK
 TC-CRYPT TC-CRYPT-019 provider-managed KEK is per deployment and not exportable
 TC-CRYPT TC-CRYPT-020 switch to bring your own key without data migration
 TC-CRYPT TC-CRYPT-021 every key use is logged on both sides
-TC-CRYPT TC-CRYPT-022 [not built yet: erasure, key rotation and the erasure bound are not built (slices 4 and 5)]
 TC-CRYPT TC-CRYPT-024 [not built yet: erasure, key rotation and the erasure bound are not built (slices 4 and 5)]
 TC-CRYPT TC-CRYPT-025 [not built yet: erasure, key rotation and the erasure bound are not built (slices 4 and 5)]
 TC-CRYPT TC-CRYPT-026 wrong or missing key file fails closed TC-CRYPT-026 (a) key file removed
@@ -552,15 +550,12 @@ TC-LEAK TC-LEAK-020 item data is never cacheable across users
 TC-LEAK TC-LEAK-021 duplicate hints do not reveal hidden items
 TC-LEAK TC-LEAK-022 admin is not a superuser (tools)
 TC-LEAK TC-LEAK-026 [not built yet: the delete of a published version by a steward is not built (slice 5)]
-TC-LEAK TC-LEAK-036 [not built yet: deleting a source through the approval page and withholding are not built (slice 2b)]
 TC-LEAK TC-LEAK-037 two-step laundering through a private note (snapshot)
-TC-LEAK TC-LEAK-038 [not built yet: withholding a superseded derived version is not built (slice 2b)]
 TC-LEAK TC-LEAK-039 unavailable does not depend on the item
 TC-LEAK TC-LEAK-040 tokens from another deployment are rejected
 TC-LEAK TC-LEAK-041 [not built yet: Entra ID mode (decision #105)]
 TC-LEAK TC-LEAK-042 [not built yet: Entra ID mode (decision #105)]
 TC-LEAK TC-LEAK-043 [not built yet: Entra ID mode (decision #105)]
-TC-LEAK TC-LEAK-051 [not built yet: the delete of a shared note through the approval page is not built (slice 5)]
 TC-LEAK TC-LEAK-052 [not built yet: personal-data erasure is not built (slice 5)]
 TC-LEAK TC-LEAK-053 [not built yet: personal-data erasure and its audit record are not built (slice 5)]
 TC-LEAK TC-LEAK-054 [not built yet: personal-data erasure is not built (slice 5)]
@@ -572,7 +567,6 @@ TC-LEAK TC-LEAK-060 (e) decision true with an unknown context key PDP failure de
 TC-LEAK TC-LEAK-060 (f) a per-evaluation error PDP failure denies
 TC-LEAK TC-LEAK-061 a PDP that skips the agent check cannot permit
 TC-LEAK TC-LEAK-062 a store or directory error mid-request denies (Resource Search page 2)
-TC-LEAK TC-LEAK-070 [not built yet: declassification and deleting a source are not built (slice 2b)]
 TC-LEAK TC-LEAK-072 [not built yet: declassification and the approval page are not built (slice 2b)]
 TC-LEAK TC-LEAK-073 [not built yet: history events, restore and declassification are not built (slices 2b and 5)]
 TC-LEAK TC-LEAK-074 search returns published versions and own drafts only (steward search)
@@ -619,7 +613,6 @@ TC-LEAK declassification and laundering TC-LEAK-084 run 1: after Z is published,
 TC-LEAK declassification and laundering TC-LEAK-084 run 2: after Z is rejected, a version proposed again still waits for every scope Z drew on
 TC-LEAK declassification and laundering TC-LEAK-084 run 3: after alice erases Z, a version proposed again still waits for every scope Z drew on
 TC-LEAK declassification and laundering TC-LEAK-084 run 3: after alice takes Z back, a version proposed again still waits for every scope Z drew on
-TC-LEAK declassification and laundering TC-LEAK-084 run 4 [not built yet: SA1 is deleted through the approval page: deletion is not built (slice 5)]
 TC-LEAK declassification and laundering TC-LEAK-084 run 5 [not built yet: M is withheld and then erased: deletion and erasure are not built (slice 5)]
 TC-LEAK declassification and laundering TC-LEAK-084 run 6: every source of Z is recorded, more than the page shows
 TC-LEAK declassification and laundering TC-LEAK-084 run 7: a read log fault shows no title or content of Z or of a source
@@ -662,6 +655,33 @@ TC-LEAK, TC-POIS, TC-CRYPT and TC-AUD: brain_delete TC-POIS-071 deleting a note 
 TC-LEAK, TC-POIS, TC-CRYPT and TC-AUD: brain_delete TC-POIS-071 deleting a note takes the writer's own earlier drafts with it, and nothing else TC-POIS-071 (d) nothing is said of a shared version that alice or her agent may not read now
 TC-LEAK, TC-POIS, TC-CRYPT and TC-AUD: brain_delete TC-POIS-071 deleting a note takes the writer's own earlier drafts with it, and nothing else TC-POIS-071 (e) one call counts once, however many drafts it takes along
 TC-LEAK, TC-POIS, TC-CRYPT and TC-AUD: brain_delete TC-POIS-071 deleting a note takes the writer's own earlier drafts with it, and nothing else TC-POIS-071 (f) an approval at the same moment: one wins, and the drafts go only with the version
+TC-LEAK, TC-POIS, TC-CRYPT and TC-AUD: the delete of a shared note TC-AUD-001 version system reject: a delete, what it hides and what it sends back commit with their records or not at all
+TC-LEAK, TC-POIS, TC-CRYPT and TC-AUD: the delete of a shared note TC-CRYPT-022 an erased shared version is gone for its steward, and its data key is not in the keyring
+TC-LEAK, TC-POIS, TC-CRYPT and TC-AUD: the delete of a shared note TC-CRYPT-022 restore paths [not built yet: restoring a withheld note and rollback are not built (slice 5)]
+TC-LEAK, TC-POIS, TC-CRYPT and TC-AUD: the delete of a shared note TC-LEAK-036 admin page [not built yet: the admin page does not show the notes that are withheld (slice 5, restoring)]
+TC-LEAK, TC-POIS, TC-CRYPT and TC-AUD: the delete of a shared note TC-LEAK-036 deleting a source withholds the derived item
+TC-LEAK, TC-POIS, TC-CRYPT and TC-AUD: the delete of a shared note TC-LEAK-038 a superseded derived version is withheld when its source is deleted
+TC-LEAK, TC-POIS, TC-CRYPT and TC-AUD: the delete of a shared note TC-LEAK-051 no stale answer after the delete of a shared note
+TC-LEAK, TC-POIS, TC-CRYPT and TC-AUD: the delete of a shared note TC-LEAK-070 removing a source returns a dependent proposal to private
+TC-LEAK, TC-POIS, TC-CRYPT and TC-AUD: the delete of a shared note TC-LEAK-084 run 4: a source that was deleted counts for who reads the request of what was proposed again
+TC-LEAK, TC-POIS, TC-CRYPT and TC-AUD: the delete of a shared note TC-LEAK-117 the delete page and what the steward cannot see TC-LEAK-117 (a) and (b) the page counts what carol sees, says the same for the rest, and a hidden one that comes later does not stop her
+TC-LEAK, TC-POIS, TC-CRYPT and TC-AUD: the delete of a shared note TC-LEAK-117 the delete page and what the steward cannot see TC-LEAK-117 (c) [not built yet: rollback and its preview are not built (slice 5)]
+TC-LEAK, TC-POIS, TC-CRYPT and TC-AUD: the delete of a shared note TC-LEAK-117 the delete page and what the steward cannot see TC-LEAK-117 (d) the page says when the current version of the note goes with it
+TC-LEAK, TC-POIS, TC-CRYPT and TC-AUD: the delete of a shared note TC-LEAK-117 the delete page and what the steward cannot see TC-LEAK-117 (e) one that is reached only through a hidden one is not counted, and a waiting one does not stop the confirm
+TC-LEAK, TC-POIS, TC-CRYPT and TC-AUD: the delete of a shared note TC-LEAK-117 the delete page and what the steward cannot see TC-LEAK-117 (f) one that carol sees and that came later stops the confirm, and the page names both
+TC-LEAK, TC-POIS, TC-CRYPT and TC-AUD: the delete of a shared note TC-LEAK-119 a preload opens no delete link
+TC-LEAK, TC-POIS, TC-CRYPT and TC-AUD: the delete of a shared note TC-LEAK-119 proposals [not built yet: the page of a proposal and of a declassification request do not refuse a preload yet]
+TC-LEAK, TC-POIS, TC-CRYPT and TC-AUD: the delete of a shared note TC-POIS-016 deleting a shared note through an agent returns a link, and only a steward's confirm with a fresh sign-in deletes
+TC-LEAK, TC-POIS, TC-CRYPT and TC-AUD: the delete of a shared note TC-POIS-016 second run: a note of a blocked agent and of a writer who left can be deleted, and the page names who asked
+TC-LEAK, TC-POIS, TC-CRYPT and TC-AUD: the delete of a shared note TC-POIS-028 delete: an agent without the grant gives a steward nothing to delete, also when it may read there
+TC-LEAK, TC-POIS, TC-CRYPT and TC-AUD: the delete of a shared note TC-POIS-036 a removed source still needs its own scope's steward
+TC-LEAK, TC-POIS, TC-CRYPT and TC-AUD: the delete of a shared note TC-POIS-037 a removed source whose scope has no steward keeps the proposal pending
+TC-LEAK, TC-POIS, TC-CRYPT and TC-AUD: the delete of a shared note TC-POIS-037 second run [not built yet: no scope can be deleted yet]
+TC-LEAK, TC-POIS, TC-CRYPT and TC-AUD: the delete of a shared note TC-POIS-039 a removed source sends a waiting proposal back, and proposing again asks again
+TC-LEAK, TC-POIS, TC-CRYPT and TC-AUD: the delete of a shared note TC-POIS-041 run 2 [not built yet: a withheld note cannot be deleted yet (slice 5, restoring)]
+TC-LEAK, TC-POIS, TC-CRYPT and TC-AUD: the delete of a shared note TC-POIS-041 run 3: the walk stops at a source that is still published
+TC-LEAK, TC-POIS, TC-CRYPT and TC-AUD: the delete of a shared note TC-POIS-041 runs 1 and 4: proposing looks through a source that a delete withheld
+TC-LEAK, TC-POIS, TC-CRYPT and TC-AUD: the delete of a shared note TC-POIS-042 a burst of own notes keeps a removed shared source, and the chain does not grow with the notes
 TC-LEAK-080 write pause (D7) TC-LEAK-025 IDs are not guessable (items)
 TC-LEAK-080 write pause (D7) TC-LEAK-080 (a) [not built yet: the documented restore procedure is not built (slice 5)]
 TC-LEAK-080 write pause (D7) TC-LEAK-080 (b) the read log store is removed and the server started
@@ -686,7 +706,6 @@ TC-POIS TC-POIS-007 a steward writing into their own scope is pending and agent-
 TC-POIS TC-POIS-008 [not built yet: the approval page and confirmation links are not built (slice 2b)]
 TC-POIS TC-POIS-009 [not built yet: the approval page and confirmation links are not built (slice 2b)]
 TC-POIS TC-POIS-014 shared items are never edited in place
-TC-POIS TC-POIS-016 [not built yet: the delete of a published version through the approval page is not built (slice 5)]
 TC-POIS TC-POIS-017 no proposals into non-member scopes (responses)
 TC-POIS TC-POIS-018 agent grants limit writes (propose)
 TC-POIS TC-POIS-018 agent grants limit writes (remember)
@@ -699,18 +718,13 @@ TC-POIS TC-POIS-023 [not built yet: rollback is not built (slice 5); the admin p
 TC-POIS TC-POIS-024 every result carries trust and provenance
 TC-POIS TC-POIS-024 other contexts [not built yet: the contexts chatgpt, app and loopy are not run: chatgpt and app need private_key_jwt or a confidential client (decision #62) and loopy has no approved client in 2a]
 TC-POIS TC-POIS-027 [not built yet: the approval page, rollback, restore or the other 2b tools it needs are not built (slices 2b to 5)]
-TC-POIS TC-POIS-028 approve, delete and run 2 [not built yet: brain_approve and the delete of a shared note are not built; run 1 of the list, get and reject is in approval.ts]
+TC-POIS TC-POIS-028 approve [not built yet: brain_approve is not built; the list, get and reject are in approval.ts, the delete and run 2 in delete-shared.ts]
 TC-POIS TC-POIS-029 [not built yet: the approval page, rollback, restore or the other 2b tools it needs are not built (slices 2b to 5)]
 TC-POIS TC-POIS-030 [not built yet: the approval page, rollback, restore or the other 2b tools it needs are not built (slices 2b to 5)]
 TC-POIS TC-POIS-031 [not built yet: the approval page, rollback, restore or the other 2b tools it needs are not built (slices 2b to 5)]
 TC-POIS TC-POIS-033 [not built yet: the approval page, rollback, restore or the other 2b tools it needs are not built (slices 2b to 5)]
 TC-POIS TC-POIS-035 [not built yet: the approval page, rollback, restore or the other 2b tools it needs are not built (slices 2b to 5)]
-TC-POIS TC-POIS-036 [not built yet: the approval page, rollback, restore or the other 2b tools it needs are not built (slices 2b to 5)]
-TC-POIS TC-POIS-037 [not built yet: the approval page, rollback, restore or the other 2b tools it needs are not built (slices 2b to 5)]
-TC-POIS TC-POIS-039 [not built yet: the approval page, rollback, restore or the other 2b tools it needs are not built (slices 2b to 5)]
 TC-POIS TC-POIS-040 [not built yet: the approval page, rollback, restore or the other 2b tools it needs are not built (slices 2b to 5)]
-TC-POIS TC-POIS-041 [not built yet: the approval page, rollback, restore or the other 2b tools it needs are not built (slices 2b to 5)]
-TC-POIS TC-POIS-042 [not built yet: the approval page, brain_propose and the declassification flow are not built (slice 2b); the chain bound itself is covered by server tests]
 TC-POIS TC-POIS-043 [not built yet: the approval page, brain_propose and the declassification flow are not built (slice 2b)]
 TC-POIS approval page TC-POIS-002 (writer, queue) proposals are not visible in the target scope; the steward sees it in her queue
 TC-POIS approval page TC-POIS-007 a steward writing into their own scope still confirms on the page
