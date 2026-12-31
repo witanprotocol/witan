@@ -42,13 +42,13 @@ alter table search.entries set (
   toast.autovacuum_vacuum_threshold = 0, toast.autovacuum_vacuum_scale_factor = 0, toast.vacuum_index_cleanup = on
 );
 
--- When `witan maintain` last proved that both databases were clean. Class M (a time); owner role only, no grant.
+-- The start of the last `witan maintain` that proved both databases clean: what was deleted later can still be there. Class M (a time); owner role only, no grant.
 create table storage_maintenance (
   singleton boolean primary key default true check (singleton),
   proven_at timestamptz not null
 );
 revoke all on storage_maintenance from public;
-comment on table storage_maintenance is 'class M: the time of the last witan maintain that proved its result; owner role only';
+comment on table storage_maintenance is 'class M: the start of the last witan maintain that proved its result; owner role only';
 
 -- Down Migration
 drop table storage_maintenance;

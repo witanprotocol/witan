@@ -221,9 +221,9 @@ Witan erases by destroying a key. A backup of the keyring still holds that key, 
 
 ### Clearing the database files: `witan maintain` (REQ-CRYPT-056)
 
-When PostgreSQL deletes a row, the bytes stay in its files until they are written over. That is true for a key that Witan destroys, for example a signing key that was replaced, and for the words that leave the search index when a note is replaced. PostgreSQL's own clean-up (autovacuum) runs often on these tables, but it can leave such bytes in a page. `witan maintain` writes the tables again without them: the keys, the search index, and the planner statistics of both databases. It then checks each one. Exit status 0 means that this was proven for every table.
+When PostgreSQL deletes a row, the bytes stay in its files until they are written over. That is true for a key that Witan destroys, for example a signing key that was replaced, and for the words that leave the search index when it is built again. PostgreSQL's own clean-up (autovacuum) runs often on these tables, but it can leave such bytes in a page. `witan maintain` writes the tables again without them: the keys, the search index, and the planner statistics of both databases. It then checks each one. Exit status 0 means that this was proven for every table.
 
-Run it **at least once a week**, after a backup. It runs in the `backup` service, needs no setting of its own, and the server keeps running:
+Run it **at least once a week**, after a backup. Run it once after each upgrade too. It runs in the `backup` service, needs no setting of its own, and the server keeps running:
 
 ```sh
 docker compose -f deploy/compose/compose.yaml run --rm --no-deps -T backup witan maintain
@@ -235,11 +235,25 @@ A line for `cron`, an hour after the backup of the same night:
 15 4 * * 0 cd /srv/witan && COMPOSE_PROJECT_NAME=compose docker compose -f deploy/compose/compose.yaml run --rm --no-deps -T backup witan maintain
 ```
 
-- **It never runs beside a backup, a load, a restore or a second `witan maintain`.** It says which one is running and exits with 1. If your backup takes longer than an hour, leave more time.
-- **What waits.** While a table is written again, nobody can read or write it: search, opening a note, saving a note and signing in wait. On a laptop, with rows made for the test, 500,000 keys (106 MB) took half a second and a search index of 100,000 notes (680 MB) took 3 seconds. Your times depend on your disk and your notes; each run prints its own. Choose a quiet hour.
-- **Disk space.** It needs free space for a second copy of the largest of these tables.
-- **When a table is in use.** It waits 2 seconds for a table, lets the others go on, and tries 5 times. A transaction that stays open (a monitoring tool, a `pg_dump` of your own), a replication slot or a standby with `hot_standby_feedback` can stop it. It then prints "not clean", the table, who has it and what to do, and exits with 1. The other tables are done. Run it again.
+- **It never runs beside a backup, a load, a restore or a second `witan maintain`.** It says what is in the way and exits with 1. If your backup takes longer than an hour, leave more time.
+- **What waits.** While a table is written again, nobody can read or write it: search, opening a note, saving a note and signing in wait. On a laptop, with rows made for the test, 500,000 keys (106 MB) took half a second and a search index of 100,000 notes (680 MB) took 3 seconds. Your times depend on your disk and your notes; each run prints its own. The server gives up on a statement after 10 seconds, so when a table takes longer than that, requests fail and do not only wait. Choose a quiet hour.
+- **Disk space.** The disk of the database needs room for **two copies of the largest of these tables, and some reserve**: the new table, and its copy in the write-ahead log. It also writes about as much to the write-ahead log as the tables with keys are large. Before it starts, it prints the largest table and the space it needs. It cannot see how much is free, so compare the number with your disk (`docker compose -f deploy/compose/compose.yaml exec db df -h /var/lib/postgresql`). **A full disk stops the database**, and it may not start again until you give it more room.
+- **When a table is in use.** It waits 2 seconds for a table, lets the others go on, and tries 5 times. A transaction that stays open (a monitoring tool, a `pg_dump` of your own), a replication slot or a standby with `hot_standby_feedback` can stop it. It then prints "not clean", the table, who has it and what to do, and exits with 1. The other tables are done. Do what it says, then run it again.
 - **The rights** are those of the rewrite of the planner statistics (see "The rights it needs" further down). The shipped compose file has them.
+
+**A file that no table owns.** When PostgreSQL is killed while it writes a table again (a power cut, the memory limit, a full disk), it leaves the half-written copy on the disk. No table uses that file and nothing removes it, so a key that is deleted later stays readable in it. At its end `witan maintain` looks for such files. When it finds one it prints the folder and the names, for example `18325 in base/16385`, and exits with 1, also at the next run, until the file is gone. There are two ways:
+
+- **A backup, and a load into a new volume** (see "Loading a backup"). Then destroy the old volume.
+- **Delete it by hand.** First run `witan maintain` once more. Only a name that it prints again is such a file. Make a backup. Stop the server and then the database (`docker compose -f deploy/compose/compose.yaml stop witan`, then `stop db`), so that the database has ended in the normal way. Delete the file and its parts, with the folder and the name that were printed:
+
+  ```sh
+  docker compose -f deploy/compose/compose.yaml run --rm --no-deps -T --entrypoint sh db -c \
+    'cd "$PGDATA/base/16385" && rm -f 18325 18325.* 18325_*'
+  ```
+
+  Start both again with `up -d --wait` and run `witan maintain`. Never use `18325*`: it also matches the files of other tables.
+
+An owner role that is no superuser needs `GRANT EXECUTE ON FUNCTION pg_ls_dir(text, boolean, boolean), pg_stat_file(text, boolean) TO <role>` in both databases for this check. Without it, the command prints a note and does not look.
 
 **What it does not reach.** Treat each of these as a keyring backup, under the same bound (see above):
 
@@ -247,8 +261,9 @@ A line for `cron`, an hour after the backup of the same night:
 - **Copies:** replicas (they clear their files when they have followed the log), snapshots and copies of the volume, database dumps, and the backups of Witan until their date.
 - **The disk itself.** The old files are deleted, not overwritten. Their blocks stay readable to somebody with the raw disk until something else uses them. Use an encrypted disk.
 - **Memory** of the database and of the host.
+- **Earlier names of groups and places, and earlier details of an account that still exists.** They are sealed, but somebody with the key file and the disk could open them.
 
-The time of the last run that proved everything is in the table `storage_maintenance` of the item store. The server does not warn yet when a run is late, so watch the exit status.
+The start of the last run that proved everything is in the table `storage_maintenance` of the item store. What is deleted while it runs is cleared by the next run. The server does not warn yet when a run is late, so watch the exit status.
 
 ### Loading a backup
 

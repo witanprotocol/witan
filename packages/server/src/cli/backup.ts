@@ -37,6 +37,15 @@ function parseArgs(argv: readonly string[]): number | null {
   return hours >= 1 && hours <= 720 ? hours : null;
 }
 
+/** The configuration, or a `BackupError` that names the wrong setting. */
+export function validConfig(read: () => Config): Config {
+  try {
+    return read();
+  } catch (e) {
+    throw new BackupError(`the configuration is not valid: ${e instanceof Error ? e.message : "error"}`);
+  }
+}
+
 /** What went wrong, in words that hold no value of the configuration, the database or a file. */
 export function reasonOf(e: unknown): string {
   if (e instanceof BackupError || e instanceof StartupRefusal) return e.message;
@@ -108,12 +117,7 @@ export async function runBackupCli(argv: readonly string[], deps: BackupDeps): P
 /** Writes the two files, and names the unfinished files of an earlier run it could not delete. */
 async function writePair(dir: string, boundDays: number, deps: BackupDeps): Promise<string[]> {
   const recipient = parseRecipient(deps.env["WITAN_BACKUP_RECIPIENT"]);
-  let cfg: Config;
-  try {
-    cfg = deps.cfg();
-  } catch (e) {
-    throw new BackupError(`the configuration is not valid: ${e instanceof Error ? e.message : "error"}`);
-  }
+  const cfg = validConfig(deps.cfg);
   const { macKey, kekId } = readBackupKey(cfg.kekFile);
   const keys = { recipient, macKey };
   const start = deps.startTool ?? startTool;

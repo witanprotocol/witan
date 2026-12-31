@@ -6,10 +6,10 @@ import { takeBackupLock } from "../backup/lock.js";
 import { BackupError } from "../backup/seal.js";
 import { systemClock, type Clock } from "../clock.js";
 import { loadConfig, type Config } from "../config.js";
-import { moveWalOn, rewriteProven, rewriteRightsMissing, STATISTICS_CATALOGS, type ProvenRewriteOptions } from "../upgrade/physical.js";
+import { filesWithoutOwner, moveWalOn, relationSizes, RewriteConnectionLost, rewriteProven, rewriteRightsMissing, STATISTICS_CATALOGS, type ProvenRewriteOptions } from "../upgrade/physical.js";
 import { exitAfterFlush } from "../util/exit.js";
 import { EXIT } from "./audit.js";
-import { reasonOf } from "./backup.js";
+import { reasonOf, validConfig } from "./backup.js";
 
 /**
  * The tables of the item store whose deleted rows can still be read: the search index holds words, and the read audit is sealed under a key that outlives a
@@ -22,12 +22,26 @@ const KEYRING_ALSO = ["record_floors"];
 export const ITEM_SCHEMAS = ["public", "search", "readlog"];
 
 export interface MaintainDeps {
-  cfg: Pick<Config, "databaseUrl" | "keyringDatabaseUrl">;
+  /** Read after the arguments, and a wrong setting is named. */
+  cfg: () => Config;
   clock: Clock;
   out: (m: string) => void;
   err: (m: string) => void;
   /** Tests pass short times. */
   rewrite?: Partial<ProvenRewriteOptions>;
+  /** Tests pass a short one: the time between the two looks for files that no table owns. */
+  looksApartMs?: number;
+}
+
+const MB = 1024 * 1024;
+const inMb = (bytes: number): string => `${String(Math.ceil(bytes / MB))} MB`;
+/** On top of the calculated space: sorting for the indexes, and what the server writes meanwhile. */
+const RESERVE_BYTES = 256 * MB;
+
+/** The free space a run needs: the copy of the largest table, and the write-ahead log, which gets a copy of every logged table and may be freed only at the end. */
+export function spaceNeeded(sizes: ReadonlyArray<{ bytes: number; logged: boolean }>): number {
+  const largest = Math.max(0, ...sizes.map((s) => s.bytes));
+  return largest + Math.max(largest, sizes.reduce((n, s) => n + (s.logged ? s.bytes : 0), 0)) + RESERVE_BYTES;
 }
 
 /** Every keyring table that holds a key, a MAC or another sealed value, from the catalog, and the few others that are cleaned too. */
@@ -65,7 +79,18 @@ export async function runMaintainCli(argv: readonly string[], deps: MaintainDeps
     return EXIT.usage;
   }
   const o: ProvenRewriteOptions = { lockTimeoutMs: 2_000, attempts: 5, pauseMs: 2_000, ...deps.rewrite };
-  const lock = await takeBackupLock(deps.cfg.databaseUrl, "witan-maintain");
+  const cfg = validConfig(deps.cfg);
+  const lock = await takeBackupLock(cfg.databaseUrl, "witan-maintain");
+  // Taken after the locks and before the first table: a value that is deleted later can be in a table that was already written again.
+  const started = deps.clock.now();
+  /** The locks end with their connection, and then a backup or a restore can run beside this. */
+  const stillLocked = async (): Promise<void> => {
+    try {
+      await lock.query("select 1");
+    } catch {
+      throw new BackupError("the connection that keeps a backup and a restore away ended. Look in the log of the database, then run this again");
+    }
+  };
   const pools: pg.Pool[] = [];
   const open = (connectionString: string): pg.Pool => {
     const p = new pg.Pool({ connectionString, max: 2, connectionTimeoutMillis: 10_000, application_name: "witan-maintain" });
@@ -74,8 +99,8 @@ export async function runMaintainCli(argv: readonly string[], deps: MaintainDeps
     return p;
   };
   try {
-    const items = open(deps.cfg.databaseUrl);
-    const keyring = open(deps.cfg.keyringDatabaseUrl);
+    const items = open(cfg.databaseUrl);
+    const keyring = open(cfg.keyringDatabaseUrl);
     if ((await items.query<{ ok: boolean }>("select to_regclass('public.storage_maintenance') is not null as ok")).rows[0]?.ok !== true) {
       throw new BackupError("this database has not been upgraded to this release. Start the server of this release once, then run this again");
     }
@@ -94,28 +119,50 @@ export async function runMaintainCli(argv: readonly string[], deps: MaintainDeps
       }
     }
 
-    const unproven: string[] = [];
+    const sizes = (await Promise.all(stores.map((t) => relationSizes(t.db, [...t.tables, ...STATISTICS_CATALOGS])))).flat();
+    const largest = sizes.reduce((a, b) => (b.bytes > a.bytes ? b : a));
+    deps.out(`the largest table is ${largest.name} with ${inMb(largest.bytes)}. This needs about ${inMb(spaceNeeded(sizes))} of free space on the disk of the database`);
+
+    let clean = true;
+    // Printed at once, so that an error later in the run hides nothing.
+    const notClean = (why: string): void => {
+      clean = false;
+      deps.err(`not clean: ${why}`);
+    };
     for (const s of stores) {
-      const started = performance.now();
+      const since = performance.now();
+      let failed = false;
+      const unproven = (why: string): void => {
+        failed = true;
+        notClean(`${s.name}: ${why}`);
+      };
       // The statistics last: what ANALYZE wrote before a table was cleaned goes with them.
-      const failed = await rewriteProven(s.db, [...s.tables, ...STATISTICS_CATALOGS], o);
-      unproven.push(...failed.map((f) => `${s.name}: ${f}`));
-      if (failed.length === 0) deps.out(`${s.name}: ${s.tables.length === 1 ? "1 table" : `${String(s.tables.length)} tables`} and the planner statistics written again, in ${((performance.now() - started) / 1000).toFixed(1)} s`);
+      try {
+        await rewriteProven(s.db, [...s.tables, ...STATISTICS_CATALOGS], o, { before: stillLocked, unproven });
+      } catch (e) {
+        throw e instanceof RewriteConnectionLost ? new BackupError(`${s.name}: ${e.message}`) : e;
+      }
+      if (!failed) deps.out(`${s.name}: ${s.tables.length === 1 ? "1 table" : `${String(s.tables.length)} tables`} and the planner statistics written again, in ${((performance.now() - since) / 1000).toFixed(1)} s`);
     }
     // One PostgreSQL server has one WAL for all its databases.
-    const servers = new Map(stores.map((s, i) => [new URL([deps.cfg.keyringDatabaseUrl, deps.cfg.databaseUrl][i] as string).host, s]));
+    const servers = new Map(stores.map((s, i) => [new URL([cfg.keyringDatabaseUrl, cfg.databaseUrl][i] as string).host, s]));
     for (const s of servers.values()) {
       if (!(await moveWalOn(s.db))) deps.err(`note: the owner role of the ${s.name} database may not switch the write-ahead log, so its current file can hold deleted rows for longer (docs/operators.md)`);
     }
-    if (unproven.length > 0) {
-      for (const u of unproven) deps.err(`not clean: ${u}`);
+    for (const s of stores) {
+      const left = await filesWithoutOwner(s.db, deps.looksApartMs ?? 5_000);
+      if (left === null) deps.err(`note: the owner role of the ${s.name} database may not list the database folder, so a file that a crash left behind is not noticed (docs/operators.md)`);
+      for (const f of left ?? []) {
+        notClean(`${s.name}: no table owns ${f.files.length === 1 ? "the file" : "the files"} ${f.files.join(", ")} in ${f.folder}. PostgreSQL leaves such a file when it is killed while it writes a table, and it can hold deleted keys. It stays until you remove it: see "A file that no table owns" in docs/operators.md`);
+      }
+    }
+    if (!clean) {
       deps.err("maintain failed: deleted values can still be in the database files");
       return EXIT.failed;
     }
-    // The lock ends with its connection: without it a restore could have run beside this.
-    await lock.query("select 1");
-    await items.query("insert into storage_maintenance (proven_at) values ($1) on conflict (singleton) do update set proven_at = excluded.proven_at", [deps.clock.now()]);
-    deps.out("done: no deleted key, note text or search word is left in the tables, indexes and planner statistics of the databases");
+    await stillLocked();
+    await items.query("insert into storage_maintenance (proven_at) values ($1) on conflict (singleton) do update set proven_at = excluded.proven_at", [started]);
+    deps.out(`done: no key, note text or search word that was deleted before ${started.toISOString()} is left in the tables, indexes and planner statistics of the databases`);
     return EXIT.ok;
   } finally {
     await Promise.all(pools.map((p) => p.end().catch(() => undefined)));
@@ -125,7 +172,7 @@ export async function runMaintainCli(argv: readonly string[], deps: MaintainDeps
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   Promise.resolve()
-    .then(() => runMaintainCli(process.argv.slice(2), { cfg: loadConfig(process.env), clock: systemClock, out: (m) => console.log(m), err: (m) => console.error(m) }))
+    .then(() => runMaintainCli(process.argv.slice(2), { cfg: () => loadConfig(process.env), clock: systemClock, out: (m) => console.log(m), err: (m) => console.error(m) }))
     .then((code) => exitAfterFlush(code))
     .catch((e: unknown) => {
       console.error(`maintain failed: ${reasonOf(e)}`);
