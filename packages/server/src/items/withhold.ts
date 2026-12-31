@@ -86,19 +86,22 @@ export async function eraseSharedVersion(deps: EraseDeps, input: EraseSharedInpu
     throw e;
   }
   if ("refused" in done) return { kind: "refused", why: done.refused };
+  let finished = true;
   try {
     await deps.audit.afterCommit(done.head);
     const { report, pool } = deps.transition;
     await finishErase({ ...deps, pool, ...(report ? { report } : {}) }, done.actionId);
-    return { kind: "erased", finished: true };
   } catch (e) {
     // The note is gone for everybody. The resumer destroys the key.
     deps.log?.(`delete of a shared note: the last step is still to be done: ${failureClass(e)}`);
-    return { kind: "erased", finished: false };
+    finished = false;
   }
+  // The other notes come after the key of this one. What a stop leaves here the sweep removes.
+  await done.removeOldWraps?.().catch(() => undefined);
+  return { kind: "erased", finished };
 }
 
-type Attempt = { refused: "link" | "not_fresh" | "changed" } | { actionId: ActionId; head: AppendedHead };
+type Attempt = { refused: "link" | "not_fresh" | "changed" } | { actionId: ActionId; head: AppendedHead; removeOldWraps: (() => Promise<void>) | undefined };
 
 async function eraseAndWithhold(deps: EraseDeps, input: EraseSharedInput, size: CascadeSize): Promise<Attempt> {
   const { session, versionId, link } = input;
@@ -146,7 +149,7 @@ async function eraseAndWithhold(deps: EraseDeps, input: EraseSharedInput, size: 
         },
       },
     );
-    return result.kind === "done" && head ? { actionId, head } : { refused };
+    return result.kind === "done" && head ? { actionId, head, removeOldWraps: result.removeOldWraps } : { refused };
   } catch (e) {
     if (e instanceof Refused) return { refused: e.why };
     throw e;

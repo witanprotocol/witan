@@ -48,7 +48,11 @@ export async function eraseVersion(deps: EraseDeps, input: EraseInput): Promise<
   if (!committed) return { kind: "hidden" };
   await deps.audit.afterCommit(committed.head);
   const { report, pool } = deps.transition;
-  await finishErase({ ...deps, pool, ...(report ? { report } : {}) }, committed.actionId);
+  try {
+    await finishErase({ ...deps, pool, ...(report ? { report } : {}) }, committed.actionId);
+  } finally {
+    await committed.removeOldWraps?.();
+  }
   return { kind: "erased", drafts: committed.drafts, sharedRemains: committed.sharedRemains };
 }
 
@@ -57,7 +61,7 @@ interface EraseInput {
   caller: RequestCtx;
 }
 
-async function eraseInItemStore(deps: EraseDeps, { versionId, caller }: EraseInput): Promise<{ actionId: string; head: AppendedHead; drafts: number; sharedRemains: boolean } | null> {
+async function eraseInItemStore(deps: EraseDeps, { versionId, caller }: EraseInput): Promise<{ actionId: string; head: AppendedHead; drafts: number; sharedRemains: boolean; removeOldWraps: (() => Promise<void>) | undefined } | null> {
   const floorRead = await deps.audit.beginFloor();
   const actionId = deps.audit.newActionId();
   let head: AppendedHead | undefined;
@@ -108,7 +112,7 @@ async function eraseInItemStore(deps: EraseDeps, { versionId, caller }: EraseInp
       },
     },
   );
-  return result.kind === "done" && head ? { actionId, head, drafts: rows.length - 1, sharedRemains } : null;
+  return result.kind === "done" && head ? { actionId, head, drafts: rows.length - 1, sharedRemains, removeOldWraps: result.removeOldWraps } : null;
 }
 
 export interface FinishDeps {

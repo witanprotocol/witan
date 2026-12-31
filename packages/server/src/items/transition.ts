@@ -7,7 +7,7 @@
 //   2. the caller's `decide` re-checks everything it needs against the locked row and names the state the version moves to (or declines);
 //   3. the data key is opened through the wrap of the locked row's values and wrapped for the new state (`ensureWrap`: added or refreshed);
 //   4. the caller's `apply` makes the item-store change (state, events, projection, read log, audit, notices) on the same transaction;
-//   5. commit; then `removeWrapIfUntouched` for the old wrap.
+//   5. commit; then `removeWrapIfUntouched` for the old wrap. An erase gets that step back to run itself, after the key of the erased version is destroyed.
 // A failure at any step removes nothing: a rolled-back or half-finished transition leaves a wrap that the stale-wrap sweep resolves once the item
 // store shows the outcome. The word for deleting by data key is deliberately absent from this file (an import-scan test checks).
 import type { Pool, PoolClient } from "pg";
@@ -56,7 +56,10 @@ export interface TransitionDeps {
 
 export interface TransitionSpec {
   versionId: string;
-  /** `false` for an erase: the version gets no wrap for its new state, and its data key is never opened. What destroys the key runs after the commit (`erase.ts`). */
+  /**
+   * `false` for an erase: the version gets no wrap for its new state, and its data key is never opened. What destroys the key runs after the commit (`erase.ts`), and
+   * before the old wraps of the other versions go, of which there can be thousands: the caller runs `removeOldWraps` of the result for those.
+   */
   rewrap?: false;
   /** Transaction-local settings (`set_config(name, value, true)`), for the row-level security of the acting person. */
   settings?: Readonly<Record<string, string>>;
@@ -80,7 +83,7 @@ export interface TransitionApplyCtx {
 }
 
 /** `stale`: no such row, or the caller's re-check declined. Nothing changed in either database. */
-export type TransitionResult = { kind: "done" } | { kind: "stale" };
+export type TransitionResult = { kind: "done"; removeOldWraps?: () => Promise<void> } | { kind: "stale" };
 
 /** The transition ran past its bound and was rolled back. The version is unchanged; a wrap it added is resolved by the sweep. */
 export class TransitionTimedOut extends Error {
@@ -146,9 +149,13 @@ export async function transitionVersion(deps: TransitionDeps, spec: TransitionSp
     await client.query("commit");
     committed = true;
     await deps.step?.("after_state_commit");
-    await deps.step?.("before_old_wrap_removal");
-    // Removal is best effort: a failure, or a wrap touched since this transition read it, is left to the sweep.
-    for (const o of [rewrapped, ...others]) if (o) await deps.ring.removeWrapIfUntouched(o.old.wrapId, o.old.createdAtText).catch(() => false);
+    const removeOldWraps = async (): Promise<void> => {
+      await deps.step?.("before_old_wrap_removal");
+      // Removal is best effort: a failure, or a wrap touched since this transition read it, is left to the sweep.
+      for (const o of [rewrapped, ...others]) if (o) await deps.ring.removeWrapIfUntouched(o.old.wrapId, o.old.createdAtText).catch(() => false);
+    };
+    if (spec.rewrap === false) return { kind: "done", removeOldWraps };
+    await removeOldWraps();
     return { kind: "done" };
   } catch (e) {
     if (!committed) {

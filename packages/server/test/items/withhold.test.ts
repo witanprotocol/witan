@@ -283,6 +283,17 @@ describe("deleting a shared version (T8)", () => {
       expect(waiting).toHaveLength(1000);
     }, 300_000);
 
+    // The way around that the operators' guide gives for a chain that is too long.
+    it("after a note halfway along a chain is deleted, the delete of the first one has only the first half to hide", async () => {
+      const chain = [await shared("Note 0")];
+      for (let i = 1; i < 6; i++) chain.push(await builtOn(await shared(`Note ${i}`), chain[i - 1] as string));
+      expect(await affected(chain[0] as string)).toMatchObject({ hidden: 5 });
+      expect(await remove(chain[3] as string)).toEqual(DONE);
+      expect(await affected(chain[0] as string)).toMatchObject({ hidden: 2 });
+      expect(await remove(chain[0] as string)).toEqual(DONE);
+      expect(await Promise.all(chain.map(status))).toEqual(["erased", "withheld", "withheld", "erased", "withheld", "withheld"]);
+    });
+
     it("past the limit nothing changed, the link still works, and only the operator's log has the number", async () => {
       const v = await shared("Root");
       const d = await builtOn(await shared("Built on it"), v);
@@ -327,6 +338,27 @@ describe("deleting a shared version (T8)", () => {
       expect([tries, await status(v), await status(d)]).toEqual([2, "erased", "withheld"]);
       expect(a.logs).toEqual([]);
     });
+  });
+
+  it("the key of the deleted note is destroyed before the old wraps of the notes that go back are removed", async () => {
+    const v = await shared("Root");
+    const back = [await builtOn(await a.proposal(), v), await builtOn(await a.proposal(), v)];
+    const calls: string[] = [];
+    const ring: EraseDeps["ring"] = new Proxy(a.e.ring, {
+      get: (t, k) => {
+        const member: unknown = Reflect.get(t, k);
+        if (typeof member !== "function") return member;
+        return (...x: unknown[]) => {
+          if (k === "eraseDataKey" || k === "removeWrapIfUntouched") calls.push(k);
+          return (member as (...y: unknown[]) => unknown).apply(t, x);
+        };
+      },
+    });
+    expect(await remove(v, { over: { ring } })).toEqual(DONE);
+    expect(calls).toEqual(["eraseDataKey", "removeWrapIfUntouched", "removeWrapIfUntouched"]);
+    const wraps = "select 1 from item_data_keys where dek_id = any ($1)";
+    const deks = (await pool().query<{ dek_id: string }>("select dek_id from item_versions where id = any ($1)", [back])).rows.map((r) => r.dek_id);
+    expect((await a.e.kr.query(wraps, [deks])).rowCount).toBe(2);
   });
 
   it("a stop after the item store committed: the note is gone, the caller is told so, and the resumer destroys the key", async () => {
