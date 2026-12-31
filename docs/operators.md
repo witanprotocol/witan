@@ -244,7 +244,7 @@ A line for `cron`, an hour after the backup of the same night:
 **A file that no table owns.** When PostgreSQL is killed while it writes a table again (a power cut, the memory limit, a full disk), it leaves the half-written copy on the disk. No table uses that file and nothing removes it, so a key that is deleted later stays readable in it. At its end `witan maintain` looks for such files. When it finds one it prints the folder and the names, for example `18325 in base/16385`, and exits with 1, also at the next run, until the file is gone. There are two ways:
 
 - **A backup, and a load into a new volume** (see "Loading a backup"). Then destroy the old volume.
-- **Delete it by hand.** First run `witan maintain` once more. Only a name that it prints again is such a file. Make a backup. Stop the server and then the database (`docker compose -f deploy/compose/compose.yaml stop witan`, then `stop db`), so that the database has ended in the normal way. Delete the file and its parts, with the folder and the name that were printed:
+- **Delete it by hand.** Make a backup. Stop the server (`docker compose -f deploy/compose/compose.yaml stop witan`) and end every other session in the database, such as a tool of your own or an index that is being built. Then run `witan maintain` once more, and **delete only what this run prints**: while another session is still making a table, the file of that table looks the same. Stop the database too (`stop db`), so that it has ended in the normal way. Delete the file and its parts, with the folder and the name that were printed:
 
   ```sh
   docker compose -f deploy/compose/compose.yaml run --rm --no-deps -T --entrypoint sh db -c \
@@ -261,7 +261,8 @@ An owner role that is no superuser needs `GRANT EXECUTE ON FUNCTION pg_ls_dir(te
 - **Copies:** replicas (they clear their files when they have followed the log), snapshots and copies of the volume, database dumps, and the backups of Witan until their date.
 - **The disk itself.** The old files are deleted, not overwritten. Their blocks stay readable to somebody with the raw disk until something else uses them. Use an encrypted disk.
 - **Memory** of the database and of the host.
-- **Earlier names of groups and places, and earlier details of an account that still exists.** They are sealed, but somebody with the key file and the disk could open them.
+
+**Earlier names of groups and places, and earlier details of an account that still exists,** can stay in the database files themselves, without a date by which they are gone. They are sealed, but somebody with the key file and the disk could open them.
 
 The start of the last run that proved everything is in the table `storage_maintenance` of the item store. What is deleted while it runs is cleared by the next run. The server does not warn yet when a run is late, so watch the exit status.
 
