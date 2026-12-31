@@ -11,7 +11,7 @@ import type { TokenContext } from "../oauth/tokens.js";
 import { InvalidCursor, openCursor, sealCursor, type PendingListBinding, type Position } from "../search/cursor.js";
 import { INVALID_INPUT, UNAVAILABLE, success, type ToolOutcome } from "./result.js";
 import { validInput } from "./schemas.js";
-import { establish, openItems, type ToolDeps } from "./shared.js";
+import { establish, openItems, overtaken, type ToolDeps } from "./shared.js";
 
 type Relation = "writer" | "steward";
 
@@ -36,7 +36,7 @@ async function candidates(ctx: RequestCtx, relation: Relation | null, scopeId: s
   return rows.map((r) => ({ score: r.at, versionId: r.id }));
 }
 
-export async function brainListPending(d: ToolDeps, token: TokenContext, given: unknown): Promise<ToolOutcome> {
+export async function brainListPending(d: ToolDeps, token: TokenContext, given: unknown, again = false): Promise<ToolOutcome> {
   // MCP lets a client leave `arguments` out, and this tool requires none.
   const args = given === undefined ? {} : given;
   if (!validInput("brain_list_pending", args)) return INVALID_INPUT;
@@ -81,7 +81,11 @@ export async function brainListPending(d: ToolDeps, token: TokenContext, given: 
     await ctx.commit({ ids: page.map(({ permit }) => permit.id), as: "content" });
     const items = page.map(({ permit, item }) => ({ item, relation: permit.writerHandle === ctx.person ? "writer" : "steward" }));
     return success({ items, ...(next_cursor !== undefined ? { next_cursor } : {}) });
-  } catch {
+  } catch (e) {
+    if (overtaken(e) && !again) {
+      await ctx.abort().catch(() => undefined);
+      return await brainListPending(d, token, given, true);
+    }
     // The database, the key service, or a read log that cannot be written: nothing is returned.
     return UNAVAILABLE;
   } finally {

@@ -10,7 +10,7 @@ import { InvalidCursor, openCursor, sealCursor, type CursorBinding, type Positio
 import { search } from "../search/query.js";
 import { INVALID_INPUT, UNAVAILABLE, success, type ToolOutcome } from "./result.js";
 import { validInput } from "./schemas.js";
-import { establish, openItems, type ToolDeps } from "./shared.js";
+import { establish, openItems, overtaken, type ToolDeps } from "./shared.js";
 import type { WireItem } from "./wire.js";
 
 interface SearchArgs {
@@ -20,7 +20,7 @@ interface SearchArgs {
   cursor?: string;
 }
 
-export async function brainSearch(d: ToolDeps, token: TokenContext, args: unknown): Promise<ToolOutcome> {
+export async function brainSearch(d: ToolDeps, token: TokenContext, args: unknown, again = false): Promise<ToolOutcome> {
   if (!validInput("brain_search", args)) return INVALID_INPUT;
   const a = args as SearchArgs;
   const limit = a.limit ?? 10;
@@ -58,7 +58,11 @@ export async function brainSearch(d: ToolDeps, token: TokenContext, args: unknow
     const next_cursor = page.next === null ? undefined : sealCursor(d.keys, d.clock, binding, page.next);
     await ctx.commit({ ids: entries.map((e) => e.versionId), as: "content" });
     return success({ results, ...(next_cursor !== undefined ? { next_cursor } : {}) });
-  } catch {
+  } catch (e) {
+    if (overtaken(e) && !again) {
+      await ctx.abort().catch(() => undefined);
+      return await brainSearch(d, token, args, true);
+    }
     // The index not ready, the embedder or a database failing, the key service, a read log or a read audit that cannot be written: nothing is returned.
     return UNAVAILABLE;
   } finally {

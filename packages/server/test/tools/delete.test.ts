@@ -78,6 +78,39 @@ describe("brain_delete", () => {
     expect(await statusOf(shared)).toBe("published");
   });
 
+  it("a search, a get or a list that a delete overtakes is tried once more, on what is there then", async () => {
+    const overtaken = async (tool: "brain_get" | "brain_search" | "brain_list_pending", args: unknown, erase: string) => {
+      const dek = (await a.e.k.db.pool.query("select dek_id from item_versions where id = $1", [erase])).rows[0]?.dek_id as string;
+      let done = false;
+      const wrapRing = (ring: ReturnType<typeof a.e.depsFor>["ring"]) =>
+        new Proxy(ring, {
+          get(t, k) {
+            const member: unknown = Reflect.get(t, k);
+            if (typeof member !== "function") return member;
+            return async (...x: unknown[]) => {
+              const out = await (member as (...y: unknown[]) => unknown).apply(t, x);
+              if (!done && String(k).startsWith("getDataKey") && JSON.stringify(x).includes(dek)) {
+                done = true; // the read holds the wrap, and has not recorded yet
+                expect((await del({ item_id: erase })).isError).toBe(false);
+              }
+              return out;
+            };
+          },
+        });
+      const out = await a.e.call(tool, args, { person: w().alice, wrapRing });
+      expect(done, `${tool} held the key of the deleted note`).toBe(true);
+      return out;
+    };
+    const one = await note();
+    expect(await overtaken("brain_get", { item_id: one }, one)).toEqual(NOT_FOUND);
+    const [kept, gone] = [await note(), await note()];
+    const found = await overtaken("brain_search", { query: "private note" }, gone);
+    expect((found.structured as { results?: Array<{ id: string }> }).results?.map((r) => r.id)).toEqual([kept]);
+    const [waits, taken] = [await a.proposal(), await a.proposal()];
+    const listed = await overtaken("brain_list_pending", {}, taken);
+    expect((listed.structured as { items?: Array<{ item: { id: string } }> }).items?.map((i) => i.item.id)).toEqual([waits]);
+  });
+
   it("another person's version, a shared one and an unknown ID get the same answer, from its writer and its steward too, and nothing changes", async () => {
     const pending = await a.proposal();
     const own = await note();

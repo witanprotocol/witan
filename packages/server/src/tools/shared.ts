@@ -96,6 +96,12 @@ export async function establish(d: ToolDeps, token: TokenContext, needs: Needs):
   }
 }
 
+/**
+ * Whether a read failed only because a delete of one of its versions ended while it ran (40001, `witan_hold_reads`): it returned nothing, and a new read sees what
+ * is there now. The caller tries once more, on a new context, as `brain_remember` does.
+ */
+export const overtaken = (e: unknown): boolean => (e as { code?: string } | null)?.code === "40001";
+
 /** A version of the result with everything its wire item is built from. */
 export interface Prepared {
   meta: VersionMeta;
