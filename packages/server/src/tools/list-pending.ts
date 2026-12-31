@@ -5,13 +5,13 @@
 // request's row-level security, each one passes the enforcement point, and nothing else is looked at, so no cursor depends on a hidden version. A version
 // the person both wrote and stewards belongs to the first set only. Every version returned goes to the read log, committed before the result is sent.
 import { checkVersions } from "../authz/pep.js";
-import type { RequestCtx } from "../authz/context.js";
+import { failureClass, type RequestCtx } from "../authz/context.js";
 import { record, recordedScope } from "../items/read-log.js";
 import type { TokenContext } from "../oauth/tokens.js";
 import { InvalidCursor, openCursor, sealCursor, type PendingListBinding, type Position } from "../search/cursor.js";
 import { INVALID_INPUT, UNAVAILABLE, success, type ToolOutcome } from "./result.js";
 import { validInput } from "./schemas.js";
-import { establish, openItems, type ToolDeps } from "./shared.js";
+import { establish, openItems, withNames, type ToolDeps } from "./shared.js";
 
 type Relation = "writer" | "steward";
 
@@ -78,6 +78,12 @@ export async function brainListPending(d: ToolDeps, token: TokenContext, given: 
     await record(ctx.client, ctx.person, page.map(({ permit }) => ({ versionId: permit.id, recordedScopeId: recordedScope(permit, ctx.person) })));
     const next_cursor = more && after ? sealCursor(d.keys, d.clock, binding, after) : undefined;
     await ctx.commit();
+    try {
+      await withNames(d, page.map((p) => p.item));
+    } catch (e) {
+      d.log?.(`brain_list_pending unavailable: names: ${failureClass(e)}`);
+      return UNAVAILABLE;
+    }
     const items = page.map(({ permit, item }) => ({ item, relation: permit.writerHandle === ctx.person ? "writer" : "steward" }));
     return success({ items, ...(next_cursor !== undefined ? { next_cursor } : {}) });
   } catch {

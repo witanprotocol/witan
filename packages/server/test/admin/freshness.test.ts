@@ -17,6 +17,7 @@ describe("the REQ-SEC-048 table", () => {
     ["enabling an account: fresh", "account.enable", true, true],
     ["disabling a member: not fresh; disabling an admin: fresh", "account.disable", false, true],
     ["granting or removing the admin role, one's own included: fresh", "account.roles", true, true],
+    ["setting, changing or removing a display name: fresh", "account.display_name", true, true],
     ["revoking the sessions of a member: not fresh; of an admin: fresh", "account.sessions_revoke", false, true],
     ["re-enabling password sign-in: fresh", "account.password_reenable", true, true],
     ["an admin reset: fresh", "account.reset", true, true],

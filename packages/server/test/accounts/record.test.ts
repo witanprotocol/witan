@@ -277,6 +277,33 @@ describe("the sealed person record", () => {
     expect(await alerts()).toBe(before);
   });
 
+  it("many records are opened with one keyring read and one connection, whatever changes in between; one that does not open is decided by openRecord, with its alert", async () => {
+    const [a, b, none] = [await newPerson(), await newPerson(), newPersonHandle()];
+    const before = await alerts();
+    const connect = vi.spyOn(k.db.app, "connect");
+    const [one, read] = [vi.spyOn(ring, "personKeyAndFloor"), vi.spyOn(ring, "personKeysAndFloors")];
+    expect([...(await store.openRecords([a, b, a]))].map(([h, o]) => [h, o.kind])).toEqual([[a, "ok"], [b, "ok"]]);
+    expect([connect.mock.calls.length, read.mock.calls.length, one.mock.calls.length]).toEqual([1, 1, 0]);
+    // A change that commits between the keyring read and the rows opens, with its new content and no alert.
+    const real = ring.personKeysAndFloors.bind(ring);
+    read.mockImplementationOnce(async (hs) => {
+      const got = await real(hs);
+      await add(a, "between");
+      return got;
+    });
+    const moved = (await store.openRecords([a, b])).get(a);
+    expect(moved?.kind === "ok" && moved.record.passkeys.map((p) => p.ref)).toEqual(["between"]);
+    expect(await alerts()).toBe(before);
+    // A person with no record, and a record below its floor.
+    await ring.raiseFloor(b, 9);
+    expect([...(await store.openRecords([a, none, b])).values()].map((o) => o.kind)).toEqual(["ok", "unreadable", "unreadable"]);
+    expect((await alerts()) - before).toBe(2);
+    k.clock.advanceMinutes(20);
+    expect([...(await store.openRecords([a, b])).values()]).toEqual([{ kind: "unavailable" }, { kind: "unavailable" }]);
+    await k.keys.refresh();
+    expect(await store.openRecords([])).toEqual(new Map());
+  });
+
   // BP-26 fix round 1, item 9 (Rex I3, Cass N2): only an outage is "unavailable"; a defect propagates, and both leave a content-free line.
   describe("what an open that fails maps to", () => {
     const logs: string[] = [];
@@ -495,16 +522,17 @@ describe("the sealed person record", () => {
     }
   });
 
-  it("no table of the item store or the keyring holds a canary secret or credential ID in any form", async () => {
+  it("no table of the item store or the keyring holds a canary secret, credential ID or display name in any form", async () => {
     const h = await newPerson();
     await entry(h, "pz");
     await store.changeRecord(h, (r) => {
       r.totp = { secret: CANARY };
       r.passkeys.push(passkey("pz"));
       r.webauthnUserId = "CANARY-USER-ID-abc";
+      r.displayName = "CANARY-SHOWN-NAME-abc";
     });
     const forms = (s: string) => [s, Buffer.from(s).toString("hex"), Buffer.from(s).toString("base64"), Buffer.from(s).toString("base64url")];
-    const needles = [CANARY, `${CANARY_ID}-pz`, "CANARY-USER-ID-abc"].flatMap(forms);
+    const needles = [CANARY, `${CANARY_ID}-pz`, "CANARY-USER-ID-abc", "CANARY-SHOWN-NAME-abc"].flatMap(forms);
     for (const [pool, label] of [[k.db.pool, "item store"], [kr, "keyring"]] as const) {
       const tables = (await pool.query<{ t: string }>("select quote_ident(schemaname) || '.' || quote_ident(tablename) as t from pg_tables where schemaname not in ('pg_catalog', 'information_schema')")).rows;
       for (const { t } of tables) {
@@ -544,6 +572,12 @@ describe("record format 2: the password fields and the setup code", () => {
   it("a record awaiting setup opens with the code, and without it (cancelled, voided or never issued)", () => {
     expect(opens(awaiting)).toBe(true);
     expect(opens(noPassword)).toBe(true);
+  });
+
+  it("a display name opens on either shape and only as 1 to 200 code points (REQ-PRIN-026 item 3)", () => {
+    for (const base of [withPassword, awaiting, noPassword]) expect(opens({ ...base, displayName: "\u{1F600}".repeat(200) })).toBe(true);
+    for (const bad of ["", "\u{1F600}".repeat(201), null, 7]) expect(opens({ ...withPassword, displayName: bad })).toBe(false);
+    expect(newRecord({ name: "Dana", displayName: "Dana Scully", setupCode: { hash: CODE_HASH, expiresAt: "2026-12-12T10:00:00.000Z" } }).displayName).toBe("Dana Scully");
   });
 
   it.each([

@@ -103,6 +103,7 @@ const FORMS: [string, () => Promise<Form>][] = [
   ["scope rename", async () => { const page = `/admin/scopes/${await made("/admin/scopes/new", uniq("S"))}/rename`; return { page, entry: { name: uniq("Mine") }, bad: { name: "" }, change: () => meanwhile(page, { name: uniq("Theirs") }) }; }],
   ["scope describe", async () => { const page = `/admin/scopes/${await made("/admin/scopes/new", uniq("S"))}/describe`; return { page, entry: { description: uniq("Mine") }, change: () => meanwhile(page, { description: uniq("Theirs") }) }; }],
   ["roles", async () => { const a = `/admin/accounts/${await w.mkUser(uniq("u"))}`; return { page: `${a}/roles`, entry: { admin: "1" }, change: () => meanwhile(`${a}/turn-off`, {}) }; }],
+  ["name shown to colleagues", async () => { const page = `/admin/accounts/${await w.mkUser(uniq("u"))}/display-name`; return { page, entry: { display_name: uniq("Mine ") }, bad: { display_name: "" }, change: () => meanwhile(page, { display_name: uniq("Theirs ") }) }; }],
   ["reset", async () => {
     const h = await w.mkUser(uniq("u"));
     await w.bindTotp(h);
@@ -166,6 +167,68 @@ describe("every form that keeps input, on the real pages and services", () => {
     expect(shows(bad.body, action, f.entry)).toBe(false);
     const save = await fast.post(action, filled(fields(bad.body, action), f.entry), "admin");
     expect(save.status, textOf(save.body)).toBe(303);
+  });
+});
+
+const groupsOfNewest = async () =>
+  (await w.k.db.pool.query("select m.group_id from group_members m join persons p on p.id = m.person_id where p.created_at = (select max(created_at) from persons)")).rows;
+
+// Not in the table above: the form for a new account is about no object; only a ticked group can go away.
+describe("a new account and its ticked groups (#186)", () => {
+  it("a group removed during the step-up, or before a save, is said to be gone and the other one stays ticked; saving again makes the account", async () => {
+    const page = "/admin/accounts/new";
+    const GONE = 'A group you ticked no longer exists and is not in the list any more. Check the groups, then choose "Create account" again.';
+    const [kept, first, second] = [await made("/admin/groups/new", uniq("G")), await made("/admin/groups/new", uniq("G")), await made("/admin/groups/new", uniq("G"))];
+    const entry = { name: uniq("new"), display_name: uniq("New ") };
+    const up = await send(slow, page, { ...entry, [`g__${kept}`]: "1", [`g__${first}`]: "1" });
+    const reopen = () => slow.get(`${page}?draft=${/draft=([^&]*)/.exec(String(up.headers["location"]))?.[1]}&stepped=1`, "admin");
+    expect(textOf((await reopen()).body)).not.toContain(GONE);
+    const opened = fields((await fast.get(page, "admin")).body, page);
+    await meanwhile(`/admin/groups/${first}/delete`, {});
+    const back = await reopen();
+    expect(textOf(back.body)).toContain(GONE);
+    expect(fields(back.body, page)).toMatchObject({ ...entry, [`g__${kept}`]: "1" });
+    expect(back.body).not.toContain(`g__${first}`);
+    await meanwhile(`/admin/groups/${second}/delete`, {});
+    const count = async () => (await w.k.db.pool.query("select count(*)::int as n from persons")).rows[0];
+    const before = await count();
+    const saved = await fast.post(page, { ...opened, ...entry, [`g__${kept}`]: "1", [`g__${second}`]: "1" }, "admin");
+    expect(saved.status).toBe(400);
+    expect(textOf(saved.body)).toContain(GONE);
+    expect(await count()).toEqual(before);
+    const again = await fast.post(page, fields(saved.body, page), "admin");
+    expect(textOf(again.body)).toContain(`Setup code for ${entry.name}`);
+    expect(await groupsOfNewest()).toEqual([{ group_id: kept }]);
+  });
+});
+
+describe("a name another account already shows (REQ-PRIN-026 item 5)", () => {
+  it("is asked about on both forms, with every entry carried or brought back, and then saved", async () => {
+    const taken = uniq("Ann ");
+    await meanwhile(`/admin/accounts/${await w.mkUser(uniq("u"))}/display-name`, { display_name: taken });
+    const groupId = await made("/admin/groups/new", uniq("G"));
+    const group = `g__${groupId}`;
+    const signIn = uniq("u");
+    const handle = await w.mkUser(signIn);
+    for (const [page, entry] of [
+      [`/admin/accounts/${handle}/display-name`, { display_name: ` ${taken}` }],
+      ["/admin/accounts/new", { name: uniq("new"), display_name: ` ${taken}`, [group]: "1" }],
+    ] as const) {
+      const warned = await send(fast, page, entry);
+      const said = textOf(warned.body);
+      expect(said).toContain(`Use the name "${taken}" for ${"name" in entry ? entry.name : signIn}?`);
+      expect(said).toContain("Warning: check this name before you use it.");
+      expect(said).toMatch(page.endsWith("/new") ? /2 other people already have this name, among them the account u\S+\. / : /Another person already has this name: the account u\S+\. /);
+      expect(/<div class="warning">[^]*?<\/div>/.exec(warned.body)?.[0].match(/<li>/g)).toHaveLength(1);
+      const back = /<a [^>]*href="([^"]*)"[^>]*>Go back and change it/.exec(warned.body)?.[1] as string;
+      expect(back).not.toContain("Ann");
+      expect(shows((await fast.get(back, "admin")).body, page, entry)).toBe(true);
+      const saved = await fast.post(page, fields(warned.body, page), "admin");
+      if (page.endsWith("/new")) {
+        expect(textOf(saved.body)).toContain("Setup code for");
+        expect(await groupsOfNewest()).toEqual([{ group_id: groupId }]);
+      } else expect(saved.headers["location"]).toBe(`/admin/accounts/${handle}?done=display_name_saved`);
+    }
   });
 });
 

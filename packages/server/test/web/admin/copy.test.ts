@@ -26,7 +26,7 @@ describe("admin copy", () => {
     for (const k of DONE_KEYS) expect(copy.DONE[k], k).toMatch(/\S/);
     for (const k of FORM_LINE_KEYS) expect(copy.FORM_LINE[k], k).toMatch(/\S/);
     for (const k of REFUSAL_KEYS) expect(copy.REFUSAL[k]({}).text, k).toMatch(/\S/);
-    for (const k of WARNING_KEYS) expect(copy.WARNING[k]("Notes Assistant").h1, k).toMatch(/\S/);
+    for (const k of WARNING_KEYS) expect(k === "display_name_shared" ? copy.NAME_WARNING.h1("Alex", "alex") : copy.WARNING[k]("Notes Assistant").h1, k).toMatch(/\S/);
     for (const k of FIELD_ERROR_KEYS) expect(copy.fieldError(k, "group", "Alex"), k).toMatch(/\S/);
     // A name that is too long says the limit (Quinn Q6).
     expect(copy.fieldError("name_too_long", "account")).toBe("Account names can be at most 256 characters.");
