@@ -62,7 +62,9 @@ Two agents that use up their numbers use up everything their person has, also fo
 
 At most 6 searches run at the same time; the others wait for their turn, and turns go round the people who wait. The other tools and the pages keep the rest of the server's 10 database connections, so they still answer during a burst.
 
-One server has places for 400 searches, waiting and running together, and for 60 of one person. A search without a place gets the answer of the limit above: HTTP status 429, with `Retry-After: 5`. It counts on no limit. The 400 places are shared by everybody on the server, so an agent that is refused with few searches of its own can tell that others are busy. A search that has waited 30 seconds for its turn answers `unavailable`; that means the database hangs or is far too small.
+One server has places for 400 searches, waiting and running together, and for 60 of one person. A search without a place gets the answer of the limit above: HTTP status 429, with `Retry-After: 5`. It counts on no limit. One agent can use up the 60 places of its own person, and that person's other agents then get the same answer. The 400 places are shared by everybody on the server, so an agent that is refused with few searches of its own can tell that others are busy. A search that has waited 30 seconds for its turn answers `unavailable`, without a time to try again. After the wait the server decides again whether the call is allowed.
+
+A full queue needs about 14 searches a second to get through within those 30 seconds. On a slower server the searches at its end answer `unavailable`.
 
 These numbers are fixed. What you can size is the processor of the database: a burst takes about as long as its number of searches divided by the searches your server answers in a second.
 

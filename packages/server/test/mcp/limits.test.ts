@@ -4,7 +4,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { OffsetClock } from "../../src/clock.js";
 import { loadConfig, type ToolLimits } from "../../src/config.js";
 import { calledTools, ToolCallLimiter } from "../../src/mcp/limits.js";
-import { MAX_SEARCHES, MAX_SEARCHES_PER_PERSON, MAX_WAIT_MS, SEARCHES_AT_ONCE, SearchQueue } from "../../src/search/queue.js";
+import { leaveWhenDone, MAX_SEARCHES, MAX_SEARCHES_PER_PERSON, MAX_WAIT_MS, SEARCHES_AT_ONCE, SearchQueue, UNREAD_ANSWER_MS } from "../../src/search/queue.js";
 import { startTestDb, type TestDb } from "../helpers/testdb.js";
 
 const LIMITS: ToolLimits = { callsPerMinute: 5, callsPerDay: 100, writesPerMinute: 3, writesPerDay: 100, rejectsPerHour: 2 };
@@ -153,6 +153,60 @@ describe("the queue in front of the search (#194)", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe("giving places back (#194)", () => {
+  it("a client that does not read its answer keeps its place for a fixed time after the calls have ended, and no longer", async () => {
+    vi.useFakeTimers();
+    try {
+      let left = 0;
+      let end!: () => void;
+      const call = new Promise<void>((r) => (end = r));
+      const done = leaveWhenDone(() => (left += 1), [call]);
+      await vi.advanceTimersByTimeAsync(10 * UNREAD_ANSWER_MS);
+      expect(left, "the call still runs").toBe(0);
+      end();
+      await vi.advanceTimersByTimeAsync(UNREAD_ANSWER_MS - 1);
+      expect(left).toBe(0);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(left).toBe(1);
+      // The answer is read after all: the place is not given back twice.
+      const q = new SearchQueue();
+      const leave = q.take("a", MAX_SEARCHES_PER_PERSON - 1);
+      const other = q.take("a", 1);
+      leave?.();
+      leave?.();
+      expect(q.take("a", MAX_SEARCHES_PER_PERSON)).toBeNull();
+      other?.();
+      expect(q.take("a", MAX_SEARCHES_PER_PERSON)).not.toBeNull();
+      done();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("`enter` takes a place and a turn, gives both back, and keeps no place when there is no turn", async () => {
+    const q = new SearchQueue();
+    const free = (): boolean => {
+      const leave = q.take("a", MAX_SEARCHES_PER_PERSON);
+      leave?.();
+      return leave !== null;
+    };
+    const inside = await Promise.all(times(SEARCHES_AT_ONCE, () => q.enter("a")));
+    expect(free()).toBe(false);
+    const waits = q.enter("a");
+    inside[0]?.();
+    (await waits)?.();
+    inside.slice(1).forEach((leave) => leave?.());
+    expect(free()).toBe(true);
+    const all = q.take("a", MAX_SEARCHES_PER_PERSON);
+    expect(await q.enter("a")).toBeNull();
+    all?.();
+    q.close();
+    await expect(q.enter("a")).rejects.toMatchObject({ reason: "shutdown" });
+    expect(free()).toBe(true);
   });
 });
 

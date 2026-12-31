@@ -11,7 +11,7 @@ import type { TokenService } from "../oauth/tokens.js";
 import { newToolServer, SERVER_INFO, type RequestState } from "../tools/register.js";
 import type { ToolDeps } from "../tools/shared.js";
 import { OAUTH_SCOPE } from "../oauth/tokens.js";
-import { RETRY_AFTER_SECONDS } from "../search/queue.js";
+import { leaveWhenDone, RETRY_AFTER_SECONDS } from "../search/queue.js";
 import { calledTools, type ToolCallLimiter } from "./limits.js";
 import { challengeOf, requestContext, requireToken } from "./auth.js";
 
@@ -66,6 +66,7 @@ export function mountMcp(app: FastifyInstance, deps: McpDeps): void {
     const state = ctx.authInfo?.extra?.["witan"] as RequestState | undefined;
     return deps.tools && state ? newToolServer(deps.tools, state) : new McpServer(SERVER_INFO, { capabilities: { tools: {} } });
   });
+  app.addHook("preClose", async () => deps.tools?.searches.close());
   app.addHook("onClose", async () => {
     await handler.close();
   });
@@ -87,16 +88,14 @@ export function mountMcp(app: FastifyInstance, deps: McpDeps): void {
       return limited(wait);
     }
     const authInfo: AuthInfo = { token: "", clientId: state.token.clientId, scopes: [OAUTH_SCOPE], extra: { witan: state } };
-    // The places are given back when the response is over and every call has ended: an older client's stream opens before the tool is done, and a search
-    // runs on when its client hangs up.
-    const done = (): void => void Promise.allSettled(state.calls).then(leave);
     let res: Response;
     try {
       res = await handler.fetch(toWebRequest(req, deps.cfg), { parsedBody: req.body, authInfo });
     } catch (e) {
-      done();
+      leaveWhenDone(leave, state.calls)();
       throw e;
     }
+    const done = leaveWhenDone(leave, state.calls);
     // A context that is established but no longer valid (a blocked agent, another org) is HTTP 401 whatever the call was (REQ-TOOL-013).
     if (state.rejected) {
       await res.body?.cancel().catch(() => undefined);
