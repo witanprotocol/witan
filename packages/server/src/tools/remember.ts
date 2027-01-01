@@ -4,15 +4,17 @@
 // request context; then everything that needs stored state, all inside `writeVersion`: the agent's `write_private`, the target scope, the citations,
 // and the write itself. Any refusal there is the one `NOT_FOUND`, and nothing is stored.
 import type { TokenContext } from "../oauth/tokens.js";
+import { failureClass } from "../authz/context.js";
 import type { VersionMeta } from "../items/store.js";
 import { indexTextOf } from "../items/sealing.js";
 import { writeVersion, WriteUnavailable, type WriteSource } from "../items/write.js";
 import { hasVisibleChar } from "../items/title.js";
-import { INVALID_INPUT, NOT_FOUND, UNAVAILABLE, success, type ToolOutcome } from "./result.js";
+import { INVALID_INPUT, INVALID_STATE, NOT_FOUND, UNAVAILABLE, success, type ToolOutcome } from "./result.js";
 import { validInput } from "./schemas.js";
-import { establish, renderItems, type ToolDeps } from "./shared.js";
+import { establish, renderItems, withNames, type ToolDeps } from "./shared.js";
+import type { WireItem } from "./wire.js";
 
-interface RememberArgs {
+export interface NoteArgs {
   title: string;
   content: string;
   target_scope_id?: string;
@@ -22,7 +24,15 @@ interface RememberArgs {
 
 export async function brainRemember(d: ToolDeps, token: TokenContext, args: unknown): Promise<ToolOutcome> {
   if (!validInput("brain_remember", args)) return INVALID_INPUT;
-  const a = args as RememberArgs;
+  const r = await writeNote(d, token, args as NoteArgs);
+  return "item" in r ? success({ item: r.item }) : r;
+}
+
+/**
+ * Writes one version from arguments that passed their schema: for `brain_remember`, and with `supersedes` for `brain_supersede`. A write that another call
+ * overtook stored nothing and is tried once more, on a new context: everything is checked again, on what is there now.
+ */
+export async function writeNote(d: ToolDeps, token: TokenContext, a: NoteArgs, supersedes?: string, again = false): Promise<{ item: WireItem } | ToolOutcome> {
   if (!hasVisibleChar(a.title)) return INVALID_INPUT;
   // A label the deployment has not configured is a rule that depends only on the arguments and the configuration (REQ-ITEM-031).
   if (a.label !== undefined && !d.labels.some((l) => l.name === a.label)) return INVALID_INPUT;
@@ -48,7 +58,7 @@ export async function brainRemember(d: ToolDeps, token: TokenContext, args: unkn
     const r = await writeVersion(
       ctx,
       { keys: d.keys, ring: d.ring, clock: d.clock, embedder: d.embedder },
-      { title: a.title, content: a.content, label: a.label ?? null, sources, ...(vector ? { vector } : {}), ...(a.target_scope_id !== undefined ? { targetScopeId: a.target_scope_id } : {}) },
+      { title: a.title, content: a.content, label: a.label ?? null, sources, ...(vector ? { vector } : {}), ...(a.target_scope_id !== undefined ? { targetScopeId: a.target_scope_id } : {}), ...(supersedes !== undefined ? { supersedes } : {}) },
       // Built before the commit, on the write's own transaction: the new version is returned even when the agent may not read `private`, with every
       // citation filtered as for any read (REQ-TOOL-104, REQ-RET-007), and a failure here stores nothing.
       async (w) => {
@@ -67,8 +77,9 @@ export async function brainRemember(d: ToolDeps, token: TokenContext, args: unkn
           agentWritten: true,
           trustLevel: "unreviewed",
           versionNumber: null,
-          supersedes: null,
+          supersedes: supersedes ?? null,
           approverHandle: null,
+          supersededAt: null,
           approvedAt: null,
           createdAt: w.createdAt,
         };
@@ -77,9 +88,13 @@ export async function brainRemember(d: ToolDeps, token: TokenContext, args: unkn
         return item;
       },
     );
-    return r.kind !== "written" ? NOT_FOUND : success({ item: r.rendered });
+    if (r.kind !== "written") return r.kind === "invalid_state" ? INVALID_STATE : NOT_FOUND;
+    // The note is stored: a name that cannot be read now is left out, never a failure that makes the client write the note again.
+    await withNames(d, [r.rendered]).catch((e: unknown) => d.log?.(`${supersedes === undefined ? "brain_remember" : "brain_supersede"}: display name left out: ${failureClass(e)}`));
+    return { item: r.rendered };
   } catch (e) {
     if (e instanceof WriteUnavailable) {
+      if (e.raced && !again) return writeNote(d, token, a, supersedes, true);
       d.log?.(`write unavailable: ${e.reason}`);
       return UNAVAILABLE;
     }

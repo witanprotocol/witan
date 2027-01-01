@@ -10,6 +10,7 @@ import type { KeyService } from "../crypto/key-service.js";
 import { deriveKey } from "../crypto/kdf.js";
 import { ID_PREFIXES, mintId } from "../ids.js";
 import type { KeyringStore, PersonKeyRecord, StoredWrap } from "../keyring/store.js";
+import type { ReadAudit } from "./read-audit.js";
 import type { SealedRow } from "./store.js";
 import { wrapSpecOf, type WrapSpec, type WrapState, type WrapValues } from "./wrap-spec.js";
 
@@ -241,6 +242,8 @@ export class IntegrityFailure extends Error {
 export interface OpenContext {
   keys: KeyService;
   ring: KeyringStore;
+  /** The read audit of the request (REQ-CRYPT-073): each version is noted in it at the moment its body is decrypted. */
+  audit: ReadAudit;
   /** The sealed rows of exactly these versions, as the request's database session sees them. Called only with permitted IDs. */
   loadRows(ids: readonly string[]): Promise<SealedRow[]>;
   /** Records the failure content-free (an integrity alert and one failed-unwrap entry per key and hour). Never throws. */
@@ -337,10 +340,12 @@ async function unwrapDek(row: SealedRow, keys: KeyService, ring: WrapRing): Prom
 }
 
 /** Unwraps the data key and opens the body of one sealed row. */
-async function openRow(row: SealedRow, keys: KeyService, ring: WrapRing): Promise<ItemBody> {
+async function openRow(row: SealedRow, keys: KeyService, ring: WrapRing, decrypted: () => void = () => undefined): Promise<ItemBody> {
   const dek = await unwrapDek(row, keys, ring);
   try {
-    return parseBody(open(createSecretKey(dek), row.body, bodyAad(row.orgId, row.id, row.dekId), row.dekId));
+    const plain = open(createSecretKey(dek), row.body, bodyAad(row.orgId, row.id, row.dekId), row.dekId);
+    decrypted();
+    return parseBody(plain);
   } catch (e) {
     if (e instanceof CryptoError) throw new IntegrityFailure(e.reason);
     throw e;
@@ -427,7 +432,7 @@ export async function wrapsAuthenticate(rows: readonly SealedRow[], keys: KeySer
 async function openOne(p: Permit | PagePermit, row: SealedRow, ctx: OpenContext): Promise<ItemBody> {
   // The row the access decision used must be the row being opened.
   if (row.scopeId !== p.scopeId || row.status !== p.status || row.writerHandle !== p.writerHandle) throw new IntegrityFailure("row_mismatch");
-  return openRow(row, ctx.keys, ctx.ring);
+  return openRow(row, ctx.keys, ctx.ring, () => ctx.audit.decrypted(row.id));
 }
 
 declare const indexTextBrand: unique symbol;

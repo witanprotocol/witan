@@ -5,7 +5,7 @@
 // (REQ-AUTHZ-042) and the version is the caller's own and readable, so a steward who reads another writer's proposal gets it too; then `invalid_state` for a
 // version that is not `pending`. The change is bound to the proposal that was open then: a later one of the same version is `invalid_state`. Neither the target scope nor a grant on it is asked: a writer who left the scope can still take the proposal back.
 //
-// As in `brain_propose`, the result is built on the request's transaction, which then ends; the change runs on its own connection (`withdrawVersion`), which
+// As in `brain_propose`, the result is built on the request's transaction, which then ends with the read audit record; the change runs on its own connection (`withdrawVersion`), which
 // checks everything again against the locked row.
 //
 // A version whose content does not open can be taken back too (REQ-WRT-029 item 2), or it could still be published once its content is repaired. The answer
@@ -19,7 +19,7 @@ import type { TokenContext } from "../oauth/tokens.js";
 import { KeyringFailure, unavailableOnFailure } from "./get.js";
 import { INVALID_INPUT, INVALID_STATE, NOT_FOUND, UNAVAILABLE, success, type ToolOutcome } from "./result.js";
 import { validInput } from "./schemas.js";
-import { establish, renderItems, reporterOf, unchangedOf, type ToolDeps } from "./shared.js";
+import { establish, renderItems, reporterOf, unchangedOf, withNames, type ToolDeps } from "./shared.js";
 import type { WireItem } from "./wire.js";
 
 export async function brainWithdraw(d: ToolDeps, token: TokenContext, args: unknown): Promise<ToolOutcome> {
@@ -47,7 +47,7 @@ export async function brainWithdraw(d: ToolDeps, token: TokenContext, args: unkn
     // Every check on the version has passed, so a failure from here on is `unavailable` and logged, the item store's included: NOT_FOUND would tell the
     // writer that the note is gone while it is still pending. Only the writer of a pending version they may read gets this far.
     const deps: ToolDeps = { ...d, ring: unavailableOnFailure(d.ring) };
-    const opened = await openVersions([permit], { keys: d.keys, ring: deps.ring, loadRows: (ids) => loadSealedRows(ctx.client, ids), report: reporterOf(deps, ctx), unchanged: unchangedOf(deps) });
+    const opened = await openVersions([permit], { keys: d.keys, ring: deps.ring, audit: ctx.audit, loadRows: (ids) => loadSealedRows(ctx.client, ids), report: reporterOf(deps, ctx), unchanged: unchangedOf(deps) });
     const body = opened.opened.get(permit.id);
     if (body) {
       const meta = (await loadVersionMeta(ctx.client, [id]))[0];
@@ -56,14 +56,29 @@ export async function brainWithdraw(d: ToolDeps, token: TokenContext, args: unkn
       // The version as it is once the withdraw commits: the same content, `private`, with no target.
       const [shown] = await renderItems(ctx, deps, [{ meta: { ...meta, status: "private", targetScopeId: null, targetScopeKind: null }, body, links }]);
       if (!shown) return NOT_FOUND;
+      try {
+        // The read is recorded before the version changes (REQ-CRYPT-073), as in `brain_propose`. The record says "content" also when the withdraw is then refused.
+        await ctx.commit({ ids: [id], as: "content" });
+      } catch (e) {
+        d.log?.(`brain_withdraw unavailable, the read could not be recorded: ${failureClass(e)}`);
+        return UNAVAILABLE;
+      }
       item = shown;
     }
   } catch (e) {
     d.log?.(`brain_withdraw unavailable before the transition: ${failureClass(e instanceof KeyringFailure ? e.why : e)}`);
     return UNAVAILABLE;
   } finally {
-    // Nothing was written on the request's transaction; the connection goes back before the transition takes its own.
+    // The connection goes back before the transition takes its own.
     await ctx.abort().catch(() => undefined);
+  }
+
+  // Before the change and on no connection of the request: with the key service down nothing is changed.
+  try {
+    if (item) await withNames(d, [item]);
+  } catch (e) {
+    d.log?.(`brain_withdraw unavailable before the transition: ${failureClass(e)}`);
+    return UNAVAILABLE;
   }
 
   try {

@@ -158,6 +158,8 @@ export interface ReadableScopes {
   scopeIds: string[];
   /** The caller's private scope is in the intersection, so the agent may read the caller's own private and pending versions. */
   privateReadable: boolean;
+  /** The user's half of the search alone: the places the person is in, whatever the agent may read (REQ-ITEM-013). */
+  memberScopeIds: ReadonlySet<string>;
 }
 
 /** REQ-AUTHZ-020: two Resource Searches, the intersection, and nothing else. Never passes counts on. */
@@ -177,7 +179,7 @@ export async function readableScopes(c: PepContext): Promise<ReadableScopes> {
     }
     scopeIds.push(id);
   }
-  return { scopeIds: scopeIds.sort(), privateReadable };
+  return { scopeIds: scopeIds.sort(), privateReadable, memberScopeIds: new Set(user) };
 }
 
 const propsOf = (v: VersionRef): EvaluationRequest["resource"]["properties"] => ({
@@ -201,6 +203,15 @@ export async function checkVersions(c: PepContext, vs: readonly VersionRef[]): P
 /** May this caller, as a steward, reject this version through this agent (REQ-TOOL-701, REQ-AUTHZ-042)? The caller of this checks `read` as well. */
 export async function checkReject(c: PepContext, v: VersionRef): Promise<boolean> {
   return bothPermit(c, pair(c, "reject", v.id, propsOf(v)));
+}
+
+/**
+ * May this caller correct this version through this agent (REQ-WRT-033, REQ-AUTHZ-042)? A version in the caller's own private scope asks for `write_private`
+ * there, any other for membership of its scope and the `supersede` grant on it. The caller of this checks `read` as well.
+ */
+export async function checkSupersede(c: PepContext, v: VersionRef): Promise<boolean> {
+  if (v.scopeId === c.privateScopeId) return v.writerHandle === c.person && (await checkPrivateWrite(c));
+  return bothPermit(c, pair(c, "supersede", v.id, propsOf(v)));
 }
 
 /** REQ-TOOL-007: may this caller and agent write into the caller's own private scope (the agent holds `write_private` on `private`)? */

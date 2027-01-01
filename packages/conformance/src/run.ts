@@ -7,12 +7,15 @@ import { accountSecurityCases } from "./cases/account-security.js";
 import { approvalCases } from "./cases/approval.js";
 import { authCases } from "./cases/auth.js";
 import { authItemCases } from "./cases/auth-items.js";
+import { brainCases } from "./cases/brain.js";
+import { brainLinkCases } from "./cases/brain-links.js";
 import { crypt033Cases } from "./cases/crypt-033.js";
 import { crypt034Cases } from "./cases/crypt-034.js";
 import { account2cCases } from "./cases/account-2c.js";
 import { dirLeakCases } from "./cases/dir-leak.js";
 import { crypt2bCases } from "./cases/crypt-2b.js";
 import { cryptAuthnCases } from "./cases/crypt-authn.js";
+import { correctionCases } from "./cases/corrections.js";
 import { cryptCases } from "./cases/crypt.js";
 import { declassificationCases } from "./cases/declassification.js";
 import { factorAuditCases } from "./cases/factor-audit.js";
@@ -75,7 +78,7 @@ describe("adapter smoke (slice 1)", () => {
     });
     expect(res.status).toBe(200);
     const tools = ((await res.json()) as { result: { tools: { name: string }[] } }).result.tools;
-    expect(tools.map((t) => t.name).sort()).toEqual(["brain_get", "brain_list_pending", "brain_list_scopes", "brain_propose", "brain_reject", "brain_remember", "brain_search", "brain_withdraw"]);
+    expect(tools.map((t) => t.name).sort()).toEqual(["brain_get", "brain_list_pending", "brain_list_scopes", "brain_propose", "brain_reject", "brain_remember", "brain_search", "brain_supersede", "brain_withdraw"]);
   });
 });
 
@@ -93,6 +96,7 @@ authItemCases(world);
 // Slice 2b: the cases that need pages, factors and the approval flow. The ones that restart the server or move the clock a long way run last.
 approvalCases(world);
 declassificationCases(world);
+correctionCases(world);
 factorCases(world);
 accountSecurityCases(world);
 factorAuditCases(world);
@@ -112,5 +116,8 @@ adminClauseCases(world);
 agentIdentityCases(world, getHarness);
 adminLeakCases(world);
 adminCryptCases(world);
+// The Brain pages: they come last, and count on no note an earlier case left.
+brainCases(world, getHarness);
+brainLinkCases(world);
 
 authCases(get, getHarness);

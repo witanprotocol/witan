@@ -183,6 +183,8 @@ export function whatOf(entry: AuditEntryView, a: AuditEntryView["actions"][numbe
       return html`signed ${personOf(e)} out everywhere`;
     case "account.password_reenable":
       return html`turned password sign-in back on for ${personOf(e)}`;
+    case "account.display_name":
+      return html`${attr(a, "change") === "removed" ? "removed" : attr(a, "change") === "set" ? "set" : "changed"} the name shown to colleagues for ${personOf(e)}`;
     case "account.password_disable":
       return html`turned off password sign-in for ${personOf(e)} after too many wrong passwords`;
     case "account.password_change":
@@ -239,6 +241,10 @@ export function whatOf(entry: AuditEntryView, a: AuditEntryView["actions"][numbe
       const words: Record<string, string> = { auth_method: "authentication method", name: "display name", redirect_uris: "redirect URIs" };
       const changed = attr(a, "fields").split("+").map((f) => words[f] ?? f).join(" and ");
       return attr(a, "change") === "added" ? html`registered ${agentOf(e)} as a client` : html`changed the registration of ${agentOf(e)}: its ${changed} changed`;
+    }
+    case "read_audit.read": {
+      const [from, to] = [attr(a, "from"), attr(a, "to")];
+      return html`read the records of who opened which notes${refsOf(e, "person").length > 0 ? html`, for ${personOf(e)}` : ""}${from ? html`, from ${from}` : ""}${to ? html`, to ${to}` : ""}`;
     }
     case "setting.org_name":
       return html`changed the organisation name`;

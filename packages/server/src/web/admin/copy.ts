@@ -3,7 +3,7 @@
 // The copy deck of the admin page (Uma's ux-design.md sections 6 and 7, with the changes of her plan review I5, I8, I9 and I10). One place for every string, keyed
 // by the closed keys of `src/admin/api.ts` and by screen, so a copy test can walk them all. No pronoun is used for an account: the name is repeated or the
 // text says "they" (I8). Plain text only: a value a person or an agent supplied is passed in and escaped by the `html` tag at the page.
-import type { DoneKey, FieldErrorKey, FormLineKey, RefusalKey, WarningKey } from "../../admin/api.js";
+import type { DoneKey, FieldErrorKey, FormLineKey, NameClash, RefusalKey, WarningKey } from "../../admin/api.js";
 
 // ---- Shell (7.1) ---------------------------------------------------------------------------------------------------------------------------------
 
@@ -96,6 +96,8 @@ export const DONE: Record<DoneKey, string> = {
   account_on: "Account turned back on. This person and every administrator have been told.",
   roles_saved: "Roles saved.",
   admin_role_changed: "Roles saved. This person and every administrator have been told.",
+  display_name_saved: "Name saved. Colleagues see it on every note this person wrote.",
+  display_name_removed: "Name removed. Colleagues no longer see a name for this person.",
   group_created: "Group created.",
   group_renamed: "Group renamed.",
   members_added: "People added to the group.",
@@ -169,12 +171,12 @@ export const STALE = {
 } as const;
 
 /** The nouns a name error is about. */
-export type NameKind = "account" | "group" | "scope" | "org";
+export type NameKind = "account" | "display" | "group" | "scope" | "org";
 
 export function fieldError(key: FieldErrorKey, kind: NameKind | "other" = "other", name = ""): string {
   switch (key) {
     case "name_empty":
-      return kind === "group" ? "Enter a group name." : kind === "scope" ? "Enter a scope name." : kind === "org" ? "Enter an organisation name." : "Enter an account name.";
+      return kind === "group" ? "Enter a group name." : kind === "scope" ? "Enter a scope name." : kind === "org" ? "Enter an organisation name." : kind === "display" ? "Enter a name. It cannot be only spaces or invisible characters." : "Enter an account name.";
     case "name_bad_char":
       return kind === "account"
         ? "Account names cannot contain spaces or control characters. Use letters, digits and ASCII punctuation."
@@ -194,7 +196,9 @@ export function fieldError(key: FieldErrorKey, kind: NameKind | "other" = "other
     case "group_name_taken":
       return "A group with this name already exists. Names that differ only in capital letters count as the same name.";
     case "group_gone":
-      return "The group you chose no longer exists. Choose another one.";
+      return kind === "account"
+        ? 'A group you ticked no longer exists and is not in the list any more. Check the groups, then choose "Create account" again.'
+        : "The group you chose no longer exists. Choose another one.";
     case "scope_name_taken":
       return "A scope with this name already exists. Names that differ only in capital letters count as the same name.";
     case "name_reserved":
@@ -214,7 +218,7 @@ export function fieldError(key: FieldErrorKey, kind: NameKind | "other" = "other
   }
 }
 
-export const WARNING: Record<WarningKey, (agent: string) => { h1: string; lead: string; text: string; save: string; back: string }> = {
+export const WARNING: Record<Exclude<WarningKey, "display_name_shared">, (agent: string) => { h1: string; lead: string; text: string; save: string; back: string }> = {
   a3_a4_widening: (agent) => ({
     h1: `Give ${agent} access to shared scopes?`,
     lead: "Warning:",
@@ -230,6 +234,28 @@ export const WARNING: Record<WarningKey, (agent: string) => { h1: string; lead: 
     back: "Cancel",
   }),
 };
+
+/** The question before a name that is taken or a sign-in name (decision #386, Uma U2): one page, with every reason that applies. `person` is the sign-in name. */
+export const NAME_WARNING = {
+  h1: (shown: string, person: string): string => `Use the name "${shown}" for ${person}?`,
+  lead: "Warning:",
+  text: "check this name before you use it.",
+  reasons: (c: NameClash, person: string): string[] => [
+    ...(c.ownSignIn
+      ? [`This is the name ${person} signs in with. Everyone who can read ${person}'s notes would see it, and so would their AI apps. It is safer to keep sign-in names private. A full name, such as Alice Smith, is better.`]
+      : []),
+    ...(c.signInOf !== undefined
+      ? [`Another person signs in with this name: ${c.signInOf}. Colleagues could think that ${c.signInOf} wrote ${person}'s notes, and they would see a sign-in name that is safer kept private.`]
+      : []),
+    ...(c.others === undefined
+      ? []
+      : c.others.count === 1
+        ? [`Another person already has this name: the account ${c.others.first}. Colleagues will not be able to tell the two apart.`]
+        : [`${c.others.count} other people already have this name, among them the account ${c.others.first}. Colleagues will not be able to tell them apart.`]),
+  ],
+  save: "Use this name anyway",
+  back: "Go back and change it",
+} as const;
 
 // ---- Overview (Task 15; Uma section 4) -----------------------------------------------------------------------------------------------------------
 
@@ -328,6 +354,17 @@ export const ACCOUNTS = {
   turnOn: "Turn account back on",
   lastAdminOff: (name: string): string => `${name} is the only administrator who can sign in. Make someone else an administrator first.`,
   ownOff: "Your own account cannot be turned off here.",
+  displaySection: "Name shown to colleagues",
+  displayNone: "None. Colleagues see \"a colleague\" instead. People who approve notes see the sign-in name.",
+  displayAdd: "Add a name",
+  displayChange: "Change the name",
+  displayH1: (name: string): string => `Name shown to colleagues for ${name}`,
+  displayHelp: "For example Alice Smith. Do not use the sign-in name. Colleagues see this on the notes this person writes, and so do their AI apps.",
+  displayEmpty: "Enter a name. To show no name, use \"Remove the name\" below.",
+  displayEverywhere: (name: string): string => `A change shows on every note ${name} ever wrote, not only on new ones.`,
+  displaySave: "Save the name",
+  displayRemove: "Remove the name",
+  displayRemoveHelp: "Colleagues will see \"a colleague\" on this person's notes. People who approve notes will still see the sign-in name.",
   rolesSection: "Roles",
   rolesValue: (admin: boolean): string => (admin ? "Administrator" : "Member"),
   stewardOfLabel: "Steward of",
@@ -365,7 +402,9 @@ export const ACCOUNTS = {
   // Create
   createH1: "Create an account",
   nameLabel: "Account name",
-  nameHelp: "People type this to sign in. Use letters and digits; you may also use . _ - and other ASCII punctuation. No spaces. Names are compared without regard to capital letters, so Carol and carol are the same name.",
+  nameHelp: "This is the sign-in name: people type it to sign in. Use letters and digits; you may also use . _ - and other ASCII punctuation. No spaces. Names are compared without regard to capital letters, so Carol and carol are the same name.",
+  displayLabel: "Name shown to colleagues (optional)",
+  displayCreateHelp: "For example Alice Smith. Do not use the sign-in name. Colleagues see this on the notes this person writes, and so do their AI apps. If you leave it empty, they see \"a colleague\". You can change it later.",
   groupsLegend: "Groups (optional)",
   noGroupsYet: "No groups yet. You can add this person to groups later.",
   groupChoice: (name: string, ref: string, n: number): string => `${name} (ref ${ref}, ${n} ${n === 1 ? "person" : "people"})`,
@@ -661,12 +700,13 @@ export const AGENTS = {
   accessDenied: "Denied",
   // After an approval or a save, on the result line (#153). No scope is named and no tool answer changes. Proposing also needs writing private notes, and
   // proposing a saved note needs reading them (REQ-AUTHZ-042).
-  reach: (r: { propose: boolean; write: boolean; read: boolean; shared: boolean }): string => {
+  reach: (r: { propose: boolean; write: boolean; read: boolean; shared: boolean; correct: boolean }): string => {
     if (r.propose && r.write) {
       return r.read
         ? "It can propose to a shared scope when the person belongs to it."
         : "It can propose a new note to a shared scope as it writes it, when the person belongs to it. It cannot propose a saved note, because it cannot read private notes.";
     }
+    if (r.correct) return "It can propose corrections of shared notes when the person belongs to the scope. It cannot propose new notes.";
     const uses = r.shared ? "" : r.read || r.write ? "It can use private notes only. " : "It cannot use any notes. ";
     return `${uses}It cannot propose to any shared scope yet${r.propose ? ", because it may not write personal notes" : ""}.`;
   },
@@ -777,7 +817,7 @@ export const ALERT_KIND: Record<string, { short: string; text: (subject: string,
   },
   item: {
     short: "stored note could not be opened",
-    text: () => "A stored note could not be opened. It is hidden from everyone until this is fixed. The person who runs the server can find which note with the command line.",
+    text: () => "A stored note could not be opened. It is hidden from everyone until this is fixed. The person who runs the server can find out which note it is with the command \"witan alerts\".",
   },
   status_scope: {
     short: "note in a state that is not allowed",
@@ -804,6 +844,10 @@ export const ALERT_KIND: Record<string, { short: string; text: (subject: string,
     short: "account data still stored without encryption",
     text: () =>
       "After the last upgrade, some account data was still found stored without encryption. Tell the person who runs the server: the upgrade has to finish, and backups made before it still hold that data.",
+  },
+  read_audit: {
+    short: "record of who opened which notes could not be opened",
+    text: () => "A record of who opened which notes could not be opened. It may have been changed. Ask the person who runs the server to look at it.",
   },
   keyring: {
     short: "organisation key could not be opened",

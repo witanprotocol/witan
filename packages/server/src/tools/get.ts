@@ -13,7 +13,7 @@ import { openVersions } from "../items/sealing.js";
 import type { TokenContext } from "../oauth/tokens.js";
 import { INVALID_INPUT, NOT_FOUND, UNAVAILABLE, success, type ToolOutcome } from "./result.js";
 import { validInput } from "./schemas.js";
-import { establish, renderItems, reporterOf, rowsOf, unchangedOf, type ToolDeps } from "./shared.js";
+import { establish, renderItems, reporterOf, rowsOf, unchangedOf, withNames, type ToolDeps } from "./shared.js";
 import { WIRE_STATUSES } from "./wire.js";
 
 /** A keyring call that failed. Only the class matters: `brainGet`, `brainWithdraw` and `brainReject` answer `unavailable` for it. */
@@ -44,7 +44,7 @@ export function unavailableOnFailure<R extends object>(ring: R): R {
  * The `unavailable` answer, with one line for the operator: the stage and the class of the failure (a decision of the server, a database error code,
  * a pool that gave no connection), never a name, an ID or content. The caller sees nothing but `unavailable`.
  */
-function unavailable(d: ToolDeps, stage: "before_permit" | "key_service" | "keyring" | "read_log" | "commit", e: unknown): ToolOutcome {
+function unavailable(d: ToolDeps, stage: "before_permit" | "key_service" | "keyring" | "read_log" | "commit" | "names", e: unknown): ToolOutcome {
   d.log?.(`brain_get unavailable: ${stage}: ${failureClass(e)}`);
   return UNAVAILABLE;
 }
@@ -63,11 +63,11 @@ export async function brainGet(d: ToolDeps, token: TokenContext, args: unknown):
     if (!permit) return NOT_FOUND;
     permitted = true;
 
-    // REQ-AUTHZ-043: from here on a failure must not tell a permitted item from an absent one. Only the four named causes are `unavailable`: the key
-    // service, the keyring (every call through `keyring` below), the read log and the commit. Anything else, the item store included, is NOT_FOUND.
+    // REQ-AUTHZ-043: from here on a failure must not tell a permitted item from an absent one. Only the named causes are `unavailable`: the key service, the
+    // keyring (every call through `keyring` below), the read log, the commit, which writes the read audit record, and the names. Anything else, the item store included, is NOT_FOUND.
     const keyring = unavailableOnFailure(d.ring);
     const deps: ToolDeps = { ...d, ring: keyring };
-    const opened = await openVersions([permit], { keys: d.keys, ring: keyring, loadRows: rowsOf(d, ctx), report: reporterOf(deps, ctx), unchanged: unchangedOf(deps) });
+    const opened = await openVersions([permit], { keys: d.keys, ring: keyring, audit: ctx.audit, loadRows: rowsOf(d, ctx), report: reporterOf(deps, ctx), unchanged: unchangedOf(deps) });
     const body = opened.opened.get(permit.id);
     if (!body) return NOT_FOUND;
 
@@ -83,9 +83,14 @@ export async function brainGet(d: ToolDeps, token: TokenContext, args: unknown):
       return unavailable(d, "read_log", e);
     }
     try {
-      await ctx.commit();
+      await ctx.commit({ ids: [id], as: "content" });
     } catch (e) {
       return unavailable(d, "commit", e);
+    }
+    try {
+      await withNames(d, [item]);
+    } catch (e) {
+      return unavailable(d, "names", e);
     }
     return success({ item });
   } catch (e) {

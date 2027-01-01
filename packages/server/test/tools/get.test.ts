@@ -2,7 +2,10 @@
 // Copyright 2026 The Witan Authors
 import Fastify from "fastify";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { AccountRecordStore } from "../../src/accounts/store.js";
 import { settleAlerts } from "../../src/alerts/raise.js";
+import type { PersonHandle } from "../../src/directory/types.js";
+import { makeIntegrityReporter } from "../../src/items/integrity.js";
 import { readLogStartup } from "../../src/items/read-log.js";
 import { registerTamper } from "../../src/test-seam/tamper.js";
 import { ContextRejected } from "../../src/authz/context.js";
@@ -54,6 +57,75 @@ describe("brain_get (REQ-TOOL-301, 007, 008, 009; REQ-ITEM-013, 021; REQ-RET-007
     });
     expect(JSON.stringify(w)).not.toContain("display_name");
     expect(toCallToolResult(await get(id)).content[0]).toMatchObject({ type: "text" });
+  });
+
+  // REQ-PRIN-026 item 4, REQ-PROV-009, REQ-AUTHZ-043 (display names), TC-CRYPT-028.
+  describe("the display name of the writer and the approver", () => {
+    let store: AccountRecordStore;
+    let mine: string;
+    beforeEach(async () => {
+      store = new AccountRecordStore({ pool: e.k.db.app, keys: e.k.keys, ring: e.ring, clock: e.k.clock, report: makeIntegrityReporter({ pool: e.k.db.app, ring: e.ring, clock: e.k.clock }) });
+      e.accounts.current = store;
+      mine = await e.put({ scope: e.w.scopes.priv.carol, kind: "private", writer: e.w.carol, title: "Mine", content: "blue ink" });
+    });
+    afterEach(() => void (e.accounts.current = undefined));
+    const show = (h: string, name?: string) => store.changeRecord(h as PersonHandle, (r) => (name === undefined ? void delete r.displayName : void (r.displayName = name)));
+    const writers = async () => {
+      const at = { person: e.w.carol };
+      const list = (o: ToolOutcome) => (o.structured as { results: WireItem[] }).results.map((i) => i.provenance.writer);
+      const made = await e.call("brain_remember", { title: "New", content: "green" }, at);
+      return [item(await get(mine, e.w.carol)).provenance.writer, ...list(await e.call("brain_search", { query: "blue ink" }, at)).slice(0, 1), (made.structured as { item: WireItem }).item.provenance.writer];
+    };
+
+    it("get, search, remember and propose carry it once it is set, and drop it once it is removed", async () => {
+      const bare = { id: e.w.carol, type: "user" };
+      expect(await writers()).toEqual([bare, bare, bare]);
+      await show(e.w.carol, "Carol Jones");
+      const named = { ...bare, display_name: "Carol Jones" };
+      expect(await writers()).toEqual([named, named, named]);
+      const proposed = await e.call("brain_propose", { item_id: mine, target_scope_id: e.w.scopes.org }, { person: e.w.carol });
+      expect((proposed.structured as { item: WireItem }).item.provenance.writer).toEqual(named);
+      await show(e.w.carol);
+      expect((await writers())[0]).toEqual(bare);
+    });
+
+    it("a record that does not open leaves the bare reference and one alert; no connection of the request is held while records are read", async () => {
+      const id = await org();
+      await show(e.w.carol, "Carol Jones");
+      const open = vi.spyOn(store, "openRecords").mockImplementation(async (hs) => {
+        expect(e.k.db.app.totalCount - e.k.db.app.idleCount, "no connection of the pool is out").toBe(0);
+        return AccountRecordStore.prototype.openRecords.call(store, hs);
+      });
+      // The approver of the seeded version has no record at all.
+      expect(item(await get(id)).provenance).toMatchObject({ writer: { display_name: "Carol Jones" }, approver: { id: "ph_approver", type: "user" } });
+      expect(item(await get(id)).provenance.approver).toEqual({ id: "ph_approver", type: "user" });
+      expect(open).toHaveBeenCalledTimes(2);
+      // A search page reads its people in one call, and not before its own connection is back (Remy N3, N4).
+      await org("Second");
+      expect((((await e.call("brain_search", { query: "blue ink" }, { person: e.w.carol })).structured) as { results: WireItem[] }).results.length).toBeGreaterThan(1);
+      expect(open.mock.calls.slice(2).map(([hs]) => new Set(hs))).toEqual([new Set([e.w.carol, "ph_approver"])]);
+      await settleAlerts(e.k.db.pool);
+      expect((await e.k.db.pool.query("select 1 from integrity_alerts")).rowCount).toBe(1);
+      await show(e.w.carol);
+    });
+
+    it("the key service away: get, search and propose are unavailable and change nothing; a note already stored is returned without the name", async () => {
+      e.accounts.current = { openRecords: async (hs) => new Map(hs.map((h) => [h, { kind: "unavailable" }])) };
+      expect(await get(mine, e.w.carol)).toBe(UNAVAILABLE);
+      expect(await e.call("brain_search", { query: "blue ink" }, { person: e.w.carol })).toBe(UNAVAILABLE);
+      expect(await e.call("brain_propose", { item_id: mine, target_scope_id: e.w.scopes.org }, { person: e.w.carol })).toBe(UNAVAILABLE);
+      expect(await e.call("brain_list_pending", {}, { person: e.w.carol })).toEqual(expect.objectContaining({ isError: false })); // nobody to name
+      expect((await e.k.db.pool.query("select status from item_versions where id = $1", [mine])).rows).toEqual([{ status: "private" }]);
+      const made = await e.call("brain_remember", { title: "New", content: "green" }, { person: e.w.carol });
+      expect((made.structured as { item: WireItem }).item.provenance.writer).toEqual({ id: e.w.carol, type: "user" });
+      // A record that cannot be read at all: every reading tool is unavailable, with a line for the operator (REQ-AUTHZ-043, Display names).
+      await e.put({ scope: e.w.scopes.priv.carol, kind: "private", status: "pending", writer: e.w.carol, title: "Waiting", content: "w", target: { id: e.w.scopes.org, kind: "org" } });
+      e.accounts.current = { openRecords: async () => Promise.reject(new Error("timeout exceeded when trying to connect")) };
+      for (const [tool, args] of [["brain_get", { item_id: mine }], ["brain_search", { query: "blue ink" }], ["brain_list_pending", {}]] as const) {
+        expect(await e.call(tool, args, { person: e.w.carol }), tool).toBe(UNAVAILABLE);
+        expect(e.logs.at(-1)).toMatch(new RegExp(`^${tool} unavailable: names: `));
+      }
+    });
   });
 
   describe("REQ-TOOL-008: absent, hidden, denied and not shown are one answer", () => {
@@ -108,15 +180,39 @@ describe("brain_get (REQ-TOOL-301, 007, 008, 009; REQ-ITEM-013, 021; REQ-RET-007
     });
   });
 
-  describe("REQ-ITEM-021: successors and predecessors (slice 2a: a superseded version is read by nobody)", () => {
-    it("a superseded version is NOT_FOUND, and its successor omits `supersedes` without a marker", async () => {
-      const oldId = await e.put({ scope: e.w.scopes.org, kind: "org", status: "superseded", writer: e.w.carol, title: "v1", content: "old" });
-      const newId = await e.put({ scope: e.w.scopes.org, kind: "org", writer: e.w.carol, title: "v2", content: "new", supersedes: oldId });
-      expect(await get(oldId)).toBe(NOT_FOUND);
-      const w = item(await get(newId));
-      expect(w.status).toBe("published");
-      expect("supersedes" in w).toBe(false);
-      expect(JSON.stringify(w)).not.toContain(oldId);
+  describe("REQ-ITEM-021: successors and predecessors", () => {
+    const replacedAt = (id: string) => e.k.db.pool.query("update item_versions set superseded_at = '2026-12-02T08:00:00Z' where id = $1", [id]);
+
+    it("a member reads a superseded version with its links and the time it was replaced; a non-member gets the answer for a random id", async () => {
+      const old = await e.put({ scope: e.w.scopes.fin, kind: "group", status: "superseded", writer: e.w.carol, title: "v1", content: "old" });
+      const cur = await e.put({ scope: e.w.scopes.fin, kind: "group", writer: e.w.carol, title: "v2", content: "new", supersedes: old });
+      await replacedAt(old);
+      const was = item(await get(old, e.w.alice));
+      expect(was).toMatchObject({ status: "superseded", superseded_by: cur, provenance: { superseded_at: "2026-12-02T08:00:00.000Z" } });
+      expect(item(await get(cur, e.w.alice))).toMatchObject({ status: "published", supersedes: old });
+      expect(await get(old, e.w.bob)).toBe(NOT_FOUND);
+      expect(await get(old, e.w.alice, "ag-nopriv")).not.toBe(NOT_FOUND); // the grant on the group is enough
+    });
+
+    it("the owner reads their own superseded draft, through an agent that may read private; nobody else does", async () => {
+      const old = await e.put({ scope: e.w.scopes.priv.alice, kind: "private", status: "superseded", writer: e.w.alice, title: "draft 1", content: "old" });
+      const cur = await e.put({ scope: e.w.scopes.priv.alice, kind: "private", status: "pending", writer: e.w.alice, title: "draft 2", content: "new", supersedes: old, target: { id: e.w.scopes.fin, kind: "group" } });
+      // T6 replaced the draft when its successor was written, so the link stays while the successor waits.
+      expect(item(await get(old, e.w.alice))).toMatchObject({ status: "superseded", scope: { type: "private" }, superseded_by: cur });
+      expect(await get(old, e.w.alice, "ag-nopriv")).toBe(NOT_FOUND);
+      for (const other of [e.w.bob, e.w.carol]) expect(await get(old, other)).toBe(NOT_FOUND);
+    });
+
+    it.each(["pending", "private"] as const)("a %s correction of a shared version gives no superseded_by, to its writer either (TC-LEAK-024, 112)", async (status) => {
+      const cur = await e.put({ scope: e.w.scopes.fin, kind: "group", writer: e.w.carol, title: "v1", content: "current" });
+      const before = JSON.stringify(item(await get(cur, e.w.alice)));
+      const c = await e.put({ scope: e.w.scopes.priv.alice, kind: "private", status, writer: e.w.alice, title: "v2", content: "better", supersedes: cur, ...(status === "pending" ? { target: { id: e.w.scopes.fin, kind: "group" as const } } : {}) });
+      expect(JSON.stringify(item(await get(cur, e.w.alice)))).toBe(before);
+      expect(item(await get(c, e.w.alice))).toMatchObject({ supersedes: cur });
+      // Nor once another correction has replaced it: the link names that one alone.
+      await e.k.db.pool.query("update item_versions set status = 'superseded' where id = $1", [cur]);
+      const won = await e.put({ scope: e.w.scopes.fin, kind: "group", writer: e.w.carol, title: "v2 of carol", content: "published", supersedes: cur });
+      expect(item(await get(cur, e.w.alice)).superseded_by).toBe(won);
     });
 
     it("a successor the caller may not see is omitted without a marker", async () => {

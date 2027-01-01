@@ -9,20 +9,38 @@
 // The state change runs through `transitionVersion` on its own connection (REQ-CRYPT-032): the version row is locked, the version is checked again against
 // the locked row, the data key gets its `pending` wrap, the version moves and the requirement is computed, all in one transaction. The request's own
 // transaction has ended by then, so a request never holds two connections. The result is built from the version as it will be, before that.
-import { failureClass } from "../authz/context.js";
+import type { PoolClient } from "pg";
+import { failureClass, type RequestCtx } from "../authz/context.js";
 import { checkPrivateWrite, checkTargetScope, checkVersion } from "../authz/pep.js";
 import { KeyServiceUnavailable } from "../crypto/key-service.js";
 import { openVersions } from "../items/sealing.js";
 import { openProposal, requirementScopes, storedSnapshot } from "../items/declass.js";
-import { loadSealedRows, loadVersionLinks, loadVersionMeta, insertEvents } from "../items/store.js";
+import { storedListedScopes } from "../items/listed.js";
+import { loadSealedRows, loadVersionLinks, loadVersionMeta, insertEvents, predecessorScope } from "../items/store.js";
 import { record } from "../items/read-log.js";
 import { transitionVersion, type TransitionSpec } from "../items/transition.js";
 import type { TokenContext } from "../oauth/tokens.js";
-import { INVALID_INPUT, INVALID_STATE, NOT_FOUND, UNAVAILABLE, success, type ToolOutcome } from "./result.js";
+import { INVALID_INPUT, INVALID_STATE, NOT_FOUND, REPLACED_SINCE, UNAVAILABLE, success, type ToolOutcome } from "./result.js";
 import { validInput } from "./schemas.js";
-import { establish, renderItems, reporterOf, unchangedOf, type ToolDeps } from "./shared.js";
+import { establish, renderItems, reporterOf, unchangedOf, withNames, type ToolDeps } from "./shared.js";
 
 type Refusal = "invalid_state" | "invalid_input" | "hidden";
+
+/**
+ * REQ-WRT-030: a correction of a version in a group or org scope goes to that scope only, whatever has become of the version. One whose predecessor cannot be
+ * found fits no target, because nobody can say where it belongs.
+ */
+async function targetFitsPredecessor(db: Pick<PoolClient, "query">, itemId: string, targetId: string): Promise<boolean> {
+  const pred = await predecessorScope(db, itemId);
+  return pred === null || (pred !== "unknown" && (pred.kind === "private" || pred.id === targetId));
+}
+
+/** Whether the caller's own version corrects a version of this scope that is replaced already and that the caller may read. */
+async function replacedSince(ctx: RequestCtx, itemId: string, targetId: string): Promise<boolean> {
+  const id = (await loadVersionMeta(ctx.client, [itemId]))[0]?.supersedes;
+  const pred = id ? (await ctx.versionRefs([id]))[0] : undefined;
+  return pred !== undefined && pred.status === "superseded" && pred.scopeId === targetId && (await checkVersion(ctx, pred)) !== null;
+}
 
 export async function brainPropose(d: ToolDeps, token: TokenContext, args: unknown): Promise<ToolOutcome> {
   if (!validInput("brain_propose", args)) return INVALID_INPUT;
@@ -48,12 +66,15 @@ export async function brainPropose(d: ToolDeps, token: TokenContext, args: unkno
     if (!permit) return NOT_FOUND;
 
     // REQ-WRT-030: a correction whose predecessor is in a group or org scope is proposed to that scope only.
-    const pred = (await ctx.client.query<{ scope_id: string; scope_kind: string }>("select scope_id, scope_kind from witan_predecessor_scope($1)", [itemId])).rows[0];
-    if (pred && (pred.scope_kind === "group" || pred.scope_kind === "org") && pred.scope_id !== targetId) return INVALID_INPUT;
+    // A version that has left the private scope goes nowhere: its state decides below.
+    if (ref.scopeId === ctx.privateScopeId && !(await targetFitsPredecessor(ctx.client, itemId, targetId))) return INVALID_INPUT;
     if (ref.status !== "private") return INVALID_STATE;
+    // A correction that came back and whose item was replaced since can never be published. Said only when this person and agent may read that item (a draft of
+    // the writer's own is replaced by its correction, so only a version in the target counts). When they may not, nothing tells the two cases apart.
+    if (await replacedSince(ctx, itemId, targetId)) return REPLACED_SINCE;
 
     const report = reporterOf(d, ctx);
-    const opened = await openVersions([permit], { keys: d.keys, ring: d.ring, loadRows: (ids) => loadSealedRows(ctx.client, ids), report, unchanged: unchangedOf(d) });
+    const opened = await openVersions([permit], { keys: d.keys, ring: d.ring, audit: ctx.audit, loadRows: (ids) => loadSealedRows(ctx.client, ids), report, unchanged: unchangedOf(d) });
     const body = opened.opened.get(permit.id);
     const meta = (await loadVersionMeta(ctx.client, [itemId]))[0];
     const links = (await loadVersionLinks(ctx.client, [itemId])).get(itemId);
@@ -61,6 +82,9 @@ export async function brainPropose(d: ToolDeps, token: TokenContext, args: unkno
     // The version as it will be once the transition commits: the same ID and content, now `pending` with its target.
     const [shown] = await renderItems(ctx, d, [{ meta: { ...meta, status: "pending", targetScopeId: targetId, targetScopeKind: targetKind }, body, links }]);
     if (!shown) return NOT_FOUND;
+    // The read is recorded before the version changes (REQ-CRYPT-073): a record that cannot be written leaves the version as it was. It says "content" also
+    // when the transition below is then refused, because by then it is written.
+    await ctx.commit({ ids: [itemId], as: "content" });
     item = shown;
   } catch (e) {
     if (e instanceof KeyServiceUnavailable) return UNAVAILABLE;
@@ -69,6 +93,14 @@ export async function brainPropose(d: ToolDeps, token: TokenContext, args: unkno
   } finally {
     // Nothing was written on the request's transaction; the connection goes back before the transition takes its own.
     await ctx.abort().catch(() => undefined);
+  }
+
+  // Before the change and on no connection of the request: with the key service down nothing is changed.
+  try {
+    await withNames(d, [item]);
+  } catch (e) {
+    d.log?.(`brain_propose unavailable before the transition: ${failureClass(e)}`);
+    return UNAVAILABLE;
   }
 
   const why: { refusal: Refusal | null } = { refusal: null };
@@ -88,8 +120,7 @@ export async function brainPropose(d: ToolDeps, token: TokenContext, args: unkno
         return null;
       }
       // The predecessor's scope through the definer function, as the request's own check reads it: the predecessor may be a version the policy hides.
-      const pred = (await tx.query<{ scope_id: string; scope_kind: string }>("select scope_id, scope_kind from witan_predecessor_scope($1)", [itemId])).rows[0];
-      if (pred && (pred.scope_kind === "group" || pred.scope_kind === "org") && pred.scope_id !== targetId) {
+      if (!(await targetFitsPredecessor(tx, itemId, targetId))) {
         why.refusal = "invalid_input";
         return null;
       }
@@ -107,7 +138,7 @@ export async function brainPropose(d: ToolDeps, token: TokenContext, args: unkno
       // from them, so that a reject that commits first is seen by the requirements and one that has not is made to wait and then finds this proposal in its
       // cascade (REQ-SEC-051).
       await tx.query("select witan_lock_proposal_sources($1)", [itemId]);
-      const scopes = await requirementScopes(tx, { rows: await storedSnapshot(tx, itemId), targetScopeId: targetId, ownPrivateScopeId: ctx.privateScopeId });
+      const scopes = await requirementScopes(tx, { rows: await storedSnapshot(tx, itemId), listed: await storedListedScopes(tx, itemId), targetScopeId: targetId, ownPrivateScopeId: ctx.privateScopeId });
       await openProposal(tx, { versionId: itemId, writerHandle: ctx.person, targetScopeId: targetId, scopeIds: scopes, at });
       await tx.query("update item_versions set status = 'pending', target_scope_id = $2, target_scope_kind = $3 where id = $1 and status = 'private'", [itemId, targetId, targetKind]);
       await insertEvents(tx, itemId, ["propose"], ctx.person, at);

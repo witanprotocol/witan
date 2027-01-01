@@ -61,7 +61,41 @@ describe("brain_list_pending", () => {
     for (const { item } of read(r).items) expect(item).toEqual((await a.e.call("brain_get", { item_id: item.id }, { person: w().carol })).structured["item"]);
     expect(ids(await list(w().carol, { relation: "steward" }))).toEqual([[toFin, "steward"]]);
     expect(ids(await list(w().carol, { relation: "writer" }))).toEqual([[hers, "writer"]]);
+    // The writer's display name, as brain_get gives it, read with no connection of the request held (REQ-PROV-009).
+    const db = a.e.k.db.app;
+    a.e.accounts.current = {
+      openRecords: async (hs) => {
+        expect(db.totalCount - db.idleCount, "no connection of the pool is out").toBe(0);
+        return new Map(hs.map((h) => [h, (h === w().alice ? { kind: "ok", record: { displayName: "Alice Smith" } } : { kind: "unreadable" }) as never]));
+      },
+    };
+    try {
+      const writers = read(await list(w().carol)).items.map((i) => i.item.provenance.writer);
+      expect(writers).toEqual([{ id: w().alice, type: "user", display_name: "Alice Smith" }, { id: w().carol, type: "user" }]);
+    } finally {
+      a.e.accounts.current = undefined;
+    }
     expect(ids(await list(w().alice, undefined))).toEqual([[toFin, "writer"]]);
+  });
+
+  it("REQ-ITEM-013: a writer who left the target scope is not told its place in any answer, and is told again after joining again", async () => {
+    const id = await a.proposal({ title: "For Finance" });
+    const person = "(select id from persons where person_handle = $1)";
+    const answers = async () => [
+      read(await list(w().alice)).items[0]?.item,
+      (await a.e.call("brain_get", { item_id: id }, { person: w().alice })).structured["item"] as WireItem,
+    ];
+    await pool().query(`delete from group_members where group_id = md5('G-fin')::uuid and person_id = ${person}`, [w().alice]);
+    try {
+      for (const item of await answers()) {
+        expect(item).toMatchObject({ id, status: "pending", title: "For Finance" });
+        expect(item).not.toHaveProperty("target_scope");
+        expect(JSON.stringify(item)).not.toContain(w().scopes.fin);
+      }
+    } finally {
+      await pool().query(`insert into group_members (group_id, person_id) values (md5('G-fin')::uuid, ${person})`, [w().alice]);
+    }
+    for (const item of await answers()) expect(item?.target_scope).toMatchObject({ id: w().scopes.fin, type: "group" });
   });
 
   it("REQ-TOOL-502: a version the person wrote and stewards is listed once, as the writer's", async () => {

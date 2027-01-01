@@ -13,6 +13,8 @@ export interface ShellSource {
   isPrivileged: (handle: PersonHandle) => Promise<boolean>;
   /** An enabled admin, read live (the people Home offers Administration to). */
   isAdmin: (handle: PersonHandle) => Promise<boolean>;
+  /** Whether this server has the Brain pages. */
+  brain?: boolean;
 }
 
 declare module "fastify" {
@@ -43,6 +45,7 @@ export async function shellFor(reply: FastifyReply, handle: PersonHandle, curren
     signedInAs: record.kind === "ok" ? record.record.name : handle,
     csrf,
     current,
+    brain: source.brain ?? false,
     steward,
     admin,
     ...(extra.approvals !== undefined ? { approvals: extra.approvals } : {}),

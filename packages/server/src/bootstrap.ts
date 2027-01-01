@@ -30,6 +30,7 @@ import { guardedSweep, SWEEP_INTERVAL_MS } from "./items/wrap-sweep.js";
 
 /** How often a server still waiting for setup looks for the org key (final review Q1). */
 const PICKUP_INTERVAL_MS = 2000;
+import { createReadAuditSink, PeriodKeyUnusable, startReadAuditMaintenance, type ServingReadAuditSink } from "./items/read-audit.js";
 import { readLogStartup, startReadLogMaintenance, writesPausedUntil, type PauseHooks } from "./items/read-log.js";
 import { createSigner, lazySigner, type Signer } from "./oauth/signer.js";
 import { BuiltinDirectory } from "./directory/builtin.js";
@@ -48,6 +49,7 @@ import type { CimdDeps } from "./oauth/cimd.js";
 import type { Embedder } from "./search/embedder.js";
 import { createEmbedder } from "./search/embedder-factory.js";
 import { createProjection, type Projection } from "./search/projection.js";
+import { SearchQueue } from "./search/queue.js";
 import type { ToolDeps } from "./tools/shared.js";
 import { checkBeforeMigrations, directoryGate } from "./upgrade/gate.js";
 
@@ -69,6 +71,7 @@ export interface Server {
   verifier: ScheduledVerifier;
   /** The actions that must be completed once begun (REQ-AUD-020 item 5): slice 5 registers its resumers here. */
   inProgress: InProgress;
+  readAudit: ServingReadAuditSink;
   toolLimiter: ToolCallLimiter;
 }
 
@@ -254,8 +257,10 @@ export async function createServer(
   const transitionPool = createTransitionPool(runtime, { serverTimeout });
   // The change check of a read (REQ-CRYPT-032 item 3) has two connections of its own: a read never waits on the pool it already holds a connection of (Cass R3-1).
   const changePool = createPool(runtime, { max: 2, connectionTimeoutMs: 1000, statementTimeoutMs: 2000 });
+  const readAudit = createReadAuditSink({ pool, ring, keys, clock, onFailure: (e) => log(`read audit: a record could not be written: ${e instanceof PeriodKeyUnusable ? "period_key" : failureClass(e)}`) });
   const tools: ToolDeps = {
     changePool,
+    accounts,
     audit,
     ...(extra.readStep ? { readStep: extra.readStep } : {}),
     transition: { pool: transitionPool, bounds: cfg.transition, report: makeIntegrityReporter({ pool, ring, clock }), ...(extra.transitionStep ? { step: extra.transitionStep } : {}) },
@@ -265,6 +270,7 @@ export async function createServer(
       directory: extra.wrapDirectory ? extra.wrapDirectory(directory) : directory,
       keys,
       clock,
+      readAudit,
       health: extra.wrapHealth ? extra.wrapHealth(health) : health,
       ...(extra.wrapPdp ? { wrapPdp: extra.wrapPdp } : {}),
     },
@@ -272,6 +278,7 @@ export async function createServer(
     ring,
     clock,
     embedder,
+    searches: new SearchQueue(),
     labels: cfg.labels,
     ...(projection ? { rebuild: () => projection.ensure() } : {}),
     alarm: (a) => log(`tools: a version was filtered in and then denied (${a.kind}) ${a.versionId}`),
@@ -347,6 +354,8 @@ export async function createServer(
   }, SWEEP_INTERVAL_MS);
   sweepTimer.unref();
   const maintenance = startReadLogMaintenance(pool, extra.log ?? (() => undefined));
+  // The read audit's retention (REQ-CRYPT-073, 074), first before the server listens: a restore brings back records and keys that were gone.
+  const readAuditMaintenance = await startReadAuditMaintenance({ pool, ring, clock }, (e) => log(`read audit retention failed; will retry: ${failureClass(e)}`));
   // An index that is ready and agrees with the item store is kept (#192); any other is rebuilt in the background, now and whenever a search finds it not ready.
   // The model is loaded first, so the projection is compared with the model ID the embedder will really report.
   if (!(await Promise.resolve(embedder.healthy?.() ?? true))) log("search: the embedding provider is not ready; search and writes are unavailable until it is");
@@ -363,6 +372,7 @@ export async function createServer(
     clearInterval(signingKeyTimer);
     lazy.signer.stop?.();
     maintenance.stop();
+    readAuditMaintenance.stop();
     await projection?.idle();
     await verifier.idle();
     await keys.close();
@@ -377,5 +387,5 @@ export async function createServer(
     await transitionPool.end().catch(() => undefined);
     await changePool.end().catch(() => undefined);
   });
-  return { cfg, pool, transitionPool, app, sessions, keys, signer: lazy.signer, projection, embedder, audit, gate, verifier, inProgress, toolLimiter };
+  return { cfg, pool, transitionPool, app, sessions, keys, signer: lazy.signer, projection, embedder, audit, gate, verifier, inProgress, readAudit, toolLimiter };
 }

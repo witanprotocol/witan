@@ -196,6 +196,7 @@
           "enum": [
             "mcp",
             "approval_page",
+            "brain_page",
             "admin",
             "system"
           ]
@@ -219,6 +220,32 @@
             "properties": {
               "channel": {
                 "const": "approval_page"
+              },
+              "agent": {
+                "type": "null"
+              },
+              "actor": {
+                "$ref": "common.schema.json#/$defs/PrincipalRef"
+              }
+            }
+          }
+        },
+        {
+          "description": "REQ-PROV-015: on the Brain page a writer only proposes or withdraws, and no agent takes part.",
+          "if": {
+            "properties": {
+              "channel": {
+                "const": "brain_page"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "activity": {
+                "enum": [
+                  "propose",
+                  "withdraw"
+                ]
               },
               "agent": {
                 "type": "null"

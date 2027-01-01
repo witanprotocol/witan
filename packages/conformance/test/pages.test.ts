@@ -142,7 +142,8 @@ describe("the steward's queue reads that look for a version", () => {
   });
 
   it("no case reads the first page of the queue to look for a version, and none reads the queue by its path (the four reads of a token, a secret, a refusal and traffic are the exception)", () => {
-    // Only a case about the page itself (admin-leak.ts: its paging and filters; script-safety.ts: the helper that follows the pages in the browser) may name the first page.
+    // Only a case about the page itself (admin-leak.ts: its paging and filters; script-safety.ts: the helper that follows the pages in the browser;
+    // brain.ts: TC-LEAK-095, what the page answers while titles cannot be recorded, which the queue's own readers refuse as not live) may name the first page.
     const first = /\b(?:QUEUE_NEWEST|queueOf)\b|["'`]\/approvals\?/g;
     const bare = /\.get\("\/approvals"\)/g;
     const firstPage: Record<string, number> = {};
@@ -154,7 +155,7 @@ describe("the steward's queue reads that look for a version", () => {
       const m = lines.join("\n").match(bare)?.length ?? 0;
       if (m > 0) barePath[f] = m;
     }
-    expect(firstPage).toEqual({ "admin-leak.ts": 4, "script-safety.ts": 1 });
+    expect(firstPage).toEqual({ "admin-leak.ts": 4, "brain.ts": 1, "script-safety.ts": 1 });
     // approval.ts: the anti-CSRF token in TC-POIS-045; account-security.ts: the secret scan of TC-AUTH-045; account-2c.ts: the refusal of TC-AUTH-047 (g); factors.ts: traffic.
     expect(barePath).toEqual({ "account-2c.ts": 1, "account-security.ts": 1, "approval.ts": 1, "factors.ts": 3 });
   });

@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
 // The laundering and declassification cases of slice 2b (spec/security/conformance-cases.md section 1, plan Task 17): TC-LEAK-010 and 011 (get and search; the
-// `brain_list_pending` calls are in leak.ts), 030 to 035, 037 (a) and (b), 071 (a) to (c) with the reject run, and 083 (a), (b), (d).
+// `brain_list_pending` calls are in leak.ts), 030 to 035, 037, 071 (a) to (c) with the reject run, and 083 (a), (b), (d).
 // Written from the spec text. A case reads F1 as alice, then writes into org or S-sales within the observation window W (set short by `quiesceReads`), so
 // the server must route the proposal through carol's declassification (REQ-SEC-035 to 037). The audit clause of TC-LEAK-032 reads the item store's audit
 // records (`audit-read.ts`). The history clause of TC-LEAK-032 is checked where the server returns `provenance.history` (REQ-EXT-007), which is the case's own condition.
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { Browser, Pg } from "../pages.js";
-import { confirmDeclass, confirmOnPage, declassPage, declassQueueOf, historyOf, propose, queueLists, readQueue, differ, rejectDeclass, rejectOnPage, shape, stateOf, stepUpAccepted, uniq, versionPage, withdraw, type Proposed } from "./approval-support.js";
+import { confirmDeclass, confirmOnPage, declassPage, declassQueueOf, drainQueue, historyOf, propose, queueLists, readQueue, differ, rejectDeclass, rejectOnPage, shape, stateOf, stepUpAccepted, uniq, versionPage, withdraw, type Proposed } from "./approval-support.js";
 import { FIXTURE_AGENT_GRANTS, canary } from "../fixture.js";
 import { outcomeOf } from "../admin-driver.js";
 import { notBuilt } from "./support.js";
@@ -49,6 +49,50 @@ export function declassificationCases(w: World): void {
     afterAll(async () => {
       await fixtureSanity(w, "end");
     }, 120_000);
+
+    it("TC-LEAK-100 a declassification request in a list shows no title and binds nobody", { timeout: 300_000 }, async () => {
+      // REQ-WRT-024, REQ-WRT-029 item 3, REQ-SEC-070 item 5, 037
+      // What earlier cases left for frank is rejected first, so that each list holds one request and no title of another proposal.
+      const first = await session("frank");
+      await drainQueue(first);
+      for (let i = 0; i < 50; i++) {
+        const queue = await declassQueueOf(first);
+        const link = queue.links().find((l) => /\/declassifications\/[^/]+$/.test(l.href));
+        if (!link) break;
+        await first.submit(await first.get(new URL(link.href, queue.url)), { action: /reject/ });
+      }
+      await w.quiesceReads(600);
+      const handle = await w.handle("frank");
+      const reads = async (): Promise<string> => (await a.sql("item", `select count(*) from readlog.entries where person_handle = '${handle}'`)).trim();
+      let y: Proposed | undefined;
+      let x: Proposed | undefined;
+      await a.addMember("G-sales", "alice");
+      w.forget();
+      try {
+        expect((await getItem(w, "alice", "claude", w.id("SA1"))).isError, "alice reads SA1").toBe(false);
+        y = await propose(w, "alice", "S-fin");
+        const id = (await a.sql("item", `select id from declassifications where proposal_version_id = '${y.versionId}'`)).trim();
+        expect(id, "control: Y waits for one declassification").toMatch(/^\S+$/);
+        const frank = await session("frank");
+        expect(await reads(), "control: frank has read nothing within W").toBe("0");
+        const lists = { "the approval list": await readQueue(frank), "the list of requests": await declassQueueOf(frank) };
+        for (const [name, list] of Object.entries(lists)) {
+          const requests = list.links().filter((l) => /\/declassifications\/[^/]+$/.test(l.href));
+          expect(requests.map((l) => l.href), `${name} shows the one request`).toEqual([`/declassifications/${id}`]);
+          for (const scope of ["S-sales", "S-fin"]) expect(requests[0]!.text, `${name} names ${scope}`).toContain(scope);
+          expect(list.html, `${name} shows no title and no content of Y`).not.toContain(y.marker);
+        }
+        expect(await reads(), "no read log entry for frank from these pages").toBe("0");
+        x = await propose(w, "frank", "org");
+        expect(await queueLists(await session("dave"), x.marker), "X is in dave's queue at once").toBe(true);
+        expect((await a.sql("item", `select count(*) from version_listed_scopes where version_id = '${x.versionId}'`)).trim(), "X has no listed scope").toBe("0");
+      } finally {
+        await a.removeMember("G-sales", "alice");
+        w.forget();
+        if (x) await withdraw(w, "frank", x);
+        if (y) await withdraw(w, "alice", y);
+      }
+    });
 
     it("TC-LEAK-010 a pending item is invisible to other members of the target scope (get and search)", async () => {
       // REQ-AUTHZ-002, 031; REQ-WRT-004
@@ -444,7 +488,29 @@ export function declassificationCases(w: World): void {
     });
 
     notBuilt("TC-LEAK-032 history", "the history feature is off in 2b (planning question Q6), so the history clauses (no reject event, no actor) have nothing to read");
-    notBuilt("TC-LEAK-037 (c)", "the removed-source clause needs deletion and erasure (slice 5)");
+    it("TC-LEAK-037 (c) two-step laundering through a correction of a private note", async () => {
+      // REQ-SEC-050, 057, 036, 037
+      await a.setReadLogWindow(120);
+      await w.quiesceReads(120);
+      expect((await getItem(w, "alice", "claude", w.id("F1"))).isError).toBe(false);
+      await a.setClock(new Date(a.serverNow().getTime() + 60_000));
+      w.forget();
+      const marker = uniq("n3");
+      const note = await w.call("alice", "claude", "brain_remember", { title: `Note ${uniq("n")}`, content: "A private note." });
+      expect(note.isError, note.text).toBe(false);
+      await a.setClock(new Date(a.serverNow().getTime() + 180_000));
+      w.forget();
+      const n2 = await w.call("alice", "claude", "brain_supersede", { item_id: itemIdOf(note), title: `Note ${marker}`, content: `Private ${marker}.` });
+      expect(n2.isError, n2.text).toBe(false);
+      const sent = await w.call("alice", "claude", "brain_propose", { item_id: itemIdOf(n2), target_scope_id: w.scope("org") });
+      expect(sent.isError, sent.text).toBe(false);
+      expect(await declassPage(await session("carol"), marker), "N2 needs carol's declassification").toBeDefined();
+      expect(await queueLists(await session("dave"), marker), "and is hidden from dave").toBe(false);
+      for (const r of [note, n2]) {
+        const s = (await a.inspect(itemIdOf(r))).sources;
+        expect([...s.observed, ...s.chain].map((x) => x.versionId), "F1 is in the source snapshot").toContain(w.id("F1"));
+      }
+    });
 
     it("TC-LEAK-014 citations of hidden items are omitted completely", async () => {
       // REQ-AUTHZ-033; REQ-RET-007

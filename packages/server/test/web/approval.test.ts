@@ -80,7 +80,7 @@ describe("the approval page", () => {
       try {
         await a.proposal({ target: other, title: "People note" });
         const filtered = await carol.req("GET", `/approvals?scope=${a.e.w.scopes.fin}`);
-        expect(filtered.body).toContain("<h1>Waiting for approval: 1</h1>");
+        expect(filtered.body).toContain("<h1>Waiting for you: 2</h1>\n<p>1 to approve with this filter.</p>");
         expect(filtered.body).toContain('<a href="/approvals" aria-current="page">Approvals <span class="count">2</span></a>');
       } finally {
         await pool().query("delete from scope_stewards where scope_id = $1 and person_id = (select id from persons where person_handle = $2)", [other, a.e.w.carol]);
@@ -102,6 +102,72 @@ describe("the approval page", () => {
       expect(rejected.statusCode).toBe(303);
       expect(rejected.headers.location).toBe("/approvals?done=returned");
       expect(await pending(second)).toBe(false);
+    });
+
+    it("records a title of the queue as listed, and a request it opens on its own page as read (decision #379)", async () => {
+      const id = await a.proposal();
+      const kinds = async () => (await pool().query<{ kind: string }>("select distinct kind from readlog.entries where version_id = $1 order by 1", [id])).rows.map((r) => r.kind);
+      await carol.req("GET", "/approvals");
+      expect(await kinds()).toEqual(["listed"]);
+      await carol.req("GET", `/approvals/${id}`);
+      expect(await kinds()).toContain("read");
+    });
+
+    it("opens for the person alone: another site's link to the queue goes to Home, a browser that does not say where it comes from is told, a preload or a script gets nothing, and nothing is recorded (REQ-WRT-029 item 7)", async () => {
+      // What a browser without the header and a link from elsewhere lead to: fixed pages, the same whether or not something waits.
+      const erin = await a.browserFor(a.erin);
+      const met = async () => {
+        const pages = [];
+        for (const headers of [{}, { "sec-fetch-site": "cross-site" }] as Record<string, string>[])
+          for (const [who, b] of [["steward", carol], ["no steward", erin], ["signed out", null]] as const)
+            {
+              const res = b ? await b.req("GET", "/approvals", undefined, headers) : await a.app.inject({ method: "GET", url: "/approvals", headers });
+              pages.push({ who, headers: JSON.stringify(headers), status: res.statusCode, to: res.headers["location"], body: res.body.replace(/name="csrf" value="[^"]+"/g, "") });
+            }
+        return pages;
+      };
+      const nothingWaits = await met();
+      expect((await carol.req("GET", "/approvals")).body).toContain("Waiting for you: 0");
+      const id = await a.proposal();
+      expect(await met()).toEqual(nothingWaits);
+      for (const p of nothingWaits) {
+        const what = `${p.who} ${p.headers}`;
+        if (p.headers === "{}") {
+          expect([p.status, p.to], what).toEqual([403, undefined]);
+          expect(p.body, what).toContain("<title>Approval queue not opened");
+          expect(p.body, what).toContain("<h1>This browser cannot open the approval queue</h1><p>Your browser did not say where this request came from, and Witan needs that to open the queue. Update your browser or use another one. If that does not help, ask an administrator. A link to a single request still opens in this browser.</p>");
+          expect(p.body, what).toContain('<a href="/">Back to the start</a>');
+        } else expect([p.status, p.to], what).toEqual([303, "/brain?from=queue-link"]);
+      }
+      // Home says why it opened, to whoever may approve; who signs in first gets there afterwards.
+      const from = { "sec-fetch-site": "cross-site" };
+      expect((await carol.req("GET", "/brain?from=queue-link", undefined, from)).body).toContain('<h1>Brain</h1>\n<p class="notice" role="note">The approval queue does not open from a link on another site. <a href="/approvals">Open the approval queue</a></p>');
+      expect((await erin.req("GET", "/brain?from=queue-link", undefined, from)).body).not.toContain("does not open from a link");
+      expect((await a.app.inject({ method: "GET", url: "/brain?from=queue-link", headers: from })).headers["location"]).toBe(`/signin?return_to=${encodeURIComponent("/brain?from=queue-link")}`);
+      expect((await carol.req("GET", "/brain?from=elsewhere")).body).not.toContain("does not open from a link");
+      // The page without the header still says what happened to the note.
+      expect((await carol.req("GET", "/approvals?done=published", undefined, {})).body).toContain("Published. The version is now readable in its target scope.");
+      const refused: [string, Record<string, string>, number][] = [
+        ["/approvals", { "sec-fetch-site": "cross-site", "sec-fetch-dest": "document" }, 303],
+        ["/approvals?order=newest", { "sec-fetch-site": "same-site" }, 303],
+        ["/approvals", {}, 403],
+        ...["/approvals", `/approvals/${id}`].flatMap((url): [string, Record<string, string>, number][] => [
+          [url, { "sec-fetch-site": "same-origin", "sec-purpose": "prefetch;prerender" }, 403],
+          [url, { "sec-fetch-site": "none", purpose: "prefetch" }, 403],
+          [url, { "sec-fetch-site": "same-origin", "sec-fetch-dest": "empty" }, 403],
+        ]),
+      ];
+      for (const [url, headers, status] of refused) {
+        const res = await carol.req("GET", url, undefined, headers);
+        expect([res.statusCode, res.headers["location"]], `${url} ${JSON.stringify(headers)}`).toEqual([status, status === 303 ? "/brain?from=queue-link" : undefined]);
+        expect(res.body).not.toContain("Forecast note");
+      }
+      // No page answers a HEAD, which would run the whole page for a request that shows nothing.
+      for (const url of ["/approvals", `/approvals/${id}`]) expect((await a.app.inject({ method: "HEAD", url, headers: { cookie: carol.cookieHeader() } })).statusCode, url).toBe(404);
+      expect(await logged(a.e.w.carol, id)).toEqual([]);
+      // A link in a mail leads to one request, and an address typed or kept opens the queue.
+      expect((await carol.req("GET", `/approvals/${id}`, undefined, { "sec-fetch-site": "cross-site", "sec-fetch-dest": "document" })).statusCode).toBe(200);
+      expect((await carol.req("GET", "/approvals", undefined, { "sec-fetch-site": "none", "sec-fetch-dest": "document" })).body).toContain("Forecast note");
     });
 
     it("lists nothing, and does not read, for a person who stewards no scope of it; a count appears nowhere else", async () => {
@@ -138,14 +204,31 @@ describe("the approval page", () => {
       expect(res.headers["x-frame-options"]).toBe("DENY");
       expect(res.headers["cache-control"]).toBe("no-store");
       expect(await logged(a.e.w.carol, id)).toEqual([a.e.w.scopes.fin]);
+      const both = async () => [(await carol.req("GET", `/approvals/${id}`)).body, (await carol.req("GET", "/approvals")).body] as const;
+      const [plainPage, plainQueue] = await both();
+      expect(plainPage).toContain("<dt>Written by (sign-in name)</dt><dd><bdi>alice</bdi></dd>\n<dt>Agent level");
+      expect(plainQueue).toContain("by <bdi>alice</bdi> (sign-in name).");
+      // A display name is not unique, so the labelled sign-in name stands beside it, on the queue too; both are shown as text (REQ-WRT-021, decision #386).
+      const show = (name?: string) => a.store.changeRecord(a.e.w.alice as PersonHandle, (r) => (name === undefined ? void delete r.displayName : void (r.displayName = name)));
+      try {
+        // The second one is the sign-in name of the steward who reads the page.
+        for (const [name, shown] of [["Alice <b>Smith</b>", "Alice &#60;b&#62;Smith&#60;/b&#62;"], ["carol", "carol"]] as const) {
+          await show(name);
+          const [page, queue] = await both();
+          expect(page).toContain(`<dt>Written by</dt><dd><bdi>${shown}</bdi></dd>\n<dt>Sign-in name</dt><dd><bdi>alice</bdi></dd>`);
+          expect(queue).toContain(`by <bdi>${shown}</bdi> (sign-in name: <bdi>alice</bdi>).`);
+        }
+      } finally {
+        await show();
+      }
     });
 
     it("names an agent by what the server knows first (hosts, a warning at A3 and A4), and a metadata document client's chosen name last, quoted and in its own element, on the queue line, the agent filter and the version page (REQ-PRIN-013, REQ-WRT-021)", async () => {
-      const add = (clientId: string, name: string | null, hosts: string[], level: string, status = "approved") =>
+      const add = (clientId: string, name: string | null, hosts: string[], level: string, status = "approved", registration = clientId.startsWith("https://") ? "client_id_metadata" : "pre_registered") =>
         pool().query(
-          `insert into agents (client_id, org_id, registration, auth_method, redirect_hosts, level, status, client_name) values ($1, $2, case when $1 like 'https://%' then 'client_id_metadata' else 'pre_registered' end, 'none', $3, $5, $6, $4)
+          `insert into agents (client_id, org_id, registration, auth_method, redirect_hosts, level, status, client_name) values ($1, $2, $7, 'none', $3, $5, $6, $4)
            on conflict (client_id) do update set redirect_hosts = excluded.redirect_hosts, client_name = excluded.client_name, level = excluded.level, status = excluded.status`,
-          [clientId, a.e.w.orgId, hosts, name, level, status],
+          [clientId, a.e.w.orgId, hosts, name, level, status, registration],
         );
       const mimic = "Claude (registered with this server)";
       const forged = 'Claude" (A1: proved its identity with a key or secret; status now: approved)';
@@ -170,7 +253,7 @@ describe("the approval page", () => {
       };
       const worse = (x: string, y: string) => (["A4", "A3", "A2", "A1"].find((l) => l === x || l === y) ?? x);
       // key: [client ID, chosen name or null, return hosts, level on the version, level in the registry now, the text a person reads for a given level]
-      type Case = { id: string; name: string | null; hosts: string[]; written: string; now: string; status?: string; text: (w: string) => string };
+      type Case = { id: string; name: string | null; hosts: string[]; written: string; now: string; status?: string; registration?: string; text: (w: string) => string };
       const cases: Record<string, Case> = {
         named: { id: "https://evil.example/m.json", name: "Claude", hosts: ["https://app.evil.example", "http://127.0.0.1:4000"], written: "A2", now: "A2", text: (w) => `evil.example (returns to app.evil.example, http://127.0.0.1:4000)${w}, calls itself "Claude"` },
         nameless: { id: "https://bare.example:8443/c.json", name: null, hosts: ["https://bare.example:8443"], written: "A2", now: "A2", text: (w) => `bare.example:8443 (returns to bare.example:8443)${w}, gave no name; client ID https://bare.example:8443/c.json` },
@@ -187,9 +270,12 @@ describe("the approval page", () => {
       // public client with an https redirect is A4 too and gets the same words as every other A4 route.
       cases.driftUp = { id: "https://driftup.example/m.json", name: "Claude", hosts: ["https://driftup.example"], written: "A2", now: "A4", status: "new", text: (w) => `driftup.example (returns to driftup.example)${w}, calls itself "Claude"` };
       cases.regA4 = { id: "reg-a4-client", name: "Reg Agent", hosts: ["https://app.reg.example"], written: "A4", now: "A4", text: (w) => `Reg Agent (registered with this server; returns to app.reg.example)${w}` };
+      // #128: the registration decides whose name it is, not the shape of the client ID. A client that registered itself has a server-issued ID that is no URL.
+      cases.dynamic = { id: "dyn-7f3a", name: mimic, hosts: ["https://app.dyn.example"], written: "A4", now: "A4", registration: "dynamic", text: (w) => `client ID dyn-7f3a (returns to app.dyn.example)${w}, calls itself "${mimic}"` };
+      cases.dynamicNameless = { id: "dyn-91bc", name: null, hosts: ["https://app.dyn.example"], written: "A4", now: "A4", registration: "dynamic", text: (w) => `client ID dyn-91bc (returns to app.dyn.example)${w}, gave no name` };
       const ids: Record<string, string> = {};
       for (const [k, c] of Object.entries(cases)) {
-        await add(c.id, c.name, c.hosts, c.now, c.status);
+        await add(c.id, c.name, c.hosts, c.now, c.status, c.registration);
         ids[k] = await a.proposal({ agent: c.id, agentName: c.name, agentLevel: c.written, title: `Q-${k}` });
       }
       // A pre-registered client (an administrator gave its name, level A3): no chosen name, and the warning ends the line.
@@ -220,7 +306,7 @@ describe("the approval page", () => {
       };
       for (const [k, c] of Object.entries(cases)) {
         const li = lines.find((l) => l.includes(`Q-${k}`)) ?? "";
-        const chosenName = c.id.startsWith("https://") ? c.name : null; // the name of a pre-registered client was given by the deployment
+        const chosenName = k === "regA4" ? null : c.name; // the name of a pre-registered client was given by the deployment
         const shownLevel = worse(c.written, c.now);
         // #94: the p.warning opens the entry, before the title and before the name; no warning text is left in the sentence; A1 and A2 get none.
         // A hidden prefix in the heading, outside the link, carries the same signal to heading navigation (Uma S2).
@@ -277,6 +363,13 @@ describe("the approval page", () => {
       const goneLi = ([...(await carol.req("GET", "/approvals")).body.matchAll(/<li class="item[^"]*">(.*?)<\/li>/gs)].map((m) => m[1] ?? "")).find((l) => l.includes("Q-gone")) ?? "";
       expect(goneLi.startsWith(WP.A4 ?? "")).toBe(true);
       expect((await carol.req("GET", `/approvals/${gone}`)).body).toContain(`<section class="body">\n${WP.A4}\n<h2>Content</h2>`);
+      // A client the registry does not hold has no known registration, so its name is shown as its own choice, whatever its client ID looks like (#128).
+      const lost = await a.proposal({ agent: "lost-client", agentName: mimic, agentLevel: "A4", title: "Q-lost" });
+      const lostLi = ([...(await carol.req("GET", "/approvals")).body.matchAll(/<li class="item[^"]*">(.*?)<\/li>/gs)].map((m) => m[1] ?? "")).find((l) => l.includes("Q-lost")) ?? "";
+      check("unregistered queue line", lostLi, "A4", "client ID lost-client", mimic);
+      const lostDd = agentDd((await carol.req("GET", `/approvals/${lost}`)).body);
+      expect(plain(lostDd.replace(/<dl class="agent-name">.*$/s, ""))).toBe(`client ID lost-client, ${W4}`);
+      expect(lostDd).toContain(`<dt>Name chosen by the agent</dt><dd><bdi class="chosen">${mimic}</bdi></dd>`);
       const preLi = lines.find((l) => l.includes("Q-pre")) ?? "";
       expect(preLi.startsWith(WP.A3 ?? "")).toBe(true);
       check("pre-registered queue line", preLi, "A3", pre, null);
@@ -307,7 +400,9 @@ describe("the approval page", () => {
       expect(queue).toContain(`<a href="/approvals/${id}"><span class="written">${esc(S.title)}</span></a>`);
       expect(queue).toContain(`<dt>Name chosen by the agent</dt><dd><bdi class="chosen">${esc(S.agent)}</bdi></dd>`);
       expect(queue).toContain("For <strong><bdi>Finance</bdi></strong>. Proposed ");
-      expect(queue).toContain(" by <bdi>alice</bdi>.");
+      expect(queue).toContain(" by <bdi>alice</bdi> (sign-in name).");
+      // A day without a time says whose day it is, at the end of the page (BRAIN-4).
+      expect(queue).toMatch(/<p class="fine">Dates follow world time \(UTC\), so a date can be one day off from yours\.<\/p>\s*<\/main>/);
       // The version page: each field in its element, the name behind its label, the facts before the sheet in the source.
       expect(version).toContain(`<h1 class="title"><span class="written">${esc(S.title)}</span></h1>`);
       expect(version).toContain(`<pre class="content written">${esc(S.content)}</pre>`);
@@ -446,6 +541,158 @@ describe("the approval page", () => {
       expect(anon.headers["location"]).toMatch(/^\/signin/);
       const mcp = await a.app.inject({ method: "POST", url: "/mcp", headers: { cookie: carol.cookieHeader(), "content-type": "application/json" }, payload: "{}" });
       expect(mcp.statusCode).toBe(401);
+    });
+  });
+
+  // REQ-WRT-021, 023, REQ-AUTHZ-033, REQ-SEC-070 item 5; TC-POIS-065. The confirm itself is in `test/items/approve-successor.test.ts`.
+  describe("what a correction replaces", () => {
+    const old = (over: Partial<Parameters<typeof a.e.put>[0]> = {}) => a.e.put({ scope: a.e.w.scopes.fin, kind: "group", writer: a.e.w.carol, title: "Old forecast", content: "OLDCANARY", ...over });
+    async function correct(id: string, over: Record<string, unknown> = {}): Promise<string> {
+      const r = await a.e.call("brain_supersede", { item_id: id, title: "New forecast", content: "The right number", ...over }, { person: a.e.w.alice });
+      expect(r.isError, JSON.stringify(r.structured)).toBe(false);
+      return (r.structured as { item: { id: string } }).item.id;
+    }
+    const pageOf = async (id: string) => {
+      const res = await carol.req("GET", `/approvals/${id}`);
+      expect(res.statusCode).toBe(200);
+      return res.body;
+    };
+    const words = (body: string) => body.replace(/<[^>]+>/g, "").replace(/\s+/g, " ");
+    const REPLACES = "Confirming replaces that note for every member of Finance.";
+
+    it("names the version by its title alone, says before the confirm that it is replaced for every member, and records that read", async () => {
+      const id = await old({ title: "Old <b>forecast</b>" });
+      const fix = await correct(id);
+      const body = await pageOf(fix);
+      // The box opens the page, directly under the title, at every width; the old title keeps the look of written text in it.
+      expect(body).toContain('<strong>This is a correction.</strong> It replaces: <strong><a href="/brain/notes/' + id + '"><span class="written">Old &#60;b&#62;forecast&#60;/b&#62;</span></a></strong>');
+      expect(body).toMatch(/<\/h1>\n<div class="notice correction"/);
+      // For whom it is replaced: in the box, and again above the button that does it, which says so itself.
+      expect(words(body).split(REPLACES)).toHaveLength(3);
+      expect(words(body)).not.toContain("older version");
+      expect(body.lastIndexOf("Confirming replaces")).toBeLessThan(body.indexOf(`action="/approvals/${fix}/confirm"`));
+      expect(body).toContain('<button type="submit">Confirm and replace the old note</button>');
+      const plain = await pageOf(await a.proposal());
+      expect(plain).toContain('<button type="submit">Confirm and publish</button>');
+      expect(plain).not.toContain("correction");
+      // The title, which leads to the note, and nothing else of it: no content, and it is not among the sources, which the writer did not say.
+      for (const absent of ["OLDCANARY", "Sources you can read", "The note it replaces has"]) expect(body, absent).not.toContain(absent);
+      expect(body.split(id)).toHaveLength(2);
+      expect(await logged(a.e.w.carol, id)).toEqual([a.e.w.scopes.fin]);
+      expect(await logged(a.e.w.carol, fix)).toEqual([a.e.w.scopes.fin]);
+      // The title alone is no read of the note (REQ-SEC-084). Following the link is.
+      const kinds = async () => (await a.e.k.db.pool.query<{ kind: string }>("select kind from readlog.entries where person_handle = $1 and version_id = $2 order by kind", [a.e.w.carol, id])).rows.map((r) => r.kind);
+      expect(await kinds()).toEqual(["listed"]);
+      expect((await carol.req("GET", `/brain/notes/${id}`)).body).toContain("OLDCANARY");
+      expect(await kinds()).toContain("read");
+      expect((await carol.req("GET", `/approvals/${fix}?stepped=1`)).body).toContain("Now choose Confirm and replace the old note, or Reject.");
+      // A writer who cites it sees it listed, like any source.
+      expect(await pageOf(await correct(id, { sources: [{ type: "item", item_id: id }] }))).toContain(`<span class="muted ref">${id}</span>`);
+    });
+
+    it("shows both labels when they differ, warns when the label is lost, and says nothing when they are the same", async () => {
+      const labelled = await old({ label: "Confidential" });
+      const lost = await pageOf(await correct(labelled));
+      expect(words(lost)).toContain("Warning: the note it replaces has the label Confidential. This correction has no label, so the label is gone once you confirm.");
+      expect(lost).toContain('<p class="warning" role="note"><strong>Warning:</strong> the note it replaces');
+      expect(words(await pageOf(await correct(labelled, { label: "Public" })))).toContain("The note it replaces has the label Confidential. This correction has the label Public.");
+      expect(words(await pageOf(await correct(await old(), { label: "Public" })))).toContain("The note it replaces has no label. This correction has the label Public.");
+      expect(words(await pageOf(await correct(labelled, { label: "Confidential" })))).not.toContain("The note it replaces has");
+    });
+
+    it("one whose note was replaced since is marked, offers no confirm and is refused when a confirm is sent; reject returns it", async () => {
+      const id = await old();
+      const [first, second] = [await correct(id), await correct(id, { title: "Another forecast" })];
+      const open = await pageOf(second);
+      const done = await confirm(carol, first);
+      expect(done.headers["location"]).toBe("/approvals?done=replaced");
+      expect((await carol.req("GET", "/approvals?done=replaced")).body).toContain("Published. It has replaced the old note.");
+      // The page that was open while the other one was published.
+      const sent = await carol.req("POST", `/approvals/${second}/confirm`, formFields(open, `/approvals/${second}/confirm`));
+      expect(sent.statusCode).toBe(409);
+      expect(sent.body).toContain("<h1>Another correction was published first</h1>");
+      expect(sent.body).toContain("Nothing was changed. This correction can no longer be published. You can reject it, which returns it to its writer.");
+      expect(sent.body).toContain(`<a href="/approvals/${second}">Open this request again</a>`);
+      expect(await pending(second)).toBe(true);
+      // Someone who may not see the request gets the answer they get for any.
+      expect((await (await a.browserFor(a.hana)).req("GET", `/approvals/${second}`)).statusCode).toBe(404);
+      await pool().query("update agents set status = 'blocked', return_status = 'approved' where client_id = 'ag-all'");
+      const body = await pageOf(second);
+      await pool().query("update agents set status = 'approved', return_status = null where client_id = 'ag-all'");
+      expect(body).toMatch(/<\/h1>\n<div class="warning correction"/);
+      expect(words(body)).toContain("This is a correction of an older version: Old forecast. That note has been replaced since.");
+      expect(words(body)).toContain("This correction cannot be published now. You can reject it, which returns it to its writer.");
+      for (const absent of ["Confirming replaces", `/approvals/${second}/confirm`, "once the agent is unblocked"]) expect(body, absent).not.toContain(absent);
+      expect((await carol.req("GET", `/approvals/${second}?stepped=1`)).body).toContain("Now choose Reject.");
+      expect((await carol.req("POST", `/approvals/${second}/reject`, formFields(body, `/approvals/${second}/reject`))).statusCode).toBe(303);
+      expect((await a.stateOf(second)).status).toBe("private");
+    });
+
+    it("the list marks a correction, and one that cannot be published now, without the old title or a read of it", async () => {
+      const rowOf = async (title: string) => words((await carol.req("GET", "/approvals")).body.split("<li").find((x) => x.includes(title)) ?? "");
+      const id = await old();
+      const fix = await correct(id);
+      await a.proposal({ title: "Plain note" });
+      expect(await rowOf("New forecast")).toContain("Correction For Finance");
+      expect(await rowOf("Plain note")).toContain("For Finance");
+      expect(await rowOf("Plain note")).not.toContain("Correction");
+      await pool().query("update item_versions set status = 'superseded' where id = $1", [id]);
+      expect(await rowOf("New forecast")).toContain("Correction Cannot be published now. For Finance");
+      // The same as its page: no sign of a version that is withheld.
+      await pool().query("update item_versions set status = 'withheld' where id = $1", [id]);
+      expect(await rowOf("New forecast")).not.toMatch(/Correction|Cannot be published/);
+      expect((await carol.req("GET", "/approvals")).body).not.toContain("Old forecast");
+      expect(await logged(a.e.w.carol, id)).toEqual([]);
+      expect(await pending(fix)).toBe(true);
+    });
+
+    it("gives no sign of a version that is withheld or was a private draft", async () => {
+      const draft = await a.e.put({ scope: a.e.w.scopes.priv.alice, kind: "private", writer: a.e.w.alice, title: "Old draft", content: "OLDCANARY" });
+      const fromDraft = await correct(draft);
+      expect((await a.e.call("brain_propose", { item_id: fromDraft, target_scope_id: a.e.w.scopes.fin }, { person: a.e.w.alice })).isError).toBe(false);
+      const withheld = await old();
+      const ofWithheld = await correct(withheld);
+      await pool().query("update item_versions set status = 'withheld' where id = $1", [withheld]);
+      for (const [id, pred] of [[fromDraft, draft], [ofWithheld, withheld]] as const) {
+        const body = await pageOf(id);
+        for (const sign of [pred, "Old ", "OLDCANARY", "eplace", "older version", "orrection"]) expect(body, sign).not.toContain(sign);
+        expect(await logged(a.e.w.carol, pred)).toEqual([]);
+      }
+    });
+
+    it("one that cannot be shown is still said to be replaced, with nothing else of it, no read recorded, and an alert", async () => {
+      const damaged = await old({ label: "Confidential" });
+      const fix = await correct(damaged);
+      await pool().query("update item_versions set body = set_byte(body, length(body) - 1, get_byte(body, length(body) - 1) # 1) where id = $1", [damaged]);
+      const alerts = async () => Number((await settleAllAlerts(), await pool().query<{ n: string }>("select coalesce(sum(occurrences), 0) as n from integrity_alerts")).rows[0]?.n);
+      const before = await alerts();
+      const nothingOfIt = (body: string) => {
+        for (const sign of [damaged, "Old forecast", "OLDCANARY", "Confidential"]) expect(body, sign).not.toContain(sign);
+      };
+      const body = await pageOf(fix);
+      expect(words(body)).toContain(`This is a correction. It replaces a note in Finance that cannot be shown now.${REPLACES} Ask the writer what changes before you confirm.`);
+      expect(body).toContain(`action="/approvals/${fix}/confirm"`);
+      nothingOfIt(body);
+      expect(await alerts()).toBeGreaterThan(before);
+      await pool().query("update item_versions set status = 'superseded' where id = $1", [damaged]);
+      const late = await pageOf(fix);
+      expect(words(late)).toContain("This is a correction of a note in Finance that has been replaced since and cannot be shown now.This correction cannot be published now. You can reject it, which returns it to its writer.");
+      expect(late).not.toContain(`/approvals/${fix}/confirm`);
+      nothingOfIt(late);
+      expect(await logged(a.e.w.carol, damaged)).toEqual([]);
+      await settleAllAlerts();
+    });
+
+    it("a read log fault gives neither title", async () => {
+      const fix = await correct(await old());
+      await pool().query("alter table readlog.entries rename to entries_off");
+      try {
+        const res = await carol.req("GET", `/approvals/${fix}`);
+        expect(res.statusCode).toBe(503);
+        for (const title of ["Old forecast", "New forecast"]) expect(res.body).not.toContain(title);
+      } finally {
+        await pool().query("alter table readlog.entries_off rename to entries");
+      }
     });
   });
 
@@ -677,9 +924,11 @@ describe("the approval page", () => {
         const before = await alerts();
         const res = await carol.req("GET", `/approvals/${id}`);
         expect(res.statusCode).toBe(200);
-        expect(res.body).toContain("unknown");
+        expect(res.body).toContain("<dt>Written by</dt><dd>unknown</dd>\n<dt>Agent level");
         expect(res.body).toContain("Forecast note");
-        expect((await carol.req("GET", "/approvals")).body).toContain(id);
+        const queue = (await carol.req("GET", "/approvals")).body;
+        expect(queue).toContain(id);
+        expect(queue).toContain("by unknown.");
         expect((await alerts()) - before).toBe(1);
       } finally {
         await pool().query("insert into account_records (person_handle, person_key_version, generation, sealed, updated_at) values ($1, $2, $3, $4, $5)", [saved.person_handle, saved.person_key_version, saved.generation, saved.sealed, saved.updated_at]);
@@ -694,7 +943,7 @@ describe("the approval page", () => {
       try {
         const res = await carol.req("GET", `/approvals/${id}`);
         expect(res.statusCode).toBe(200);
-        expect(res.body).toContain("unknown");
+        expect(res.body).toContain("<dt>Written by</dt><dd>unknown</dd>\n<dt>Agent level");
       } finally {
         open.mockRestore();
       }
@@ -783,7 +1032,7 @@ describe("the approval page", () => {
       await a.proposal({ title: "Elsewhere", target: a.e.w.scopes.other });
       const p1 = await carol.req("GET", "/approvals");
       expect(p1.statusCode).toBe(200);
-      expect(p1.body).toContain("Waiting for approval: 27");
+      expect(p1.body).toContain("Waiting for you: 27");
       expect(titles(p1.body)).toHaveLength(25);
       expect(p1.body).not.toContain("Previous page");
       expect(p1.body).not.toContain("Waiting one");
@@ -803,7 +1052,7 @@ describe("the approval page", () => {
       const ids = await many(26);
       await pool().query("update item_versions set body = set_byte(body, 20, get_byte(body, 20) # 255) where id = $1", [ids[1]]);
       const p1 = await carol.req("GET", "/approvals");
-      expect(p1.body).toContain("Waiting for approval: 26");
+      expect(p1.body).toContain("Waiting for you: 26");
       expect(titles(p1.body)).toHaveLength(25);
       expect(titles(p1.body)).not.toContain("Q01");
       expect(p1.body).toContain("This is the last page.");
@@ -840,8 +1089,9 @@ describe("the approval page", () => {
       // Both now wait for a declassification, so nothing in Finance is reviewable.
       await pool().query("insert into declassifications (proposal_version_id, recorded_scope_id) select id, $1 from item_versions where status = 'pending'", [a.e.w.scopes.other]);
       const empty = await carol.req("GET", `/approvals?scope=${a.e.w.scopes.fin}`);
-      expect(empty.body).toContain("Nothing is waiting for you in Finance.");
-      expect(empty.body).toContain(`<a href="/approvals">Show all my scopes.</a>`);
+      // Something may wait outside the filter, so the page speaks of the filter only.
+      expect(empty.body).toContain(`Nothing to approve with this filter. <a href="/approvals">Show all my scopes.</a>`);
+      expect(empty.body).not.toContain("Nothing is waiting for you");
     });
   });
 
@@ -851,7 +1101,7 @@ describe("the approval page", () => {
       const rs = await a.sessions.createPageSession(a.e.w.carol as PersonHandle, { kind: "recovery", expiresAt: new Date(a.e.k.clock.now().getTime() + 10 * 60_000) });
       const cookie = `__Host-witan_session=${rs.cookie}`;
       for (const url of ["/approvals", `/approvals/${id}`, "/declassifications", "/declassifications/00000000-0000-4000-8000-000000000000", "/notices", "/stepup"]) {
-        const res = await a.app.inject({ method: "GET", url, headers: { cookie } });
+        const res = await a.app.inject({ method: "GET", url, headers: { cookie, "sec-fetch-site": "same-origin" } });
         expect([302, 403, 404], `GET ${url} answered ${res.statusCode}`).toContain(res.statusCode);
       }
       const post = await a.app.inject({ method: "POST", url: `/approvals/${id}/confirm`, headers: { cookie, "content-type": "application/x-www-form-urlencoded" }, payload: "" });
