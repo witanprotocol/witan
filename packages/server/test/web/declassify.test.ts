@@ -387,10 +387,12 @@ describe("the declassification page", () => {
     expect(JSON.stringify(found.structured)).not.toContain(id);
   });
 
-  it("a removed source is shown with its recorded scope only", async () => {
+  it("a source that was replaced since is shown in full: a steward who is a member may still read it; a removed source is shown with its recorded scope only", async () => {
     const { id, src } = await laundering();
-    await pool().query("update item_versions set status = 'withheld' where id = $1", [src]);
     const req = await requirement(id, fin());
+    await pool().query("update item_versions set status = 'superseded', superseded_at = now() where id = $1", [src]);
+    expect((await carol.req("GET", `/declassifications/${req.id}`)).body).toContain("Salary bands");
+    await pool().query("update item_versions set status = 'withheld' where id = $1", [src]);
     const res = await carol.req("GET", `/declassifications/${req.id}`);
     expect(res.statusCode).toBe(200);
     expect(res.body).not.toContain("Salary bands");

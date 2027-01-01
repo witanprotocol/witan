@@ -156,7 +156,6 @@ export async function placesOf(b: BrainPages, ctx: PageCtx): Promise<Place[]> {
 
 export const placePath = (scopeId: string): string => `/brain/scopes/${scopeId}`;
 export const wrotePath = (scopeId: string): string => `/brain/wrote/${scopeId}`;
-export const notePath = (versionId: string): string => `/brain/notes/${versionId}`;
 
 /** A name or title as a page shows it, bidi isolated. */
 export const nameOf = (s: string): Html => html`<bdi>${showText(s).html}</bdi>`;

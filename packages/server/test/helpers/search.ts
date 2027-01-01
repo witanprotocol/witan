@@ -104,7 +104,7 @@ export async function startSearchEnv(dbOpts: { hostPort?: number } = {}): Promis
   const projection = createProjection({ indexer: k.db.indexer, app: k.db.app, keys: k.keys, ring: idxRing, embedder, clock: k.clock });
 
   await addAgent(k.db.pool, w.orgId, "ag-all", "approved");
-  for (const selector of ["groups", "org", "private"] as const) await addGrant(k.db.pool, "ag-all", { selector, actions: ["read", "write_private", "propose"], effect: "allow" });
+  for (const selector of ["groups", "org", "private"] as const) await addGrant(k.db.pool, "ag-all", { selector, actions: ["read", "write_private", "propose", "supersede"], effect: "allow" });
   await addAgent(k.db.pool, w.orgId, "ag-nopriv", "approved");
   for (const selector of ["groups", "org"] as const) await addGrant(k.db.pool, "ag-nopriv", { selector, actions: ["read"], effect: "allow" });
   await addGrant(k.db.pool, "ag-nopriv", { selector: "private", actions: ["read"], effect: "deny" });
@@ -136,7 +136,7 @@ export async function startSearchEnv(dbOpts: { hostPort?: number } = {}): Promis
         ...(o.target ? { targetScopeId: o.target.id, targetScopeKind: o.target.kind } : {}),
         ...(o.supersedes ? { supersedes: o.supersedes } : {}),
         ...(o.agent !== undefined ? { agent: o.agent } : {}),
-        ...(status === "private" || status === "pending" ? {} : { versionNumber: 1 }),
+        ...(o.kind === "private" ? {} : { versionNumber: 1 }),
       });
       const text = indexTextOf({ title: o.title, content: o.content });
       await index(k.db.pool, s.id, text, (await embedder.embed([text]))[0] ?? []);

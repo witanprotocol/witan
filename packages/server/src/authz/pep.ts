@@ -205,6 +205,15 @@ export async function checkReject(c: PepContext, v: VersionRef): Promise<boolean
   return bothPermit(c, pair(c, "reject", v.id, propsOf(v)));
 }
 
+/**
+ * May this caller correct this version through this agent (REQ-WRT-033, REQ-AUTHZ-042)? A version in the caller's own private scope asks for `write_private`
+ * there, any other for membership of its scope and the `supersede` grant on it. The caller of this checks `read` as well.
+ */
+export async function checkSupersede(c: PepContext, v: VersionRef): Promise<boolean> {
+  if (v.scopeId === c.privateScopeId) return v.writerHandle === c.person && (await checkPrivateWrite(c));
+  return bothPermit(c, pair(c, "supersede", v.id, propsOf(v)));
+}
+
 /** REQ-TOOL-007: may this caller and agent write into the caller's own private scope (the agent holds `write_private` on `private`)? */
 export async function checkPrivateWrite(c: PepContext): Promise<boolean> {
   return bothPermit(c, pair(c, "write_private", "new", { scope: c.privateScopeId, status: "private", writer: c.person }));

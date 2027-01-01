@@ -106,6 +106,7 @@ export interface VersionMeta {
   trustLevel: "unreviewed" | "reviewed";
   versionNumber: number | null;
   supersedes: string | null;
+  supersededAt: Date | null;
   approverHandle: string | null;
   approvedAt: Date | null;
   createdAt: Date;
@@ -127,6 +128,7 @@ interface MetaRow {
   trust_level: VersionMeta["trustLevel"];
   version_number: number | null;
   supersedes: string | null;
+  superseded_at: Date | null;
   approver_handle: string | null;
   approved_at: Date | null;
   created_at: Date;
@@ -137,7 +139,7 @@ export async function loadVersionMeta(db: Db, ids: readonly string[]): Promise<V
   if (ids.length === 0) return [];
   const { rows } = await db.query<MetaRow>(
     `select id, org_id, scope_id, scope_kind, status, target_scope_id, target_scope_kind, writer_handle, agent_client_id, agent_level, agent_name,
-            agent_written, trust_level, version_number, supersedes, approver_handle, approved_at, created_at
+            agent_written, trust_level, version_number, supersedes, superseded_at, approver_handle, approved_at, created_at
        from item_versions where id = any($1::text[])`,
     [[...ids]],
   );
@@ -157,10 +159,18 @@ export async function loadVersionMeta(db: Db, ids: readonly string[]): Promise<V
     trustLevel: r.trust_level,
     versionNumber: r.version_number,
     supersedes: r.supersedes,
+    supersededAt: r.superseded_at,
     approverHandle: r.approver_handle,
     approvedAt: r.approved_at,
     createdAt: r.created_at,
   }));
+}
+
+/** A version that names another as its predecessor, with what decides whether it replaced it (REQ-ITEM-021). */
+export interface Successor {
+  id: string;
+  status: string;
+  scopeId: string;
 }
 
 /** What a result's provenance and links are built from, per version: declared item citations in order, observed sources, and successors. */
@@ -168,7 +178,7 @@ export interface VersionLinks {
   declared: Array<{ position: number; citedVersionId: string }>;
   /** Direct `observed` rows only: never a `chain` or `request` row (REQ-PROV-007), never `declared` (those are `sources`), and never read through the write-time source-rows function (I-T5-1). */
   observed: string[];
-  successors: string[];
+  successors: Successor[];
 }
 
 export async function loadVersionLinks(db: Db, ids: readonly string[]): Promise<Map<string, VersionLinks>> {
@@ -186,9 +196,24 @@ export async function loadVersionLinks(db: Db, ids: readonly string[]): Promise<
     [list],
   );
   for (const r of seen.rows) out.get(r.version_id)?.observed.push(r.source_version_id);
-  const next = await db.query<{ id: string; supersedes: string }>("select id, supersedes from item_versions where supersedes = any($1::text[]) order by id", [list]);
-  for (const r of next.rows) out.get(r.supersedes)?.successors.push(r.id);
+  const next = await db.query<{ id: string; supersedes: string; status: string; scope_id: string }>("select id, supersedes, status, scope_id from item_versions where supersedes = any($1::text[]) order by id", [list]);
+  for (const r of next.rows) out.get(r.supersedes)?.successors.push({ id: r.id, status: r.status, scopeId: r.scope_id });
   return out;
+}
+
+/**
+ * The scope of the version that this version of the caller's own corrects, as it is now (through the owner's function: the predecessor may be hidden).
+ * Null when it corrects none; `unknown` when it names one that cannot be found.
+ */
+export async function predecessorScope(db: Db, versionId: string): Promise<{ id: string; kind: string } | null | "unknown"> {
+  const { rows } = await db.query<{ supersedes: string | null; scope_id: string | null; scope_kind: string | null }>(
+    "select v.supersedes, p.scope_id, p.scope_kind from item_versions v left join witan_predecessor_scope(v.id) p on true where v.id = $1",
+    [versionId],
+  );
+  const r = rows[0];
+  if (!r) return "unknown";
+  if (r.supersedes === null) return null;
+  return r.scope_id === null || r.scope_kind === null ? "unknown" : { id: r.scope_id, kind: r.scope_kind };
 }
 
 /**
@@ -224,6 +249,8 @@ export interface NewVersionRow {
   status: "private" | "pending";
   targetScopeId: string | null;
   targetScopeKind: "group" | "org" | null;
+  /** The version this one corrects, or null. */
+  supersedes: string | null;
   writerHandle: string;
   agentClientId: string;
   agentLevel: string;
@@ -237,9 +264,9 @@ export interface NewVersionRow {
 export async function insertVersion(db: Db, r: NewVersionRow): Promise<void> {
   await db.query(
     `insert into item_versions (id, item_id, org_id, scope_id, scope_kind, status, target_scope_id, target_scope_kind, writer_handle,
-                                agent_client_id, agent_level, agent_name, agent_written, trust_level, created_at, dek_id, body)
-     values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, true, 'unreviewed', $13, $14, $15)`,
-    [r.id, r.itemId, r.orgId, r.scopeId, r.scopeKind, r.status, r.targetScopeId, r.targetScopeKind, r.writerHandle, r.agentClientId, r.agentLevel, r.agentName, r.createdAt, r.dekId, r.body],
+                                agent_client_id, agent_level, agent_name, agent_written, trust_level, created_at, dek_id, body, supersedes)
+     values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, true, 'unreviewed', $13, $14, $15, $16)`,
+    [r.id, r.itemId, r.orgId, r.scopeId, r.scopeKind, r.status, r.targetScopeId, r.targetScopeKind, r.writerHandle, r.agentClientId, r.agentLevel, r.agentName, r.createdAt, r.dekId, r.body, r.supersedes],
   );
 }
 

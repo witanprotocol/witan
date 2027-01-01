@@ -161,6 +161,7 @@ export const signOutForm = (csrf: string, cls = "secondary"): Html => html`<form
  */
 const DONE: Record<string, string> = {
   published: "Published. The version is now readable in its target scope.",
+  replaced: "Published. It has replaced the old note.",
   returned: "Returned to the writer. Nothing was published.",
   declassified: "Declassification confirmed. The proposal can now be reviewed for its target scope.",
   declass_returned: "Returned to the writer. Nothing was declassified.",

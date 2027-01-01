@@ -112,6 +112,14 @@ describe("the read audit", () => {
       expect(await records()).toMatchObject([{ person: a.e.w.alice, agent: agRef, versions: [{ id, shown: "content" }] }]);
     });
 
+    it("brain_withdraw: the version it returns; one it refuses to open is not recorded", async () => {
+      const id = await a.proposal();
+      expect((await withdraw(id)).isError).toBe(false);
+      expect(await records()).toMatchObject([{ person: a.e.w.alice, agent: agRef, versions: [{ id, shown: "content" }] }]);
+      expect((await withdraw(id)).isError).toBe(true);
+      expect(await rows()).toHaveLength(1);
+    });
+
     it("brain_reject: the version it returns; one it refuses to open is not recorded", async () => {
       const id = await a.proposal();
       expect((await reject(id)).isError).toBe(false);
@@ -152,6 +160,18 @@ describe("the read audit", () => {
       const session = (await pool().query<{ id: string }>("select s.id from page_sessions s join persons p on p.id = s.person_id where p.person_handle = $1", [a.e.w.carol])).rows[0]?.id;
       expect(got).toHaveLength(2);
       for (const shown of ["title", "content"]) expect(got).toContainEqual({ person: a.e.w.carol, agent: null, session, versions: [{ id, shown }] });
+    });
+
+    it("the approval page of a correction: its content, and the title alone of the version it replaces, in one record", async () => {
+      const old = await a.e.put({ scope: fin(), kind: "group", status: "published", writer: a.e.w.carol, title: "Old forecast", content: "The wrong number" });
+      const o = await a.e.call("brain_supersede", { item_id: old, title: "New forecast", content: "The right number" }, { person: a.e.w.alice });
+      const id = (o.structured as { item: { id: string } }).item.id;
+      expect(await rows()).toEqual([]); // the correction holds only what the caller sent: nothing of the old version was opened
+      expect((await carol.req("GET", `/approvals/${id}`)).body).toContain("Old forecast");
+      const got = await records();
+      expect(got).toHaveLength(1);
+      expect(got[0]).toMatchObject({ person: a.e.w.carol, agent: null });
+      expect(new Set((got[0]?.["versions"] as unknown[]).map((v) => JSON.stringify(v)))).toEqual(new Set([{ id, shown: "content" }, { id: old, shown: "title" }].map((v) => JSON.stringify(v))));
     });
 
     it("the declassification page: the proposal and the sources it shows, opened in two steps, in one record", async () => {
@@ -261,6 +281,7 @@ describe("the read audit", () => {
       expect(await a.e.call("brain_search", { query: "policy" }, { person: a.e.w.bob })).toBe(UNAVAILABLE);
       expect(await a.e.call("brain_propose", { item_id: draft, target_scope_id: fin() }, { person: a.e.w.alice })).toBe(UNAVAILABLE);
       expect((await a.stateOf(draft)).status).toBe("private");
+      expect(await withdraw(proposal)).toBe(UNAVAILABLE);
       expect(await reject(proposal)).toBe(UNAVAILABLE);
       expect(await withdraw(proposal)).toBe(UNAVAILABLE);
       expect(await listPending(10)).toBe(UNAVAILABLE);
