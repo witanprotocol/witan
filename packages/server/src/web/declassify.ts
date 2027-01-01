@@ -29,10 +29,11 @@ import { makeIntegrityReporter } from "../items/integrity.js";
 import { openScopeNames, type ItemBody } from "../items/sealing.js";
 import type { ToolDeps } from "../tools/shared.js";
 import { externalLink, html, markerNote, showText, titleHtml, written, type Html } from "./html.js";
-import { doneLine, forbiddenPage, notFoundPage, page, sendHtml, steppedLine } from "./layout.js";
+import { doneLine, forbiddenPage, notFoundPage, notOpenedPage, page, sendHtml, steppedLine } from "./layout.js";
 import { fillPage, InvalidCursor, openPageCursor, sealPageCursor, type PageCursor } from "./page-cursor.js";
 import { pageOpener } from "./page-open.js";
 import { shellFor } from "./shell.js";
+import { isBackground, isPreload } from "./opened-by.js";
 import { humanRoute } from "./pages.js";
 import { declassPath, isProposalRef, isRequirementRef, oneValue } from "./refs.js";
 import { csrfOk, issueCsrf } from "./signin.js";
@@ -226,6 +227,7 @@ ${own ? html`<p role="note" class="self"><strong>You wrote this proposal. No oth
   }
 
   humanRoute(app, { method: "GET", path: "/declassifications/:ref", session: "page" }, async (req, reply) => {
+    if (isPreload(req) || isBackground(req)) return notOpenedPage(reply);
     const session = await sessionOf(req);
     if (!session) return toSignin(req, reply);
     const id = (req.params as { ref: string }).ref;

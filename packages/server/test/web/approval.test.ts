@@ -104,6 +104,68 @@ describe("the approval page", () => {
       expect(await pending(second)).toBe(false);
     });
 
+    it("opens for the person alone: another site's link to the queue goes to the start page, a browser that does not say where it comes from is told, a preload or a script gets nothing, and nothing is recorded (REQ-WRT-029 item 7)", async () => {
+      // What a browser without the header and a link from elsewhere lead to: fixed pages, the same whether or not something waits.
+      const erin = await a.browserFor(a.erin);
+      const met = async () => {
+        const pages = [];
+        for (const headers of [{}, { "sec-fetch-site": "cross-site" }] as Record<string, string>[])
+          for (const [who, b] of [["steward", carol], ["no steward", erin], ["signed out", null]] as const)
+            for (const url of ["/approvals", "/?from=queue-link"]) {
+              const res = b ? await b.req("GET", url, undefined, headers) : await a.app.inject({ method: "GET", url, headers });
+              pages.push({ who, url, headers: JSON.stringify(headers), status: res.statusCode, to: res.headers["location"], body: res.body.replace(/name="csrf" value="[^"]+"/g, "") });
+            }
+        return pages;
+      };
+      const nothingWaits = await met();
+      expect((await carol.req("GET", "/approvals")).body).toContain("Waiting for approval: 0");
+      const id = await a.proposal();
+      expect(await met()).toEqual(nothingWaits);
+      for (const p of nothingWaits) {
+        const what = `${p.who} ${p.url} ${p.headers}`;
+        if (p.url === "/approvals" && p.headers === "{}") {
+          expect([p.status, p.to], what).toEqual([403, undefined]);
+          expect(p.body, what).toContain("<title>Approval queue not opened");
+          expect(p.body, what).toContain("<h1>This browser cannot open the approval queue</h1><p>Your browser did not say where this request came from, and Witan needs that to open the queue. Update your browser or use another one. If that does not help, ask an administrator. A link to a single request still opens in this browser.</p>");
+          expect(p.body, what).toContain('<a href="/">Back to the start</a>');
+        } else if (p.url === "/approvals") {
+          expect([p.status, p.to], what).toEqual([303, "/?from=queue-link"]);
+        } else {
+          const line = {
+            steward: '</h1>\n<p class="notice" role="note">The approval queue does not open from a link on another site. <a href="/approvals">Open the approval queue</a></p>',
+            "signed out": '</h1><p class="notice" role="note">The approval queue does not open from a link on another site. Sign in, then choose Approvals.</p>',
+            "no steward": null,
+          }[p.who];
+          if (line === null) expect(p.body, what).not.toContain("does not open from a link");
+          else expect(p.body.replace(/<\/h1>\s*/, "</h1>").includes(line.replace("\n", "")), what).toBe(true);
+        }
+      }
+      expect((await carol.req("GET", "/?from=elsewhere")).body).not.toContain("does not open from a link");
+      // The page without the header still says what happened to the note.
+      expect((await carol.req("GET", "/approvals?done=published", undefined, {})).body).toContain("Published. The version is now readable in its target scope.");
+      const refused: [string, Record<string, string>, number][] = [
+        ["/approvals", { "sec-fetch-site": "cross-site", "sec-fetch-dest": "document" }, 303],
+        ["/approvals?order=newest", { "sec-fetch-site": "same-site" }, 303],
+        ["/approvals", {}, 403],
+        ...["/approvals", `/approvals/${id}`].flatMap((url): [string, Record<string, string>, number][] => [
+          [url, { "sec-fetch-site": "same-origin", "sec-purpose": "prefetch;prerender" }, 403],
+          [url, { "sec-fetch-site": "none", purpose: "prefetch" }, 403],
+          [url, { "sec-fetch-site": "same-origin", "sec-fetch-dest": "empty" }, 403],
+        ]),
+      ];
+      for (const [url, headers, status] of refused) {
+        const res = await carol.req("GET", url, undefined, headers);
+        expect([res.statusCode, res.headers["location"]], `${url} ${JSON.stringify(headers)}`).toEqual([status, status === 303 ? "/?from=queue-link" : undefined]);
+        expect(res.body).not.toContain("Forecast note");
+      }
+      // No page answers a HEAD, which would run the whole page for a request that shows nothing.
+      for (const url of ["/approvals", `/approvals/${id}`]) expect((await a.app.inject({ method: "HEAD", url, headers: { cookie: carol.cookieHeader() } })).statusCode, url).toBe(404);
+      expect(await logged(a.e.w.carol, id)).toEqual([]);
+      // A link in a mail leads to one request, and an address typed or kept opens the queue.
+      expect((await carol.req("GET", `/approvals/${id}`, undefined, { "sec-fetch-site": "cross-site", "sec-fetch-dest": "document" })).statusCode).toBe(200);
+      expect((await carol.req("GET", "/approvals", undefined, { "sec-fetch-site": "none", "sec-fetch-dest": "document" })).body).toContain("Forecast note");
+    });
+
     it("lists nothing, and does not read, for a person who stewards no scope of it; a count appears nowhere else", async () => {
       const id = await a.proposal();
       for (const who of [a.erin, a.hana, a.e.w.bob]) {
@@ -880,7 +942,7 @@ describe("the approval page", () => {
       const rs = await a.sessions.createPageSession(a.e.w.carol as PersonHandle, { kind: "recovery", expiresAt: new Date(a.e.k.clock.now().getTime() + 10 * 60_000) });
       const cookie = `__Host-witan_session=${rs.cookie}`;
       for (const url of ["/approvals", `/approvals/${id}`, "/declassifications", "/declassifications/00000000-0000-4000-8000-000000000000", "/notices", "/stepup"]) {
-        const res = await a.app.inject({ method: "GET", url, headers: { cookie } });
+        const res = await a.app.inject({ method: "GET", url, headers: { cookie, "sec-fetch-site": "same-origin" } });
         expect([302, 403, 404], `GET ${url} answered ${res.statusCode}`).toContain(res.statusCode);
       }
       const post = await a.app.inject({ method: "POST", url: `/approvals/${id}/confirm`, headers: { cookie, "content-type": "application/x-www-form-urlencoded" }, payload: "" });

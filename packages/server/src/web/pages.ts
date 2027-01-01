@@ -21,7 +21,8 @@ export const HUMAN_PAGES = new Map<string, HumanPage>();
 export function humanRoute(app: FastifyInstance, spec: HumanPage, handler: RouteHandlerMethod): void {
   HUMAN_PAGES.set(`${spec.method} ${spec.path}`, spec);
   const onRequest = spec.formOnly ? { onRequest: async (req: FastifyRequest, reply: FastifyReply) => (isForm(req) ? undefined : notAFormPage(reply)) } : {};
-  app.route({ method: spec.method, url: spec.path, handler, ...onRequest });
+  // No HEAD route beside a GET: it would run the whole page, and record what the page shows, for a request that shows nothing.
+  app.route({ method: spec.method, url: spec.path, exposeHeadRoute: false, handler, ...onRequest });
 }
 
 const isForm = (req: FastifyRequest): boolean => (req.headers["content-type"] ?? "").split(";")[0]?.trim().toLowerCase() === "application/x-www-form-urlencoded";
