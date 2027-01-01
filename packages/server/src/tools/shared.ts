@@ -140,7 +140,8 @@ export async function renderItems(ctx: RequestCtx, d: ToolDeps, items: readonly 
   const scopeIds = new Set<string>();
   for (const i of items) {
     if (i.meta.scopeKind !== "private") scopeIds.add(i.meta.scopeId);
-    if (i.meta.status === "pending" && i.meta.targetScopeId !== null) scopeIds.add(i.meta.targetScopeId);
+    const target = i.meta.status === "pending" ? i.meta.targetScopeId : null;
+    if (target !== null && ctx.readable.memberScopeIds.has(target)) scopeIds.add(target);
   }
   // A scope name that fails to open hides the versions that must show it (REQ-AUTHZ-043) and raises one content-free alert, off the request path; a scope is
   // not a subject the admin page may show, so the alert names none (REQ-CRYPT-002, REQ-CRYPT-130 items 1 and 8).
@@ -151,6 +152,7 @@ export async function renderItems(ctx: RequestCtx, d: ToolDeps, items: readonly 
       body: i.body,
       viewer: ctx.person,
       scopeNames,
+      memberScopes: ctx.readable.memberScopeIds,
       visible,
       declared: i.links.declared,
       observed: i.links.observed,

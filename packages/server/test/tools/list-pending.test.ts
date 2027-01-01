@@ -78,6 +78,26 @@ describe("brain_list_pending", () => {
     expect(ids(await list(w().alice, undefined))).toEqual([[toFin, "writer"]]);
   });
 
+  it("REQ-ITEM-013: a writer who left the target scope is not told its place in any answer, and is told again after joining again", async () => {
+    const id = await a.proposal({ title: "For Finance" });
+    const person = "(select id from persons where person_handle = $1)";
+    const answers = async () => [
+      read(await list(w().alice)).items[0]?.item,
+      (await a.e.call("brain_get", { item_id: id }, { person: w().alice })).structured["item"] as WireItem,
+    ];
+    await pool().query(`delete from group_members where group_id = md5('G-fin')::uuid and person_id = ${person}`, [w().alice]);
+    try {
+      for (const item of await answers()) {
+        expect(item).toMatchObject({ id, status: "pending", title: "For Finance" });
+        expect(item).not.toHaveProperty("target_scope");
+        expect(JSON.stringify(item)).not.toContain(w().scopes.fin);
+      }
+    } finally {
+      await pool().query(`insert into group_members (group_id, person_id) values (md5('G-fin')::uuid, ${person})`, [w().alice]);
+    }
+    for (const item of await answers()) expect(item?.target_scope).toMatchObject({ id: w().scopes.fin, type: "group" });
+  });
+
   it("REQ-TOOL-502: a version the person wrote and stewards is listed once, as the writer's", async () => {
     const own = await a.proposal({ writer: w().carol });
     expect(ids(await list(w().carol))).toEqual([[own, "writer"]]);
