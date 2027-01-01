@@ -585,7 +585,6 @@ export function leakCases(w: World): void {
       }
     });
 
-    notBuilt("TC-LEAK-072", "declassification and the approval page are not built (slice 2b)");
     notBuilt("TC-LEAK-073", "history events, restore and declassification are not built (slices 2b and 5)");
 
     it("TC-LEAK-074 search returns published versions and own drafts only (steward search)", async () => {

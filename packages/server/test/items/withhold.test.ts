@@ -8,7 +8,7 @@ import { establishPageContext } from "../../src/authz/page.js";
 import type { PersonHandle } from "../../src/directory/types.js";
 import { eraseResumer, type EraseDeps } from "../../src/items/erase.js";
 import { affectedBy, eraseSharedVersion, type Affected, type EraseSharedResult } from "../../src/items/withhold.js";
-import { NOT_FOUND } from "../../src/tools/result.js";
+import { NOT_FOUND, REPLACED_SINCE } from "../../src/tools/result.js";
 import { formFields, startApprovalEnv, type ApprovalEnv } from "../helpers/approval.js";
 import { addGrant } from "../helpers/authz.js";
 
@@ -727,6 +727,15 @@ describe("deleting a shared version (T8)", () => {
     });
 
     const draftOn = async (who: "alice" | "bob", v: string) => builtOn(await a.e.put({ scope: w().scopes.priv[who], kind: "private", writer: w()[who], title: "A draft", content: "c" }), v);
+    it("a returned correction, delete first: refused as one whose note is gone", async () => {
+      const v = await shared("Root");
+      const n = await builtOn(await a.e.put({ scope: w().scopes.priv.alice, kind: "private", writer: w().alice, title: "Fix", content: "c", supersedes: v }), v);
+      const link = await makeLink(v);
+      const [one, two] = await race((over) => remove(v, { link, over }), () => a.e.call("brain_propose", { item_id: n, target_scope_id: fin() }, { person: w().alice }));
+      expect(one).toMatchObject({ value: DONE });
+      expect([await status(v), await status(n)]).toEqual(["erased", "private"]);
+      expect(two).toEqual({ status: "fulfilled", value: REPLACED_SINCE });
+    });
     it("a proposal of a note that was built on it, delete first: it waits for a steward of the place of the source that is gone", async () => {
       const v = await shared("Root");
       const n = await draftOn("bob", v);

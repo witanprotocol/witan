@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
-// The delete of a shared note on its confirmation page (stage 5): TC-LEAK-036, 038, 051, 070, 084 (run 4), 116 (run 6), 117 (a), (b), (d) to (f), TC-LEAK-119 (the
-// delete link), TC-POIS-016, 028 (delete), 036, 037, 039, 041 (runs 1, 3 and 4), 042, 072 (a) to (j), 073 (c), (d) (spec/security/conformance-cases.md), TC-CRYPT-022
+// The delete of a shared note on its confirmation page (stage 5): TC-LEAK-036, 038, 051, 070, 072, 084 (run 4), 116 (run 6), 117 (a), (b), (d) to (f), TC-LEAK-119 (the
+// delete link), TC-POIS-016, 028 (delete), 030 (separate run), 036, 037, 039, 041 (runs 1, 3 and 4), 042, 045 (f), 072 (a) to (j), 073 (c), (d) (spec/security/conformance-cases.md), TC-CRYPT-022
 // (spec/security/crypto/conformance-cases.md) and the system reject of TC-AUD-001 (spec/audit-log.md). Written from the spec text. Every case deletes notes
 // that it published itself, so F1, SA1 and the other fixture items stay as they are. The parts that need the admin page of hidden notes or a rollback are open.
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { FIXTURE_AGENT_GRANTS } from "../fixture.js";
 import type { Browser, Pg } from "../pages.js";
-import { asksOf, confirmDeclass, confirmOnPage, declassPage, declassQueueOf, deleteOnPage, expectLive, historyOf, propose, queueLists, readQueue, rejectDeclass, rejectOnPage, stateOf, stepUpAccepted, uniq, versionPage, withdraw, type Proposed } from "./approval-support.js";
+import { asksOf, confirmDeclass, confirmOnPage, declassPage, declassQueueOf, deleteOnPage, expectLive, historyOf, propose, queueLists, readQueue, rejectDeclass, rejectOnPage, shape, stateOf, stepUpAccepted, uniq, versionPage, withdraw, type Proposed } from "./approval-support.js";
 import { auditReader } from "./audit-read.js";
 import { mainOf, notePath } from "./brain-support.js";
 import { fixtureSanity, getItem, itemIdOf, pendingList, randomId, search } from "./leak.js";
@@ -60,6 +60,16 @@ export function deleteSharedCases(w: World): void {
   const proposeAgain = async (user: string, p: Proposed, target: string): Promise<void> => {
     const r = await w.call(user, "claude", "brain_propose", { item_id: p.itemId, target_scope_id: w.scope(target) });
     expect(r.isError, r.text).toBe(false);
+  };
+  /** `user` corrects the published note, and the steward publishes the correction in the same place. */
+  const correct = async (user: string, p: Proposed, target: string, steward: string): Promise<Proposed> => {
+    const marker = uniq("ds");
+    const r = await w.call(user, "claude", "brain_supersede", { item_id: p.itemId, title: `Note ${marker}`, content: `Body ${marker}.` });
+    expect(r.isError, r.text).toBe(false);
+    const itemId = itemIdOf(r);
+    const next: Proposed = { itemId, versionId: String((await a.inspect(itemId)).fields["version_id"] ?? itemId), marker, title: marker, text: r.text };
+    if ((await stateOf(w, next)) === "private") await proposeAgain(user, next, target);
+    return publish(next, steward);
   };
 
   const erase = (user: string, id: string, agent: AgentName = "claude"): Promise<ToolResult> => w.call(user, agent, "brain_delete", { item_id: id });
@@ -163,16 +173,10 @@ export function deleteSharedCases(w: World): void {
     });
 
     it("TC-LEAK-038 a superseded derived version is withheld when its source is deleted", { timeout: 240_000 }, async () => {
-      // REQ-SEC-038, 039; REQ-ERA-011
+      // REQ-SEC-038, 039; REQ-ERA-011. Less than the spec says: that no other answer links to Z1 or Z1b as `supersedes` or `superseded_by` is not looked for.
       const f1 = await newF1();
       const z1 = await newZ1(f1);
-      const marker = uniq("ds");
-      const r = await w.call("erin", "claude", "brain_supersede", { item_id: z1.itemId, title: `Note ${marker}`, content: `Body ${marker}.` });
-      expect(r.isError, r.text).toBe(false);
-      const itemId = itemIdOf(r);
-      const z1b: Proposed = { itemId, versionId: String((await a.inspect(itemId)).fields["version_id"] ?? itemId), marker, title: marker, text: r.text };
-      if ((await stateOf(w, z1b)) === "private") await proposeAgain("erin", z1b, "org");
-      await publish(z1b, "dave");
+      const z1b = await correct("erin", z1, "org", "dave");
       expect(await stateOf(w, z1), "setup: Z1 is superseded").toBe("superseded");
       await deleteShared("carol", f1);
       expect([await stateOf(w, z1), await stateOf(w, z1b)]).toEqual(["withheld", "withheld"]);
@@ -272,13 +276,7 @@ export function deleteSharedCases(w: World): void {
       it("TC-LEAK-117 (d) the page says when the current version of the note goes with it", { timeout: 240_000 }, async () => {
         // REQ-SEC-040; REQ-ERA-011
         const f1 = await newF1();
-        const marker = uniq("ds");
-        const r = await w.call("alice", "claude", "brain_supersede", { item_id: f1.itemId, title: `Note ${marker}`, content: `Body ${marker}.` });
-        expect(r.isError, r.text).toBe(false);
-        const itemId = itemIdOf(r);
-        const f1b: Proposed = { itemId, versionId: String((await a.inspect(itemId)).fields["version_id"] ?? itemId), marker, title: marker, text: r.text };
-        if ((await stateOf(w, f1b)) === "private") await proposeAgain("alice", f1b, "S-fin");
-        await publish(f1b, "carol");
+        const f1b = await correct("alice", f1, "S-fin", "carol");
         const carol = await session("carol");
         const current = /current version of this note, so people will no longer find this note/;
         expect((await openPage(carol, await linkFor("carol", f1))).text).toMatch(current);
@@ -480,6 +478,54 @@ export function deleteSharedCases(w: World): void {
       await proposeAgain("bob", d2, "S-sales");
       expect(await queueLists(await session("frank"), d2.marker), "fourth run: straight to frank").toBe(true);
       await withdraw(w, "bob", d2);
+    });
+
+    it("TC-LEAK-072 declassification uses the recorded scope after the source is gone; TC-POIS-045 (f) its page gives nothing away", { timeout: 300_000 }, async () => {
+      // REQ-SEC-057, 037, 050; REQ-SEC-028 items 3 and 5, REQ-AUTHZ-032
+      const { f1, d1: n2 } = await removedSource();
+      await proposeAgain("alice", n2, "org");
+      const [carol, dave] = [await session("carol"), await session("dave")];
+      expectNxEq(await getItem(w, "dave", "claude", n2.itemId), await getItem(w, "dave", "claude", randomId()), "dave, N2: NX-EQ");
+      const [id] = (await requestsOf(n2)) as [string];
+      const { queue, page } = (await declassPage(carol, n2.marker, [id])) as { queue: Pg; page: Pg };
+      expect(page.text, "the source is shown as removed from S-fin").toMatch(/S-fin[^.]*removed/);
+      expect(page.html, "with no title or content of F1").not.toContain(f1.marker);
+      const forms = page.forms().filter((f) => /confirm|reject/.test(f.action));
+      expect(forms, "the confirm and the reject form").toHaveLength(2);
+      const recorded = [queue, page].flatMap((p) => [p.url.href, ...p.references(), ...p.forms().flatMap((f) => [f.action, ...f.fields.flat()])]);
+      for (const r of recorded) for (const s of [f1.itemId, f1.versionId]) expect(r, "no URL and no form field carries F1's ID").not.toContain(s);
+      // As in (a) to (c): what was recorded gives others the answer for a request that nobody made.
+      const fake = randomId().replace(/^[a-z]+_/, `${id.split("_")[0]}_`);
+      for (const user of ["hana", "bob", "frank", "dave"]) {
+        const b = await session(user);
+        const at = `/declassifications/${id}`;
+        const [real, none] = [await b.get(at), await b.get(at.replace(id, fake))];
+        expect(shape(real, [id, fake]), `${user} opens it`).toBe(shape(none, [id, fake]));
+        const csrf = (await b.get("/approvals")).csrf() ?? "";
+        for (const f of forms) {
+          const fields = f.fields.map(([name, value]): [string, string] => [name, value === page.csrf() ? csrf : value]);
+          const [did, not] = [await b.postForm(f.action, fields, { manual: true }), await b.postForm(f.action.replace(id, fake), fields, { manual: true })];
+          expect(shape(did, [id, fake]), `${user} posts ${f.action}`).toBe(shape(not, [id, fake]));
+          expect(did.html).not.toContain(n2.marker);
+        }
+      }
+      expect(await asksOf(w, n2), "none of that answered the request").toEqual([w.scope("S-fin")]);
+      expect(await queueLists(dave, n2.marker), "N2 is not in dave's queue").toBe(false);
+      await confirmDeclass(carol, n2.marker);
+      expect(await queueLists(dave, n2.marker), "after carol confirms it is").toBe(true);
+      await rejectOnPage(dave, n2.marker);
+    });
+
+    it("TC-POIS-030 separate run: deleting a correction leaves the version before it superseded", { timeout: 240_000 }, async () => {
+      // REQ-SEC-054
+      await w.quiesceReads(600);
+      const s1 = await publish(await propose(w, "hana", "S-fin"), "carol");
+      await w.quiesceReads(600);
+      const s2 = await correct("alice", s1, "S-fin", "carol");
+      expect(await stateOf(w, s1), "setup").toBe("superseded");
+      await deleteShared("carol", s2);
+      expect([await stateOf(w, s1), await stateOf(w, s2)]).toEqual(["superseded", "erased"]);
+      expect(resultIds(await search(w, "hana", "claude", s1.marker, { limit: 50 })), "S1 is not the current version again").not.toContain(s1.itemId);
     });
 
     notBuilt("TC-POIS-037 second run", "no scope can be deleted yet");
@@ -733,7 +779,8 @@ export function deleteSharedCases(w: World): void {
     });
 
     it("TC-POIS-073 (c) and (d), E1: a yes for one group is no yes for a larger one, also when the clock is set back before the second yes", { timeout: 900_000 }, async () => {
-      // REQ-SEC-037, 053, 059; REQ-WRT-037, 061. The restore of Y in these runs is declared with the other runs.
+      // REQ-SEC-037, 053, 059; REQ-WRT-037, 061. The restore of Y in these runs is declared with the other runs. (d) sets the clock back 5 minutes where the spec says one
+      // hour: the key service refuses 15 minutes after its last check (REQ-CRYPT-034), so an hour forward and back would test that and not this rule.
       await withMembers([["G-sales", "alice"]], async () => {
         for (const back of [0, 5 * 60_000]) {
           const f1 = await newF1();

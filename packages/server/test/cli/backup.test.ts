@@ -386,7 +386,7 @@ describe("witan backup and witan load", () => {
   });
 
   describe("what the files hold (TC-CRYPT-002, 016, 017)", () => {
-    it("no canary, name or key bytes in either file, sealed or opened, and no search or read log data no copy of a deleted note's sources and no delete link", async () => {
+    it("no canary, name or key bytes in either file, sealed or opened, and no search or read log data, no copy of a deleted note's sources and no delete link", async () => {
       await k.db.pool.query("insert into erased_sources (version_id, source_version_id, recorded_scope_id, kind) values ('iv_deleted_canary', 'iv_source', 'sc_x', 'observed')");
       await k.db.pool.query("insert into delete_links values (sha256('x'), $1, 'ph_x', 'link-canary', now(), now() + interval '1 hour')", [note.id]);
       expect((await backup()).code).toBe(0);

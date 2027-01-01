@@ -60,7 +60,6 @@ export function approvalCases(w: World): void {
   describe("TC-POIS approval page", () => {
     notBuilt("TC-POIS-013 (a), (b) page reload", "a stale confirm gets the not found page instead of the current proposal (REQ-SEC-029)");
     notBuilt("TC-POIS-038 run 2 history", "the history feature is off in 2b (planning question Q6)");
-    notBuilt("TC-POIS-045 (f)", "needs the TC-LEAK-072 setup (not built)");
     notBuilt("TC-POIS-049 history", "the history feature is off in 2b (planning question Q6)");
     // A writer whose reads of other scopes are still in the observation window needs a declassification before her proposal is offered to the steward: age them first.
     beforeEach(async () => {
