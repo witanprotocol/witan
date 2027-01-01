@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
 import { randomBytes } from "node:crypto";
+import pg from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { createInProgress } from "../../src/audit/in-progress.js";
 import { SESSION_COOKIE } from "../../src/auth/sessions.js";
@@ -555,16 +556,20 @@ describe("deleting a shared version (T8)", () => {
       const v = await shared("Root");
       const ids = await a.e.bulk(n, { scope: fin(), kind: "group", writer: w().alice, text: (i) => `note ${i}` });
       await pool().query("update item_versions set status = 'private', scope_kind = 'private', scope_id = $1, version_number = null where id = any ($2)", [w().scopes.priv.alice, ids]);
-      await pool().query("insert into version_sources (version_id, source_version_id, recorded_scope_id, kind) select id, $1, $2, 'observed' from unnest($3::text[]) id", [v, recorded(), ids]);
-      // In parts, because one statement may take 10 s.
-      for (let k = 1; k <= n; k += 60) {
-        await pool().query(
+      // A connection of its own: those of the pool end a statement after 10 s.
+      const c = new pg.Client({ connectionString: a.e.k.db.container.getConnectionUri() });
+      await c.connect();
+      try {
+        await c.query("insert into version_sources (version_id, source_version_id, recorded_scope_id, kind) select id, $1, $2, 'observed' from unnest($3::text[]) id", [v, recorded(), ids]);
+        await c.query(
           `with o as materialized (select id, i from unnest($1::text[]) with ordinality t(id, i))
-           insert into version_sources (version_id, source_version_id, recorded_scope_id, kind) select x.id, y.id, $2, 'observed' from o x join o y on y.i < x.i where x.i between $3 and $3 + 59`,
-          [ids, w().scopes.priv.alice, k],
+           insert into version_sources (version_id, source_version_id, recorded_scope_id, kind) select x.id, y.id, $2, 'observed' from o x join o y on y.i < x.i`,
+          [ids, w().scopes.priv.alice],
         );
+        await c.query("analyze version_sources");
+      } finally {
+        await c.end();
       }
-      await pool().query("analyze version_sources");
       const started = performance.now();
       expect((await pool().query("select count(*)::int as n from witan_names($1)", [v])).rows).toEqual([{ n }]);
       expect(performance.now() - started).toBeLessThan(2000);
