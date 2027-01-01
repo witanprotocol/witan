@@ -199,7 +199,7 @@ export function adminCryptCases(w: World): void {
         const page = await session.get(path);
         if (!page.hasForm({ field: "code" })) continue;
         const out = await session.submit(page, { field: "code" }, { code: p.code });
-        expect(outcomeOf(out) === "ok" && out.url.pathname === "/", `${path} does not accept the code (${out.url.pathname})`).toBe(false);
+        expect(outcomeOf(out) === "ok" && out.chain.some((u) => u.pathname === "/"), `${path} does not accept the code (${out.url.pathname})`).toBe(false);
       }
     });
 
