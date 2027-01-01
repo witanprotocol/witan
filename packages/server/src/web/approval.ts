@@ -15,7 +15,7 @@ import { requireFresh } from "../accounts/fresh.js";
 import type { Guard } from "../accounts/guard.js";
 import type { AccountRecordStore, OpenOutcome } from "../accounts/store.js";
 import { SESSION_COOKIE, type PageSession, type Sessions } from "../auth/sessions.js";
-import { checkVersionForPage, commitPageReads, establishPageContext, type PageCtx } from "../authz/page.js";
+import { checkPredecessorForPage, checkVersionForPage, commitPageReads, establishPageContext, type PageCtx } from "../authz/page.js";
 import { ContextRejected, ContextUnavailable } from "../authz/context.js";
 import type { PagePermit, VersionRef } from "../authz/permit.js";
 import type { Clock } from "../clock.js";
@@ -34,7 +34,7 @@ import { pageOpener } from "./page-open.js";
 import { shellFor } from "./shell.js";
 import { FROM_QUEUE_LINK, HOME, isBackground, isOwnNavigation, isPreload, saysNoSite } from "./opened-by.js";
 import { humanRoute } from "./pages.js";
-import { declassPath, isProposalRef, isVersionId, oneValue, versionPath } from "./refs.js";
+import { declassPath, isProposalRef, isVersionId, notePath, oneValue, versionPath } from "./refs.js";
 import { fillPage, InvalidCursor, openPageCursor, sealPageCursor, type PageCursor } from "./page-cursor.js";
 import { csrfOk, issueCsrf } from "./signin.js";
 import { dayText } from "./time.js";
@@ -164,6 +164,17 @@ const unavailablePage = (reply: FastifyReply): FastifyReply => sendHtml(reply, 5
 const noLongerPage = (reply: FastifyReply): FastifyReply =>
   sendHtml(reply, 409, page("No longer available", html`<h1>No longer available</h1><p>This version can no longer be confirmed from this page. Nothing was changed.</p><p><a href="/approvals">Back to the queue</a></p>`));
 
+/** The answer to a confirm of a correction whose note was replaced since. The version page says the same (`late`), so it tells this steward nothing new. */
+const replacedFirstPage = (reply: FastifyReply, id: string): FastifyReply =>
+  sendHtml(
+    reply,
+    409,
+    page(
+      "Another correction was published first",
+      html`<h1>Another correction was published first</h1><p>Nothing was changed. This correction can no longer be published. You can reject it, which returns it to its writer.</p><p><a href="${versionPath(id)}">Open this request again</a></p>`,
+    ),
+  );
+
 export function registerApprovals(app: FastifyInstance, deps: ApprovalDeps): void {
   const { sessions, tools, clock } = deps;
   const sessionOf = (req: FastifyRequest): Promise<PageSession | null> => sessions.getPageSession(req.cookies[SESSION_COOKIE] ?? "");
@@ -191,7 +202,7 @@ export function registerApprovals(app: FastifyInstance, deps: ApprovalDeps): voi
   // a total from the permitted set without opening anything; filters by scope, agent and order drawn only from the permitted set; a sealed cursor bound to
   // the page session and the filters.
 
-  type QueueRow = { id: string; scope_id: string; status: string; writer_handle: string; target_scope_id: string; agent_client_id: string | null; agent_name: string | null; agent_level: string | null; current_level: string | null; registration: string | null; redirect_hosts: string[] | null; t: string; created_at: Date };
+  type QueueRow = { id: string; scope_id: string; status: string; writer_handle: string; target_scope_id: string; agent_client_id: string | null; agent_name: string | null; agent_level: string | null; current_level: string | null; registration: string | null; redirect_hosts: string[] | null; corrects: string | null; t: string; created_at: Date };
   type Filters = { scope: string | null; agent: string | null; order: "oldest" | "newest" };
 
   /** The permitted set as SQL, with its parameters from $1: proposals ready for review in a scope the person stewards effectively, then the filters. */
@@ -294,6 +305,8 @@ export function registerApprovals(app: FastifyInstance, deps: ApprovalDeps): voi
                       (select a.redirect_hosts from agents a where a.client_id = v.agent_client_id) as redirect_hosts,
                       (select a.level from agents a where a.client_id = v.agent_client_id) as current_level,
                       (select a.registration from agents a where a.client_id = v.agent_client_id) as registration,
+                      -- The state of the version a correction replaces, under the conditions of its own page (replacedBy). Row-level security hides one this person may not see.
+                      (select p.status from item_versions p where p.id = v.supersedes and p.scope_id = v.target_scope_id and p.status in ('published', 'superseded')) as corrects,
                       to_char(v.created_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US') as t
                  from item_versions v where ${where} order by v.created_at ${dirSql}, v.id ${dirSql} limit $${params.length}`,
               params,
@@ -343,7 +356,7 @@ export function registerApprovals(app: FastifyInstance, deps: ApprovalDeps): voi
           parts === null
             ? ""
             : html`<div class="item-agent"><p class="agent-line">${level !== null ? html`${levelChip(show, level)} ` : ""}through ${show(parts.known)}</p>${parts.chosen === null ? "" : nameBlock(show(parts.chosen))}</div>`;
-        return html`<li class="item${warning === null ? "" : " warn"}">${warning ?? ""}<div class="item-main"><h3>${key === null ? "" : html`<span class="visually-hidden">Warning, ${key}: </span>`}<a href="${versionPath(r.id)}">${titleHtml(show, body.title)}</a></h3><p class="item-meta">For <strong><bdi>${show(names.get(r.target_scope_id) ?? "a scope")}</bdi></strong>. Proposed ${dayText(r.created_at)} by ${writtenBy(writers.get(r.writer_handle as PersonHandle))}.</p>${r.writer_handle === session.handle ? html`<p class="self"><strong>${SELF_TEXT}</strong></p>` : ""}</div>${agent}</li>`;
+        return html`<li class="item${warning === null ? "" : " warn"}">${warning ?? ""}<div class="item-main"><h3>${key === null ? "" : html`<span class="visually-hidden">Warning, ${key}: </span>`}<a href="${versionPath(r.id)}">${titleHtml(show, body.title)}</a></h3><p class="item-meta">${r.corrects === null ? "" : html`<span class="status${r.corrects === "superseded" ? " attn" : ""}">Correction</span> ${r.corrects === "superseded" ? "Cannot be published now. " : ""}`}For <strong><bdi>${show(names.get(r.target_scope_id) ?? "a scope")}</bdi></strong>. Proposed ${dayText(r.created_at)} by ${writtenBy(writers.get(r.writer_handle as PersonHandle))}.</p>${r.writer_handle === session.handle ? html`<p class="self"><strong>${SELF_TEXT}</strong></p>` : ""}</div>${agent}</li>`;
       });
       const option = (value: string, label: Html | string, current: string | null) => html`<option value="${value}"${value === (current ?? "") ? html` selected` : ""}>${label}</option>`;
       const filterForm = html`<form method="get" action="/approvals" class="filters">
@@ -402,31 +415,55 @@ ${requests.map((r) => html`<li><a href="${declassPath(r.id)}">Content of <bdi>${
     if (!isVersionId(id)) return notFoundPage(reply);
     const ctx = await contextFor(reply, session);
     if (!ctx) return reply;
-    let later: () => Promise<void> = async () => undefined;
+    const laters: Array<() => Promise<void>> = [];
     try {
       const request = await requestFor(ctx, id);
       if (!request) return notFoundPage(reply);
       const opened = await open(ctx, [request.permit]);
-      later = opened.later;
+      laters.push(opened.later);
       const body = opened.bodies.get(id);
       const meta = (await loadVersionMeta(ctx.client, [id]))[0];
       if (!body || !meta) return notFoundPage(reply);
-      const { view, confirmable } = await versionView(ctx, meta, body);
-      await commitPageReads(ctx, [request.ref], "content");
+      const replaced = await replacedBy(ctx, meta);
+      laters.push(replaced.later);
+      const { view, confirm } = await versionView(ctx, meta, body, replaced.note);
+      // The text of the proposal, and the title alone of the version it corrects, each recorded as what it is.
+      await commitPageReads(ctx, [request.ref, ...(replaced.note?.body ? [replaced.note.ref] : [])], (v) => (v.id === id ? "content" : "title"));
       const csrf = issueCsrf(reply);
       await ctx.abort().catch(() => undefined);
-      return sendHtml(reply, 200, page("Approval", html`${steppedLine(req.query, confirmable ? "Now choose Confirm and publish, or Reject." : "Now choose Reject.")}${view(csrf, request.proposalRef)}`, { shell: await shellFor(reply, session.handle, "approvals", csrf) }));
+      return sendHtml(reply, 200, page("Approval", html`${steppedLine(req.query, confirm !== null ? `Now choose ${confirm}, or Reject.` : "Now choose Reject.")}${view(csrf, request.proposalRef)}`, { shell: await shellFor(reply, session.handle, "approvals", csrf) }));
     } catch (e) {
       deps.log?.(`approval page unavailable: ${e instanceof Error ? e.constructor.name : "unexpected"}`);
       return unavailablePage(reply);
     } finally {
       await ctx.abort().catch(() => undefined);
-      await later();
+      for (const later of laters) await later();
     }
   });
 
-  /** What a version page shows, built from the opened body and the plaintext columns. Every value goes through `show`. */
-  async function versionView(ctx: PageCtx, meta: VersionMeta, body: ItemBody): Promise<{ confirmable: boolean; view: (csrf: string, proposalRef: string) => Html }> {
+  /** The version that a correction replaces. `body` is null when it cannot be shown: the page then says that a note is replaced, and nothing else of it. */
+  interface ReplacedNote {
+    ref: VersionRef;
+    body: ItemBody | null;
+  }
+
+  /**
+   * The predecessor of a proposal, when it is `published` or `superseded` in the scope the proposal is for and this person sees its row (REQ-WRT-021). Any other
+   * gives nothing: no line and no sign (REQ-AUTHZ-033). One whose content does not open, or whose check for this person fails, is there without its body, so
+   * the steward is told that a note is replaced; content that does not open is reported like any version. The queue asks for the same row (`corrects`).
+   */
+  async function replacedBy(ctx: PageCtx, meta: VersionMeta): Promise<{ note: ReplacedNote | null; later: () => Promise<void> }> {
+    const nothing = async (): Promise<void> => undefined;
+    const ref = meta.supersedes !== null ? (await ctx.versionRefs([meta.supersedes]))[0] : undefined;
+    if (!ref || ref.scopeId !== meta.targetScopeId || (ref.status !== "published" && ref.status !== "superseded")) return { note: null, later: nothing };
+    const permit = await checkPredecessorForPage(ctx, ref);
+    if (!permit) return { note: { ref, body: null }, later: nothing };
+    const opened = await open(ctx, [permit]);
+    return { note: { ref, body: opened.bodies.get(ref.id) ?? null }, later: opened.later };
+  }
+
+  /** What a version page shows, built from the opened body and the plaintext columns. Every value goes through `show`. `confirm`: the words of its confirm button, or null without one. */
+  async function versionView(ctx: PageCtx, meta: VersionMeta, body: ItemBody, replaced: ReplacedNote | null): Promise<{ confirm: string | null; view: (csrf: string, proposalRef: string) => Html }> {
     const q = ctx.client.query.bind(ctx.client) as PageCtx["client"]["query"];
     // The writer's name is read from the writer's own sealed record, never from a column (REQ-PRIN-026, TC-POIS-051). A record that does not open shows the
     // writer as unknown, and the open raises the alert once; an outage shows unknown and raises none.
@@ -442,8 +479,10 @@ ${requests.map((r) => html`<li><a href="${declassPath(r.id)}">Content of <bdi>${
       await q<{ id: string; kind: string }>(
         `select distinct s.source_version_id as id, s.kind from version_sources s
           where s.version_id = $1 and s.kind not in ('chain', 'request') and exists (select 1 from item_versions v where v.id = s.source_version_id)
+            and (s.source_version_id is distinct from $2 or exists (select 1 from version_citations c where c.version_id = s.version_id and c.cited_version_id = $2))
           order by s.kind, s.source_version_id`,
-        [meta.id],
+        // The version this one corrects counts as a source (REQ-SEC-034) and is not one the writer cited, unless they listed it.
+        [meta.id, meta.supersedes],
       )
     ).rows;
     let markers = 0;
@@ -482,12 +521,38 @@ ${requests.map((r) => html`<li><a href="${declassPath(r.id)}">Content of <bdi>${
 <dt>Agent status now</dt><dd>${show(AGENT_STATUS[agent ?? ""] ?? agent ?? "unknown")}</dd>
 `;
     const external = body.external.map((c) => html`<li>${written(externalLink(c.uri, deps.cfg.publicBaseUrl))}${c.title ? html` <span class="muted">${written(show(c.title))}</span>` : ""}</li>`);
+    // What a correction replaces, in a box of the server's words directly under the title. The old title was written by a person or an agent: it wears the
+    // voice of written text inside the box, as everywhere (`titleHtml`).
+    const late = replaced?.ref.status === "superseded";
+    const old = replaced?.body ? html`<a href="${notePath(replaced.ref.id)}">${titleHtml(show, replaced.body.title)}</a>` : null;
+    const labelled = (l: string | null): Html => (l === null ? html`no label` : html`the label ${written(show(l))}`);
+    const oldLabel = replaced?.body ? { shown: labelled(replaced.body.label), lost: replaced.body.label !== null && body.label === null, same: replaced.body.label === body.label } : null;
     const note = markerNote(markers);
     const blocked = agent === "blocked";
     // A confirm the writer check would refuse is not offered. The sentence names no cause: the spec does not say a steward may learn it (#168).
     const kind = (await q<{ kind: "group" | "org" | "private" }>("select kind from scopes where id = $1", [meta.targetScopeId])).rows[0]?.kind;
     const held = kind === undefined || !(await writerMayPublish(ctx.client, tools.context.directory, { id: meta.targetScopeId ?? "", kind }, meta.writerHandle));
-    const confirmable = !held && !blocked;
+    // A correction of a version that is replaced already is never published: no confirm is offered, and the server refuses one that is sent (REQ-WRT-023).
+    const confirm = held || blocked || late ? null : replaced ? "Confirm and replace the old note" : "Confirm and publish";
+    const LATE = "This correction cannot be published now. You can reject it, which returns it to its writer.";
+    const everyone = html`Confirming replaces that note for every member of ${target}.`;
+    const correction = !replaced
+      ? ""
+      : html`<div class="${late ? "warning" : "notice"} correction" role="note"><p>${
+          old !== null
+            ? late
+              ? html`<strong>This is a correction</strong> of an older version: <strong>${old}</strong>. That note has been replaced since.`
+              : html`<strong>This is a correction.</strong> It replaces: <strong>${old}</strong>`
+            : late
+              ? html`<strong>This is a correction</strong> of a note in ${target} that has been replaced since and cannot be shown now.`
+              : html`<strong>This is a correction.</strong> It replaces a note in ${target} that cannot be shown now.`
+        }</p>${late ? html`<p>${LATE}</p>` : confirm === null ? "" : html`<p>${everyone}${old === null ? " Ask the writer what changes before you confirm." : ""}</p>`}</div>\n`;
+    const labels =
+      !oldLabel || oldLabel.same
+        ? ""
+        : oldLabel.lost && confirm !== null
+          ? html`<p class="warning" role="note"><strong>Warning:</strong> the note it replaces has ${oldLabel.shown}. This correction has no label, so the label is gone once you confirm.</p>\n`
+          : html`<p>The note it replaces has ${oldLabel.shown}. This correction has ${labelled(body.label)}.</p>\n`;
     const reset = agent === "new";
     const own = meta.writerHandle === ctx.person;
     // At A3 and A4 the queue's warning block opens the sheet, so it is met before the content and the buttons (the facts margin keeps its own rows).
@@ -495,7 +560,7 @@ ${requests.map((r) => html`<li><a href="${declassPath(r.id)}">Content of <bdi>${
     // In the source the facts come first and the written sheet second; from 60rem the sheet is on the left and the facts in a margin on the right.
     const view = (csrf: string, proposalRef: string): Html => html`<p class="back"><a href="/approvals">Back to the queue</a></p>
 ${note}<h1 class="title">${title}</h1>
-<div class="version">
+${correction}<div class="version">
 <section class="about-version" aria-label="About this version">
 <dl class="facts">
 <dt>Target scope</dt><dd>${target}</dd>
@@ -505,25 +570,27 @@ ${label ? html`<dt>Label</dt><dd>${label}</dd>\n` : ""}<dt>Agent</dt>${agentLine
 </dl>
 </section>
 <section class="body">
-${warnTop ? html`${warnTop}\n` : ""}<h2>Content</h2>
+${warnTop ? html`${warnTop}\n` : ""}${labels}<h2>Content</h2>
 ${content}
 ${external.length > 0 ? html`<h2>External citations</h2>\n<ul class="links">\n${external}\n</ul>\n` : ""}${sources.length > 0 ? html`<h2>Sources you can read</h2>\n<ul class="links">\n${sources.map((s) => html`<li>${show(SOURCE_KINDS[s.kind] ?? s.kind)}: <span class="muted ref">${s.id}</span></li>`)}\n</ul>\n` : ""}${own ? html`<p role="note" class="self"><strong>${SELF_TEXT}</strong></p>\n` : ""}${
-      held
+      late
+        ? html`<p role="note">${LATE}</p>\n`
+        : held
         ? html`<p class="error" role="alert">This note cannot be confirmed as things stand. You can reject it, which returns it to its writer.</p>`
         : blocked
         ? html`<p class="error" role="alert">The agent that wrote this is blocked, so it cannot be confirmed now. It can be confirmed again once the agent is unblocked.</p>`
         : reset
           ? html`<p class="warning" role="note"><strong>Warning.</strong> The agent that wrote this has not been approved since it was reset.</p>\n`
           : ""
-    }<div class="decision">
+    }${replaced && confirm !== null ? html`<p role="note" class="replacing">${everyone}</p>\n` : ""}<div class="decision">
 ${
-  !confirmable
+  confirm === null
     ? ""
     : html`<form method="post" action="${versionPath(meta.id)}/confirm">
 <input type="hidden" name="csrf" value="${csrf}">
 <input type="hidden" name="version" value="${meta.id}">
 <input type="hidden" name="proposal" value="${proposalRef}">
-<button type="submit">Confirm and publish</button>
+<button type="submit">${confirm}</button>
 </form>
 `
 }<form method="post" action="${versionPath(meta.id)}/reject">
@@ -535,7 +602,7 @@ ${
 </div>
 </section>
 </div>`;
-    return { confirmable, view };
+    return { confirm, view };
   }
 
   // ---- Reject ----------------------------------------------------------------------------------------------------------------------------------
@@ -624,8 +691,9 @@ ${
         { keys: tools.keys, ring: tools.ring, transition: tools.transition, directory: tools.context.directory, clock, audit: deps.audit },
         { versionId: id, proposalRef: formRef, session, orgId: org, privateScopeId },
       );
-      if (out.kind === "published") return reply.code(303).header("location", "/approvals?done=published").send();
+      if (out.kind === "published") return reply.code(303).header("location", `/approvals?done=${out.replaced ? "replaced" : "published"}`).send();
       if (out.why === "not_fresh") return reply.code(303).header("location", `/stepup?return_to=${encodeURIComponent(versionPath(id))}`).send();
+      if (out.why === "replaced_before") return replacedFirstPage(reply, id);
       return noLongerPage(reply);
     } catch (e) {
       deps.log?.(`approval confirm unavailable: ${e instanceof Error ? e.constructor.name : "unexpected"}`);

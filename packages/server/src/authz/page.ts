@@ -153,21 +153,31 @@ export async function checkVersionForPage(c: PageCtx, v: VersionRef, purpose: Pa
 }
 
 /**
- * May this human read a source of a proposal on the declassification page? The user evaluation alone (no agent takes part in a page): a published version
- * of a scope the human is a member of. A source that is removed, or of a scope they cannot read, gets no permit and the page shows it as removed.
+ * May this human read a source of a proposal on the declassification page? The user evaluation alone (no agent takes part in a page): a published or
+ * superseded version of a scope the human is a member of. A source that is removed, or of a scope they cannot read, gets no permit and the page shows it as removed.
  */
 export async function checkSourceForPage(c: PageCtx, v: VersionRef): Promise<PagePermit | null> {
-  return v.status === "published" ? userMayRead(c, v, "declassify") : null;
+  return isShown(v) ? userMayRead(c, v, "declassify") : null;
 }
 
 /**
- * Which of these versions may this person read on a Brain page (REQ-BRAIN-003)? The user evaluation alone, for the published versions and for the person's own
- * private and pending ones; every other version is a deny before the decision point is asked, a pending version of someone else too, also for the person who may
+ * May this steward read the version that a proposal of their scope corrects (REQ-WRT-021)? The user evaluation alone, as for any member who opens the version.
+ * A version that is neither `published` nor `superseded` gets no permit.
+ */
+export async function checkPredecessorForPage(c: PageCtx, v: VersionRef): Promise<PagePermit | null> {
+  return isShown(v) ? userMayRead(c, v, "approve") : null;
+}
+
+const isShown = (v: VersionRef): boolean => v.status === "published" || v.status === "superseded";
+
+/**
+ * Which of these versions may this person read on a Brain page (REQ-BRAIN-003)? The user evaluation alone, for the published and superseded versions and for the
+ * person's own private and pending ones; every other version is a deny before the decision point is asked, a pending version of someone else too, also for the person who may
  * approve it (they read it on the approval page).
  */
 export async function checkVersionsForBrain(c: PageCtx, vs: readonly VersionRef[]): Promise<PagePermit[]> {
   const own = (v: VersionRef): boolean => (v.status === "private" || v.status === "pending") && v.writerHandle === c.person && v.scopeId === c.privateScopeId;
-  const permits = await Promise.all(vs.filter((v) => v.status === "published" || own(v)).map((v) => userMayRead(c, v, "brain")));
+  const permits = await Promise.all(vs.filter((v) => isShown(v) || own(v)).map((v) => userMayRead(c, v, "brain")));
   return permits.filter((p): p is PagePermit => p !== null);
 }
 

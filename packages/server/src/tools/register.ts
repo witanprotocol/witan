@@ -16,6 +16,7 @@ import { UNAVAILABLE, toCallToolResult, type ToolOutcome } from "./result.js";
 import { brainSearch } from "./search.js";
 import { ANNOTATIONS, TOOL_NAMES, descriptionOf, publishedSchemas, validOutput, type ToolName } from "./schemas.js";
 import type { ToolDeps } from "./shared.js";
+import { brainSupersede } from "./supersede.js";
 import { brainWithdraw } from "./withdraw.js";
 import { RELEASE } from "../version.js";
 
@@ -40,6 +41,7 @@ const RUN: Record<ToolName, (d: ToolDeps, t: TokenContext, args: unknown) => Pro
   brain_list_scopes: brainListScopes,
   brain_list_pending: brainListPending,
   brain_reject: brainReject,
+  brain_supersede: brainSupersede,
 };
 
 /**

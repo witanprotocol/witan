@@ -14,7 +14,7 @@ describe("row-level security", () => {
   let db: TestDb;
   let w: World;
   let indexer: pg.Client;
-  const ids = { alicePrivate: "iv_alice_private", alicePending: "iv_alice_pending", bobPrivate: "iv_bob_private", finPub: "iv_fin_pub", orgPub: "iv_org_pub", otherPub: "iv_other_pub" };
+  const ids = { alicePrivate: "iv_alice_private", alicePending: "iv_alice_pending", bobPrivate: "iv_bob_private", finPub: "iv_fin_pub", orgPub: "iv_org_pub", otherPub: "iv_other_pub", aliceOld: "iv_alice_old", bobOld: "iv_bob_old", finOld: "iv_fin_old", otherOld: "iv_other_old" };
 
   async function put(o: { id: string; scope: string; kind: "private" | "group" | "org"; status: string; writer: string; target?: string; targetKind?: string }): Promise<void> {
     await db.pool.query(
@@ -52,6 +52,11 @@ describe("row-level security", () => {
     await put({ id: ids.finPub, scope: w.scopes.fin, kind: "group", status: "published", writer: w.carol });
     await put({ id: ids.orgPub, scope: w.scopes.org, kind: "org", status: "published", writer: w.carol });
     await put({ id: ids.otherPub, scope: w.scopes.other, kind: "group", status: "published", writer: w.carol });
+    // Replaced versions (T5, T6): each is seen by whoever could see it before.
+    await put({ id: ids.aliceOld, scope: w.scopes.priv.alice, kind: "private", status: "superseded", writer: w.alice });
+    await put({ id: ids.bobOld, scope: w.scopes.priv.bob, kind: "private", status: "superseded", writer: w.bob });
+    await put({ id: ids.finOld, scope: w.scopes.fin, kind: "group", status: "superseded", writer: w.carol });
+    await put({ id: ids.otherOld, scope: w.scopes.other, kind: "group", status: "superseded", writer: w.carol });
     for (const [h, v] of [[w.alice, "iv_x"], [w.bob, "iv_y"]] as const) {
       await db.pool.query("insert into readlog.entries (person_handle, version_id, recorded_scope_id) values ($1, $2, $3)", [h, v, w.scopes.org]);
     }
@@ -141,7 +146,7 @@ describe("row-level security", () => {
   describe("what the app role sees", () => {
     it("with seeded rows in every table and no settings, every table reads as empty", async () => {
       const seeded = await db.pool.query<{ n: number }>("select count(*)::int as n from item_versions");
-      expect(seeded.rows[0]?.n).toBe(6);
+      expect(seeded.rows[0]?.n).toBe(10);
       for (const t of TABLES) {
         const owner = Number((await db.pool.query(`select count(*) as n from ${t}`)).rows[0].n);
         expect(owner, `${t} is seeded`).toBeGreaterThan(0);
@@ -163,21 +168,21 @@ describe("row-level security", () => {
       }
     });
 
-    it("sees published versions of its readable scopes and its own private and pending versions, and nothing of anyone else's", async () => {
+    it("sees published and superseded versions of its readable scopes and its own private-scope versions, and nothing of anyone else's", async () => {
       await asApp(aliceSettings(), async (c) => {
-        expect(await idsOf(c)).toEqual([ids.alicePending, ids.alicePrivate, ids.finPub, ids.orgPub].sort());
+        expect(await idsOf(c)).toEqual([ids.alicePending, ids.alicePrivate, ids.aliceOld, ids.finPub, ids.finOld, ids.orgPub].sort());
       });
     });
 
-    it("an agent that may not read the private scope sees no private or pending version", async () => {
+    it("an agent that may not read the private scope sees no private, pending or replaced draft", async () => {
       await asApp(aliceSettings(false), async (c) => {
-        expect(await idsOf(c)).toEqual([ids.finPub, ids.orgPub].sort());
+        expect(await idsOf(c)).toEqual([ids.finPub, ids.finOld, ids.orgPub].sort());
       });
     });
 
     it("a person with no group sees the org scope only", async () => {
       await asApp({ person: w.bob, ownScope: w.scopes.priv.bob, readScopes: [w.scopes.org], privateReadable: true }, async (c) => {
-        expect(await idsOf(c)).toEqual([ids.bobPrivate, ids.orgPub].sort());
+        expect(await idsOf(c)).toEqual([ids.bobPrivate, ids.bobOld, ids.orgPub].sort());
       });
     });
 
@@ -189,7 +194,7 @@ describe("row-level security", () => {
     });
 
     it("the child tables follow their version: sources, events, citations and proposals", async () => {
-      const visible = [ids.alicePending, ids.alicePrivate, ids.finPub, ids.orgPub].sort();
+      const visible = [ids.alicePending, ids.alicePrivate, ids.aliceOld, ids.finPub, ids.finOld, ids.orgPub].sort();
       await asApp(aliceSettings(), async (c) => {
         expect(await idsOf(c, "select distinct version_id as id from version_sources order by 1")).toEqual(visible);
         expect(await idsOf(c, "select distinct version_id as id from version_events order by 1")).toEqual(visible);
@@ -235,6 +240,18 @@ describe("row-level security", () => {
       await asApp(aliceSettings(), async (c) => {
         await expect(newVersion(c, "iv_bad2", w.scopes.priv.alice, w.bob)).rejects.toThrow(/row-level security/);
       });
+    });
+
+    it("replaces only the caller's own private version, and only when the agent may read the private scope", async () => {
+      const replace = (settings: ReturnType<typeof aliceSettings>, id: string) =>
+        asApp(settings, async (c) => (await c.query<{ ok: boolean }>("select witan_supersede_private($1, now(), 'ag') as ok", [id])).rows[0]?.ok);
+      for (const id of [ids.bobPrivate, ids.alicePending, ids.aliceOld, ids.finPub, "iv_none"]) expect(await replace(aliceSettings(), id), id).toBe(false);
+      expect(await replace(aliceSettings(false), ids.alicePrivate)).toBe(false);
+      expect(await replace(aliceSettings(), ids.alicePrivate)).toBe(true);
+      // The same version as a correction of a shared one that came back to its writer: it is proposed again, never replaced (REQ-WRT-033).
+      await db.pool.query("update item_versions set supersedes = $2 where id = $1", [ids.alicePrivate, ids.finPub]);
+      expect(await replace(aliceSettings(), ids.alicePrivate)).toBe(false);
+      await db.pool.query("update item_versions set supersedes = null where id = $1", [ids.alicePrivate]);
     });
 
     it("refuses to publish: a published row is never an insert of the app role", async () => {
@@ -295,7 +312,7 @@ describe("row-level security", () => {
 
   describe("witan_indexer", () => {
     it("reads every version row and nothing else here", async () => {
-      expect((await indexer.query("select count(*)::int as n from item_versions")).rows[0].n).toBe(6);
+      expect((await indexer.query("select count(*)::int as n from item_versions")).rows[0].n).toBe(10);
       await expect(indexer.query("select count(*) from readlog.entries")).rejects.toThrow(/permission denied/);
       await expect(indexer.query("select count(*) from version_sources")).rejects.toThrow(/permission denied/);
       await expect(indexer.query("select count(*) from scopes")).rejects.toThrow(/permission denied/);
