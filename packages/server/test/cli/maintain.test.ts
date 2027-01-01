@@ -11,9 +11,9 @@ import { takeRestoreLock } from "../../src/audit/serving-lock.js";
 import { takeBackupLock } from "../../src/backup/lock.js";
 import { BackupError } from "../../src/backup/seal.js";
 import { systemClock } from "../../src/clock.js";
-import { ITEM_SCHEMAS, ITEM_TABLES, keyringTables, runMaintainCli, sampledColumns, spaceNeeded, spaceWritten, type MaintainDeps } from "../../src/cli/maintain.js";
+import { ITEM_SCHEMAS, ITEM_TABLES, keyringTables, runMaintainCli, sampledColumns, spaceNeeded, spaceTried, spaceWritten, type MaintainDeps } from "../../src/cli/maintain.js";
 import { loadConfig, type Config } from "../../src/config.js";
-import { runMigrations } from "../../src/db/migrate.js";
+import { runKeyringMigrations, runMigrations } from "../../src/db/migrate.js";
 import { rewriteProven } from "../../src/upgrade/physical.js";
 import { PGVECTOR_IMAGE, PGVECTOR_PG17_IMAGE, startPostgres } from "../helpers/db.js";
 import { APP_TEST_PASSWORD, INDEXER_TEST_PASSWORD, startTestDb, type TestDb } from "../helpers/testdb.js";
@@ -388,9 +388,15 @@ describe("witan maintain", () => {
   it("says before the first rewrite how much free space it needs: the largest table twice, or the log of all of them, and a reserve", async () => {
     const mb = 1024 * 1024;
     expect(spaceWritten([{ bytes: 100 * mb, logged: true }, { bytes: 10 * mb, logged: true }]) / mb).toBe(100 + 110);
-    expect(spaceNeeded([{ bytes: 100 * mb, logged: true }, { bytes: 10 * mb, logged: true }]) / mb).toBe(100 + 110 + 256);
-    expect(spaceNeeded([{ bytes: 700 * mb, logged: false }, { bytes: 10 * mb, logged: true }]) / mb).toBe(1400 + 256);
-    expect((await maintain(db.cfg)).text.split("\n")[0]).toMatch(/^the largest table is \S+ with \d+ MB\. This needs about \d+ MB of free space on the disk of the database$/);
+    expect(spaceTried([{ bytes: 100 * mb, logged: true }, { bytes: 10 * mb, logged: true }]) / mb).toBeCloseTo(210 * 1.05 + 64, 3);
+    expect(spaceNeeded([{ bytes: 100 * mb, logged: true }, { bytes: 10 * mb, logged: true }]) / mb).toBeCloseTo(210 * 1.05 + 256, 3);
+    expect(spaceNeeded([{ bytes: 700 * mb, logged: false }, { bytes: 10 * mb, logged: true }]) / mb).toBeCloseTo(1400 * 1.05 + 256, 3);
+    // The same server under two names is still one disk, for which both databases count.
+    const keyring = new URL(db.cfg.keyringDatabaseUrl);
+    expect(keyring.hostname).toBe("localhost");
+    keyring.hostname = "127.0.0.1";
+    const lines = (await maintain({ ...db.cfg, keyringDatabaseUrl: keyring.toString() })).text.split("\n").filter((l) => l.startsWith("the largest table"));
+    expect(lines).toEqual([expect.stringMatching(/^the largest table is \S+ with \d+ MB\. This needs about \d+ MB of free space on the disk of the database$/)]);
   });
 
   it("names only a session of the same database that holds the statistics, and one without a name by its pid", async () => {
@@ -506,6 +512,27 @@ describe("a disk with too little space", () => {
     } finally {
       await ring.end();
       await db.stop();
+    }
+  });
+});
+
+describe("a keyring on a PostgreSQL server of its own", () => {
+  it("needs room there for its own tables only, not for a large search index on the other server", async () => {
+    const own = await startPostgres(undefined, { diskMb: 300 });
+    const ringUrl = new URL(own.getConnectionUri());
+    ringUrl.pathname = "/witan_keyring";
+    const db = await startTestDb();
+    const cfg = { ...db.cfg, keyringDatabaseUrl: ringUrl.toString() };
+    try {
+      // About 130 MB, so twice its size is more than the whole disk of the keyring.
+      await db.pool.query("insert into search.entries (version_id, tsv, embedding) select 'v' || g, '', array_fill(1, array[2000])::vector from generate_series(1, 16000) g");
+      await runKeyringMigrations(cfg);
+      const r = await maintain(cfg);
+      expect(r.text).toMatch(/^the largest table is \S+ with \d MB\. This needs about 2\d\d MB of free space on the disk of the keyring database\nthe largest table is search\.entries with 1\d\d MB\. This needs about [56]\d\d MB of free space on the disk of the item store database\n/);
+      expect(r.code).toBe(0);
+    } finally {
+      await db.stop();
+      await own.stop();
     }
   });
 });

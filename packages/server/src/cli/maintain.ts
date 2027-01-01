@@ -35,8 +35,8 @@ export interface MaintainDeps {
 
 const MB = 1024 * 1024;
 const inMb = (bytes: number): string => `${String(Math.ceil(bytes / MB))} MB`;
-/** On top of the calculated space: sorting for the indexes, and what the server writes meanwhile. */
-const RESERVE_BYTES = 256 * MB;
+/** On top of what the check tries: sorting for the indexes, and what the server writes meanwhile. */
+const RESERVE_BYTES = 192 * MB;
 
 /** What a run writes before it frees anything: the copy of the largest table, and the write-ahead log, which gets a copy of every logged table and may be freed only at the end. */
 export function spaceWritten(sizes: ReadonlyArray<{ bytes: number; logged: boolean }>): number {
@@ -44,8 +44,11 @@ export function spaceWritten(sizes: ReadonlyArray<{ bytes: number; logged: boole
   return largest + Math.max(largest, sizes.reduce((n, s) => n + (s.logged ? s.bytes : 0), 0));
 }
 
+/** The free space without which no table is written. With only the calculated space the disk of a real file system filled up, and the database stopped. */
+export const spaceTried = (sizes: ReadonlyArray<{ bytes: number; logged: boolean }>): number => Math.ceil(spaceWritten(sizes) * 1.05) + 64 * MB;
+
 /** The free space to ask the operator for. */
-export const spaceNeeded = (sizes: ReadonlyArray<{ bytes: number; logged: boolean }>): number => spaceWritten(sizes) + RESERVE_BYTES;
+export const spaceNeeded = (sizes: ReadonlyArray<{ bytes: number; logged: boolean }>): number => spaceTried(sizes) + RESERVE_BYTES;
 
 /** Every keyring table that holds a key, a MAC or another sealed value, from the catalog, and the few others that are cleaned too. */
 export async function keyringTables(db: Pick<pg.Pool, "query">): Promise<string[]> {
@@ -122,15 +125,24 @@ export async function runMaintainCli(argv: readonly string[], deps: MaintainDeps
       }
     }
 
-    // One PostgreSQL server has one disk and one WAL for all its databases.
-    const servers = new Map(stores.map((s, i) => [new URL([cfg.keyringDatabaseUrl, cfg.databaseUrl][i] as string).host, s]));
-    const sizes = (await Promise.all(stores.map((t) => relationSizes(t.db, [...t.tables, ...STATISTICS_CATALOGS])))).flat();
-    const largest = sizes.reduce((a, b) => (b.bytes > a.bytes ? b : a));
-    deps.out(`the largest table is ${largest.name} with ${inMb(largest.bytes)}. This needs about ${inMb(spaceNeeded(sizes))} of free space on the disk of the database`);
-    // Without the reserve: this fills the disk for a moment when there is less, so it asks for no more than the run itself would write.
-    for (const s of servers.values()) {
-      if (!(await hasRoom(s.db, spaceWritten(sizes)))) {
-        throw new BackupError(`the disk of the database has less than ${inMb(spaceWritten(sizes))} free, so no table was written. Free about ${inMb(spaceNeeded(sizes))} there, then run this again`);
+    // One PostgreSQL server has one disk and one WAL for all its databases. Its start time tells it from another one; a URL can name the same server differently.
+    const byServer = new Map<string, typeof stores>();
+    for (const s of stores) {
+      const id = (await s.db.query<{ t: string }>("select extract(epoch from pg_postmaster_start_time())::text as t")).rows[0]!.t;
+      byServer.set(id, [...(byServer.get(id) ?? []), s]);
+    }
+    const servers = [...byServer.values()].map((on) => ({ ...on[0]!, on, disk: byServer.size === 1 ? "the disk of the database" : `the disk of the ${on[0]!.name} database` }));
+    const rooms: Array<{ db: pg.Pool; disk: string; tried: number; needed: number }> = [];
+    for (const { db, on, disk } of servers) {
+      const sizes = (await Promise.all(on.map((t) => relationSizes(t.db, [...t.tables, ...STATISTICS_CATALOGS])))).flat();
+      const largest = sizes.reduce((a, b) => (b.bytes > a.bytes ? b : a));
+      deps.out(`the largest table is ${largest.name} with ${inMb(largest.bytes)}. This needs about ${inMb(spaceNeeded(sizes))} of free space on ${disk}`);
+      rooms.push({ db, disk, tried: spaceTried(sizes), needed: spaceNeeded(sizes) });
+    }
+    // Without the reserve: this fills the disk for a moment when there is less, so it asks for little more than the run itself would write.
+    for (const r of rooms) {
+      if (!(await hasRoom(r.db, r.tried))) {
+        throw new BackupError(`${r.disk} has less than ${inMb(r.tried)} free, so no table was written. Free about ${inMb(r.needed)} there, then run this again`);
       }
     }
 
@@ -155,7 +167,7 @@ export async function runMaintainCli(argv: readonly string[], deps: MaintainDeps
       }
       if (!failed) deps.out(`${s.name}: ${s.tables.length === 1 ? "1 table" : `${String(s.tables.length)} tables`} and the planner statistics written again, in ${((performance.now() - since) / 1000).toFixed(1)} s`);
     }
-    for (const s of servers.values()) {
+    for (const s of servers) {
       if (!(await moveWalOn(s.db))) deps.err(`note: the owner role of the ${s.name} database may not switch the write-ahead log, so its current file can hold deleted rows for longer (docs/operators.md)`);
     }
     for (const s of stores) {
