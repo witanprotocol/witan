@@ -29,12 +29,12 @@ A note page shows the note as it was typed (Markdown is not formatted) and what 
 - where it is and who can read it;
 - who wrote it, who approved it and with which app. "No second person reviewed it" means that the writer approved it;
 - "A person approved it for sharing" means just that. Nobody has checked for you that it is true;
-- its history;
+- its history, and whether a newer version has replaced it;
 - **Based on** and **Used in:** links to other notes and addresses. The writer or their AI app named these. Witan does not check them. Some links show where a note is but not its title: open it to see the title. An address marked "outside Witan, not checked" leads away from your Witan server.
 
 ## To change something, ask your AI app
 
-For example "Save this in Witan", "Propose this note to Sales" or "Take back my proposal". What your app may do depends on what your admin allowed.
+For example "Save this in Witan", "Propose this note to Sales", "Correct this note" or "Take back my proposal". What your app may do depends on what your admin allowed.
 
 ## What is recorded
 
