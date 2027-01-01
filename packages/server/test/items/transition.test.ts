@@ -212,6 +212,30 @@ describe("version transitions are safe against wrap loss", () => {
     await endsWell(v, "private", a);
   });
 
+  it("the wraps of other versions together may take longer than the database lets a transaction stand still, as long as each one is shorter", async () => {
+    const [v, other] = [await fresh(), await fresh()];
+    const a = await alerts();
+    const slow = new Proxy(ring, {
+      get: (t, name) => {
+        const f = Reflect.get(t, name) as (...a: unknown[]) => Promise<unknown>;
+        return async (...args: unknown[]) => (name === "getDataKey" && (await new Promise((r) => setTimeout(r, 250))), f.apply(t, args));
+      },
+    });
+    const spec = proposeSpec(v.id, w.scopes.fin);
+    const row = (await loadSealedRows(k.db.pool, [other.id]))[0]!;
+    const r = await run({
+      ...spec,
+      apply: async (tx, own, to, ctx) => {
+        await tx.query("set local idle_in_transaction_session_timeout = '1500ms'");
+        for (let i = 0; i < 8; i++) await ctx.rewrapOther(row, { status: "private", scopeKind: "private", scopeId: row.scopeId, writerHandle: row.writerHandle, targetScopeId: null });
+        await spec.apply(tx, own, to, ctx);
+      },
+    }, { ring: slow });
+    expect(r).toEqual({ kind: "done" });
+    await endsWell(v, "pending", a);
+    await endsWell(other, "private", a);
+  });
+
   it("with no sweep pass at all, a clean propose, reject, propose and approve each leave exactly one wrap of the data key (PI5)", async () => {
     const v = await fresh();
     for (const [spec, status] of [

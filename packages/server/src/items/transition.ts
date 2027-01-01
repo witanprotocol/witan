@@ -142,6 +142,8 @@ export async function transitionVersion(deps: TransitionDeps, spec: TransitionSp
     await spec.apply(client, row, to, {
       async rewrapOther(other, otherTo) {
         others.push(await rewrap(other, otherTo));
+        // The wraps are written in the keyring. With many of them this connection would stand still past `idle_in_transaction_session_timeout`.
+        await client.query("select 1");
       },
     });
     if (overBound()) throw new TransitionTimedOut();
