@@ -376,7 +376,7 @@ describe("witan maintain", () => {
       expect(r.code).toBe(1);
       expect(r.text).toMatch(/record_floors: PostgreSQL stopped the rewrite \(db_XX001\)/);
       expect(r.text).not.toContain("secretvalue");
-      expect(r.text).toContain("item store: 2 tables and the planner statistics written again");
+      expect(r.text).toContain("item store: 4 tables and the planner statistics written again");
       expect(await node("signing_keys")).not.toBe(signingKeys);
     });
   });
