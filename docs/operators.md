@@ -335,11 +335,22 @@ A restore puts back an older state. It can bring back a second factor the holder
 
 A restore from an older backup also undoes every change made after that backup. Besides the removals above, these come back: notes that were deleted (with their data keys, if the keyring is restored too), group memberships, steward and admin roles, scope mappings, agent grants and blocks, names shown to colleagues that were changed or removed, disabled accounts, revoked sessions, rejected and withdrawn proposals (such a proposal is pending again, so a steward can approve it), cancelled setup codes, revoked token signing keys, and changed passwords (the old password works again). `witan restore` does not replay the erasure log or replace the signing keys, and says so when it ends.
 
-**Deleting a shared note.** A steward deletes one with a link that `brain_delete` gives their AI app: the link works once, for 1 hour, only for that person, and only while that app may still read and delete notes in that place. The server makes such links only when `WITAN_PUBLIC_BASE_URL` starts with `https://`, or with `http://` and an address of the computer itself (`localhost`, `127.0.0.1`, `[::1]`), as in a trial. With `http://` and any other address the tool answers that it is unavailable, and the log says why. The notes that were built on the deleted one are hidden or go back to their writers in the same step. That step has a time limit. It was tested with 5000 hidden notes and 1000 that go back. A restore cancels every link that is still open.
+**Deleting a shared note.** A steward deletes one with a link that `brain_delete` gives their AI app: the link works once, for 1 hour, only for that person, and only while that app may still read and delete notes in that place. The server makes such links only when `WITAN_PUBLIC_BASE_URL` starts with `https://`, or with `http://` and an address of the computer itself (`localhost`, `127.0.0.1`, `[::1]`), as in a trial. With `http://` and any other address the tool answers that it is unavailable, and the log says why. The notes that were built on the deleted one are hidden or go back to their writers in the same step. That step has a time limit of 60 seconds. It was tested with 5000 hidden notes and 1000 that go back. Nobody can bring hidden notes back in this release. A restore cancels every link that is still open.
 
 **"Witan could not finish this" on the delete page:** the server was busy, or too many notes were built on the note. When the link still shows the note, nothing was changed. The log says where it stopped. "delete of a shared note did not finish" says how many notes it had to hide and send back, or "number not known" when it ended before the list was complete; a line "delete confirm unavailable" follows it. "delete page unavailable" means that already the page could not be made. A line that ends in `time_limit`, `db_57014`, `db_25P03` or `db_25P04` means that it took too long.
 
-On a laptop, a delete that hid 5000 notes and sent 1000 back took 9 seconds, and one of a chain of 4000 notes, in which each one was built on the one before it, took 3 seconds. Longer chains were not tested. When a delete keeps running into the limit, trying again does not help. In that case let a steward first delete a note about halfway along a chain, or nearer to its end when that does not finish either. The notes after it are hidden by that, and the next delete passes over them.
+These times were measured on a busy laptop:
+
+| What was built on the deleted note | Time |
+|---|---|
+| 3000 private notes of one writer, each written after reading all earlier ones. They stay | under 1 second |
+| 5000 shared notes that are hidden and 1000 waiting notes that go back | 6 to 14 seconds |
+| a chain of 4000 shared notes, in which each one was built on the one before it | 5 seconds |
+| 5000 waiting notes that go back | 33 seconds |
+
+Waiting notes cost the most, because each one gets a new key wrap. Anyone who can read the note can propose many notes built on it, and this release has no limit on how many one person may have waiting. With far more than 5000 a delete can reach the 60 seconds; the log then gives the number. Longer chains were not tested.
+
+When a delete keeps running into the limit, trying again does not help. With a long chain, let a steward first delete a note about halfway along a chain, or nearer to its end when that does not finish either. The notes after it are hidden by that, and the next delete passes over them. With many waiting notes, let the stewards of the places they wait for reject them first.
 
 While a large delete runs, other changes can wait for it, and some can be answered with "unavailable" for a few seconds. Reading goes on. Trying again after the delete works.
 
