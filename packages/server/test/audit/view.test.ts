@@ -252,20 +252,32 @@ describe("the audit view data layer (REQ-AUD-051, REQ-AUTHZ-021, 030, 031 except
     expect(normal(byId(own, mixed.id))).toEqual(normal(byId(own, only.id)));
   });
 
-  it("a delete whose version.withhold records name a version dave cannot read shows the marker and no withheld count", async () => {
-    const id = h.audit.newActionId();
-    const [shownV] = await versions(1, { scopeId: w.scopes.org, scopeKind: "org", status: "published", writer: w.alice });
-    const [dep] = await versions(1, { scopeId: w.scopes.fin, scopeKind: "group", status: "published", writer: w.alice });
-    await tick();
-    await append([
-      { actionId: id, action: "version.delete", actor: actor(w.alice), refs: [...refsOf("version", [shownV!], "deleted"), ...refsOf("scope", [w.scopes.org], "")], counts: { withheld: 1 } },
-      { actionId: id, action: "version.withhold", actor: systemActor(), refs: refsOf("version", [dep!], "withheld") },
-    ]);
-    const e = byId(await viewAll(dave), id);
-    expect(e.hasHidden).toBe(true);
-    expect(e.counts).toBeUndefined();
-    expect(JSON.stringify(e)).not.toContain(dep!);
-    expect(e.refs.map((r) => r.id).sort()).toEqual([shownV, w.scopes.org].sort());
+  it("the notes that a delete hid are told only to an admin who may read the place of one, with the marker, and never how many (owner rulings #410, #418)", async () => {
+    const carol = (await adminViewerFor(deps, { handle: (await makePerson("fin-admin", { admin: true, groups: [finGroup] })) as PersonHandle, kind: "full" }))!;
+    const erase = async (hid: Array<"fin" | "org">) => {
+      const id = h.audit.newActionId();
+      const [gone] = await versions(1, { scopeId: w.scopes.org, scopeKind: "org", status: "published", writer: w.alice });
+      const hidden: string[] = [];
+      for (const s of hid) hidden.push(...(await versions(1, { scopeId: w.scopes[s], scopeKind: s === "org" ? "org" : "group", status: "withheld", writer: w.alice })));
+      await tick();
+      await append([
+        { actionId: id, action: "version.delete", actor: actor(w.alice), refs: [...refsOf("version", [gone!], "deleted"), ...refsOf("scope", [w.scopes.org], "")], counts: { withheld: hid.length } },
+        // As the server splits many references: a later record, which may name only notes that the viewer cannot place.
+        ...hidden.map((v): AuditEntry => ({ actionId: id, action: "version.withhold", actor: systemActor(), refs: refsOf("version", [v], "withheld") })),
+      ]);
+      return { id, hidden };
+    };
+    const [none, finance, mixed] = [await erase([]), await erase(["fin"]), await erase(["fin", "fin", "org"])];
+    const [seen, hers] = [await viewAll(dave), await viewAll(carol)];
+    expect(byId(seen, none.id)).toMatchObject({ actions: [{ action: "version.delete" }], hasHidden: false });
+    expect(normal(byId(seen, finance.id))).toEqual(normal(byId(seen, none.id)));
+    for (const e of [byId(seen, mixed.id), byId(hers, finance.id), byId(hers, mixed.id)]) {
+      expect(e.actions.map((a) => a.action)).toEqual(["version.delete", "version.withhold"]);
+      expect(e.hasHidden).toBe(true);
+    }
+    const shown = JSON.stringify([none, finance, mixed].flatMap((d) => [byId(seen, d.id), byId(hers, d.id)]));
+    for (const id of [...finance.hidden, ...mixed.hidden]) expect(shown).not.toContain(id);
+    expect(shown).not.toContain("counts");
   });
 
   it("an entry whose every reference is readable shows its counts summed per key (without versions_to_delete) and the status of a restore", async () => {
@@ -292,15 +304,14 @@ describe("the audit view data layer (REQ-AUD-051, REQ-AUTHZ-021, 030, 031 except
     const [v] = await versions(1, { scopeId: w.scopes.fin, scopeKind: "group", status: "published", writer: w.alice });
     const id = h.audit.newActionId();
     await tick();
-    await append({ actionId: id, action: "version.delete", actor: actor(w.alice), refs: [...refsOf("version", [v!], "deleted"), ...refsOf("scope", [w.scopes.fin], "")], counts: { withheld: 0 } });
+    await append({ actionId: id, action: "version.delete", actor: actor(w.alice), refs: [...refsOf("version", [v!], "deleted"), ...refsOf("scope", [w.scopes.fin], "")] });
     const ids = (e: ViewEntry) => e.refs.map((r) => r.id).sort();
     const before = byId(await viewAll(viewer), id);
-    expect(before).toMatchObject({ hasHidden: false, counts: { withheld: 0 } });
+    expect(before).toMatchObject({ hasHidden: false });
     expect(ids(before)).toEqual([v, w.scopes.fin].sort());
     await k.db.pool.query("delete from group_members where person_id = (select id from persons where person_handle = $1)", [frank]);
     const after = byId(await viewAll(viewer), id);
     expect(after).toMatchObject({ hasHidden: true, refs: [] });
-    expect(after.counts).toBeUndefined();
     const erin = await makePerson("erin", { admin: true, groups: [finGroup] });
     const later = (await adminViewerFor(deps, { handle: erin as PersonHandle, kind: "full" }))!;
     const seen = byId(await viewAll(later), id);

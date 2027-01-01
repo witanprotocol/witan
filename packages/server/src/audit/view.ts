@@ -8,7 +8,7 @@ import { isOrgAdmin } from "../directory/admin.js";
 import type { Directory } from "../directory/types.js";
 import { fillPage, openPageCursor, sealPageCursor, type PageBinding, type PageCursor } from "../web/page-cursor.js";
 import type { FullPageSession } from "./actor.js";
-import { createReadabilityOracle, ReadabilityUnavailable } from "./readable.js";
+import { createReadabilityOracle, ReadabilityUnavailable, type ReadabilityOracle } from "./readable.js";
 import type { ActorKind, RefType } from "./record.js";
 import { safeAttrs, safeCounts, safeRefs, type AuditRow } from "./rows.js";
 
@@ -170,13 +170,18 @@ function subjectKey(r: AuditRow, configuration: boolean): string[] | null {
 /** The actions of a person that can send notes of others back. */
 const SENDS_BACK = new Set(["version.reject", "version.declassify_reject", "version.delete"]);
 
-/** One entry from all the records of one action, in `seq` order. `canRead` is the viewer's readability of versions and scopes, decided for this page. */
-function buildEntry(all: readonly AuditRow[], canRead: (ref: { type: "version" | "scope"; id: string }) => boolean, isOwn: (id: string) => boolean): ViewEntry {
+/** One entry from all the records of one action, in `seq` order. `oracle` is the viewer's readability of versions and scopes, decided for this page. */
+function buildEntry(all: readonly AuditRow[], oracle: Pick<ReadabilityOracle, "canRead" | "isOwn" | "inReadableScope">): ViewEntry {
+  const { canRead, isOwn, inReadableScope } = oracle;
   const first = all[0] as AuditRow;
   // On a rejection or a delete, the record of a returned note that the viewer did not write is left out whole, with its references and its marker: it would tell that a
   // hidden note was built on that one, also once that note is published (REQ-AUD-051, owner rulings #410, #418). The export has every record. A withdrawal has no other record and stays.
   const sendsBack = all.some((r) => SENDS_BACK.has(r.action));
-  const rows = sendsBack ? all.filter((r) => r.action !== "version.system_reject" || safeRefs(r).some(([type, id]) => type === "version" && isOwn(id))) : all;
+  // What a delete hid is left out the same way, as one action and not record by record, unless the viewer may read one of those notes or the place of one.
+  const isDelete = all.some((r) => r.action === "version.delete");
+  const names = (r: AuditRow, test: (id: string) => boolean): boolean => safeRefs(r).some(([type, id]) => type === "version" && test(id));
+  const showsHidden = all.some((r) => r.action === "version.withhold" && names(r, (id) => canRead({ type: "version", id }) || inReadableScope(id)));
+  const rows = all.filter((r) => (r.action === "version.system_reject" ? !sendsBack || names(r, isOwn) : r.action === "version.withhold" ? !isDelete || showsHidden : true));
   const actions = new Map<string, Omit<ViewAction, "attrs" | "refs"> & { attrMap: Map<string, string[]>; refMap: Map<string, ViewRef> }>();
   const lastKey = new Map<string, string>();
   const refs = new Map<string, ViewRef>();
@@ -214,7 +219,7 @@ function buildEntry(all: readonly AuditRow[], canRead: (ref: { type: "version" |
       if (!refs.has(refKey)) refs.set(refKey, { type, id, role });
       a.refMap.set(refKey, { type, id, role });
     }
-    for (const [name, n] of Object.entries(safeCounts(r))) if (name !== "versions_to_delete" && typeof n === "number") counts[name] = (counts[name] ?? 0) + n;
+    for (const [name, n] of Object.entries(safeCounts(r))) if (name !== "versions_to_delete" && !(name === "withheld" && r.action === "version.delete") && typeof n === "number") counts[name] = (counts[name] ?? 0) + n;
   }
   const out: ViewEntry = {
     time: first.time_text,
@@ -230,7 +235,7 @@ function buildEntry(all: readonly AuditRow[], canRead: (ref: { type: "version" |
     refs: [...refs.values()],
     hasHidden,
   };
-  if (!hasHidden && rows.length === all.length && Object.keys(counts).length > 0) out.counts = counts;
+  if (!hasHidden && Object.keys(counts).length > 0) out.counts = counts;
   return out;
 }
 
@@ -350,7 +355,7 @@ export async function auditEntriesFor(deps: AuditViewDeps, viewer: AdminViewer, 
   }
   const entries = shown.flatMap((h) => {
     const its = byAction.get(h.id);
-    return its && its.length > 0 ? [buildEntry(its, (ref) => oracle.canRead(ref), (id) => oracle.isOwn(id))] : [];
+    return its && its.length > 0 ? [buildEntry(its, oracle)] : [];
   });
   const first = shown[0] as Head;
   const last = shown[shown.length - 1] as Head;

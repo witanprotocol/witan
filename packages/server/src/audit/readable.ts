@@ -28,6 +28,8 @@ export interface ReadabilityOracle {
   canRead(ref: { type: "version" | "scope"; id: string }): boolean;
   /** A version the viewer may read now and wrote; false for anything not prepared. */
   isOwn(id: string): boolean;
+  /** A version in a group or org scope that the viewer may read, also one that is hidden or gone; false for anything not prepared. */
+  inReadableScope(id: string): boolean;
 }
 
 const asRecord = (v: unknown): Record<string, unknown> | null => (typeof v === "object" && v !== null && !Array.isArray(v) ? (v as Record<string, unknown>) : null);
@@ -43,6 +45,7 @@ export function createReadabilityOracle(deps: ReadabilityDeps, viewer: string): 
   const scopes = new Set<string>();
   const versions = new Set<string>();
   const written = new Set<string>();
+  const inReadable = new Set<string>();
 
   async function readableScopeIds(pdp: ReturnType<typeof createPdp>, context: RequestContext): Promise<string[]> {
     const out: string[] = [];
@@ -98,6 +101,8 @@ export function createReadabilityOracle(deps: ReadabilityDeps, viewer: string): 
         [versionIds],
       )
     ).rows;
+    const placed = await client.query<{ id: string }>("select witan_versions_in_readable($1::text[]) as id", [versionIds]);
+    for (const r of placed.rows) inReadable.add(r.id);
     // The decision depends on the scope and the status only (the user half ignores the rest), so one evaluation answers every version alike.
     const decided = new Map<string, boolean>();
     for (const r of rows) {
@@ -135,5 +140,6 @@ export function createReadabilityOracle(deps: ReadabilityDeps, viewer: string): 
       return ref.type === "scope" ? scopes.has(ref.id) : versions.has(ref.id);
     },
     isOwn: (id) => written.has(id),
+    inReadableScope: (id) => inReadable.has(id),
   };
 }

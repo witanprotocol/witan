@@ -265,7 +265,16 @@ $$;
 revoke all on function witan_withhold_apply(text, text[], text[], timestamptz) from public;
 grant execute on function witan_withhold_apply(text, text[], text[], timestamptz) to witan_app;
 
+-- Which of these versions are in a group or org scope that the caller may read, whatever their state. For the audit view: an admin who may read the place of a hidden note
+-- is told that a delete hid one (REQ-AUD-051).
+create function witan_versions_in_readable(ids text[]) returns setof text language sql stable security definer set search_path = pg_catalog, pg_temp as $$
+  select v.id from public.item_versions v where v.id = any (ids) and v.scope_kind <> 'private' and v.scope_id = any (string_to_array(current_setting('witan.read_scopes', true), ','))
+$$;
+revoke all on function witan_versions_in_readable(text[]) from public;
+grant execute on function witan_versions_in_readable(text[]) to witan_app;
+
 -- Down Migration
+drop function witan_versions_in_readable(text[]);
 drop function witan_withhold_apply(text, text[], text[], timestamptz);
 drop function witan_withhold_plan(text);
 drop function witan_shared_erased_here(text);
