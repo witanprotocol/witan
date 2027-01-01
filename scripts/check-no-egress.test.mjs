@@ -188,7 +188,10 @@ test("the two images are compared only when each of the four paths was read in b
       for (const name of ["rel", "seam"]) image(name);
     }
     assert.match(run("docker() { return 1; }").stdout, unread);
-    assert.match(run("sha256sum() { return 1; }; export -f sha256sum").stdout, unread);
+    // A program and not a shell function: the container's `sh`, and the one of Linux, do not take functions over. It fails for the files, and the sum of the sums still works.
+    mkdirSync(join(root, "bin"));
+    writeFileSync(join(root, "bin", "sha256sum"), "#!/bin/sh\n[ $# = 0 ] || exit 1\necho same\n", { mode: 0o755 });
+    assert.match(run(`PATH='${root}/bin':"$PATH"`).stdout, unread);
   } finally {
     rmSync(root, { recursive: true });
   }
