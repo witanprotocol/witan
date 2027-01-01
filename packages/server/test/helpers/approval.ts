@@ -13,6 +13,7 @@ import type { PersonHandle } from "../../src/directory/types.js";
 import { buildApp } from "../../src/http/app.js";
 import { makeIntegrityReporter } from "../../src/items/integrity.js";
 import { openProposal } from "../../src/items/declass.js";
+import type { ToolDeps } from "../../src/tools/shared.js";
 import { Browser, NO_WAIT } from "./factors.js";
 import { startAuditForTest, type AuditHarness } from "./audit.js";
 import { startToolEnv, type ToolEnv } from "./tools.js";
@@ -25,6 +26,8 @@ export interface ApprovalEnv {
   sessions: Sessions;
   guard: Guard;
   app: FastifyInstance;
+  /** What the app's pages and tools work with, so a test can put the real index check in place of the one that only reads the row. */
+  tools: ToolDeps;
   /** An active member of People (G-hr) who stewards it, and one who is a member of Finance and not a steward. */
   hana: string;
   erin: string;
@@ -65,6 +68,7 @@ export async function startApprovalEnv(): Promise<ApprovalEnv> {
   const sessions = createSessions(e.k.db.app, e.k.clock);
   const guard = new Guard({ pool: e.k.db.app, clock: e.k.clock, keys: e.k.keys, throttle: NO_WAIT, audit: audit.audit });
   await guard.recountUnknown(); // as the server does before it serves (decision 265)
+  const tools: ToolDeps = { ...e.depsFor(), accounts: store };
   const app = buildApp({
     cfg: e.k.db.cfg,
     pool: e.k.db.app,
@@ -76,7 +80,7 @@ export async function startApprovalEnv(): Promise<ApprovalEnv> {
     clock: e.k.clock,
     throttle: NO_WAIT,
     audit: audit.audit,
-    tools: { ...e.depsFor(), accounts: store },
+    tools,
     log: (m) => logs.push(m),
   });
   await app.ready();
@@ -89,6 +93,7 @@ export async function startApprovalEnv(): Promise<ApprovalEnv> {
     sessions,
     guard,
     app,
+    tools,
     hana,
     erin,
     admin,

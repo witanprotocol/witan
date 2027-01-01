@@ -54,6 +54,8 @@ ${o.note ?? ""}${searchForm(csrf, { q: o.q ?? "", scope: o.scope ?? "", places, 
     const key = (req.query as Record<string, unknown>)["s"];
     const search = typeof key === "string" ? kept.get(session.id, key) : null;
     if (search === null) return undefined;
+    // As `brain_search` asks: no answer before the index has passed the check of a start, and asking starts a rebuild where one is missing (#192).
+    if (!((await b.deps.tools.context.health?.projection?.()) ?? true)) throw new ContextUnavailable("projection");
     const vector = (await b.deps.tools.embedder.embed([search.q]))[0];
     if (!vector) throw new Error("the embedder returned no vector");
     ready.set(req, { search, vector });

@@ -3,6 +3,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { PersonHandle } from "../../src/directory/types.js";
 import { ReadAudit } from "../../src/items/read-audit.js";
+import { createProjection } from "../../src/search/projection.js";
 import { MAX_SEARCHES_PER_PERSON, SEARCHES_AT_ONCE, SearchQueue } from "../../src/search/queue.js";
 import { HUMAN_PAGES } from "../../src/web/pages.js";
 import { startApprovalEnv, type ApprovalEnv } from "../helpers/approval.js";
@@ -516,6 +517,32 @@ describe("the Brain pages", () => {
         expect(await logged()).toEqual([]);
       } finally {
         enter.mockRestore();
+      }
+    });
+
+    it.each([
+      ["a note without its row, in an index on record as ready", async () => void (await pool().query("delete from search.entries"))],
+      ["an index that is not ready", async () => void (await pool().query("delete from search.state"))],
+    ])("with %s, a search asks for the check of the index as the tool does: unavailable, and then the note, never \"No note matches\" (#192)", async (_name, damage) => {
+      const { context } = a.tools;
+      const health = context.health;
+      // A server that starts while the embedding provider is not ready: the check of its index is still to pass.
+      const embedder = Object.assign(Object.create(a.e.embedder), { down: true }) as typeof a.e.embedder;
+      const index = createProjection({ indexer: a.e.k.db.indexer, app: a.e.k.db.app, keys: a.e.k.keys, ring: a.e.idxRing, embedder, clock: a.e.k.clock });
+      await shared(w().scopes.fin, "Zebra list");
+      const at = (await send(alice, { q: "zebra" })).headers["location"] as string;
+      await damage();
+      context.health = { ...health, projection: () => index.healthy() };
+      try {
+        await index.start();
+        embedder.down = false;
+        const first = await get(alice, at);
+        expect([first.statusCode, text(first.body)]).toEqual([503, "Witan Unavailable Try again in a few minutes. Back to Brain"]);
+        await index.idle();
+        expect((await get(alice, at)).body).toContain("Zebra list");
+      } finally {
+        await index.idle();
+        if (health) context.health = health;
       }
     });
 
