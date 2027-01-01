@@ -280,12 +280,11 @@ export function createProjection(d: ProjectionDeps): Projection {
       }
       // A version that was replaced while its batch was embedded had no row yet to delete, and has one now: it goes. The three counts are read in one statement, so
       // a replacement between them cannot make them differ, and a version that did not open counts only while it is still one to index.
-      const live = "v.status in ('private', 'pending', 'published')";
-      await d.indexer.query(`delete from search.entries e where not exists (select 1 from item_versions v where v.id = e.version_id and ${live})`);
+      await d.indexer.query(`delete from search.entries e where not exists (select 1 from item_versions v where v.id = e.version_id and ${LIVE})`);
       const { indexed, reported, expected } = (
         await d.indexer.query<{ indexed: number; reported: number; expected: number }>(
           `select (select count(*)::int from search.entries) as indexed,
-                  (select count(*)::int from item_versions v where v.id = any ($1::text[]) and ${live}) as reported,
+                  (select count(*)::int from item_versions v where v.id = any ($1::text[]) and ${LIVE}) as reported,
                   search.indexable_count() as expected`,
           [unopened],
         )
