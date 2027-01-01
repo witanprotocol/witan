@@ -55,7 +55,7 @@ export function checkScopeName(raw: string): NameCheck {
 }
 
 /** The key form of a display name for telling two of them apart: spaces inside it are ignored too, since people overlook them (Kai M1). */
-const displayForm = (name: string): string => keyForm(name).replace(/\p{White_Space}+/gu, "");
+export const displayForm = (name: string): string => keyForm(name).replace(/\p{White_Space}+/gu, "");
 
 /**
  * What else in the org has this display name (REQ-PRIN-026 item 5, decision #386): the display name of other accounts, and the sign-in name of any account,

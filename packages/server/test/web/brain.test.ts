@@ -621,6 +621,13 @@ describe("the Brain pages", () => {
         expect(text(body)).toMatch(/Written by Bob \S+Jones\S+ Approved by Another colleague, 28 November/);
         await show(w().carol, "Carol Smith");
         expect(text((await get(alice, note(id))).body)).toContain("Approved by Carol Smith , 28 November");
+        // Two people with one name, compared as the admin is warned about it, do not read as one; one person who did both does not read as two.
+        await show(w().bob, "carol  smith");
+        expect(text((await get(alice, note(id))).body)).toContain("Written by carol smith Approved by Another colleague, also called Carol Smith , 28 November");
+        expect(text((await get(await a.browserFor(w().carol), note(id))).body)).toContain("Written by carol smith Approved by You, 28 November");
+        await pool().query("update item_versions set approver_handle = writer_handle where id = $1", [id]);
+        expect(text((await get(alice, note(id))).body)).toContain("Approved by carol smith , 28 November. No second person reviewed it.");
+        await pool().query("update item_versions set approver_handle = $2 where id = $1", [id, w().carol]);
         names.mockImplementation(async (hs) => new Map(hs.map((h) => [h, { kind: "unavailable" } as never])));
         const res = await get(alice, note(id));
         expect([res.statusCode, res.body.includes("The note text")]).toEqual([503, false]);

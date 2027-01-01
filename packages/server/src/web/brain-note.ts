@@ -2,6 +2,7 @@
 // Copyright 2026 The Witan Authors
 // One note of the Brain pages (REQ-BRAIN-011): where it is and who can read it, the note in full, and what the server knows about it. Read only.
 import type { FastifyInstance } from "fastify";
+import { displayForm } from "../admin/names.js";
 import { checkVersionsForBrain, commitBrainReads, establishPageContext } from "../authz/page.js";
 import { KeyServiceUnavailable } from "../crypto/key-service.js";
 import type { PersonHandle } from "../directory/types.js";
@@ -83,10 +84,17 @@ async function displayNames(b: BrainPages, handles: readonly string[]): Promise<
   return names;
 }
 
-/** Who approved a note, so that two people do not read as one and one does not read as two (decision #381). */
+/**
+ * Who approved a note, so that two people do not read as one and one does not read as two (decision #381): also when their display names are the same, as the
+ * admin is warned about it (`displayForm`). Which of the two is the reader, the page says with "You".
+ */
 function approver(meta: VersionMeta, viewer: string, names: ReadonlyMap<string, string>): Html | string {
   if (meta.approverHandle === null) return "No one yet";
   const same = meta.approverHandle === meta.writerHandle;
+  const [wrote, approved] = [names.get(meta.writerHandle), names.get(meta.approverHandle)];
+  if (!same && ![meta.writerHandle, meta.approverHandle].includes(viewer) && wrote !== undefined && approved !== undefined && displayForm(wrote) === displayForm(approved)) {
+    return html`Another colleague, also called ${nameOf(approved)}`;
+  }
   return personName(meta.approverHandle, viewer, names, same ? "The same colleague" : meta.writerHandle === viewer ? "A colleague" : "Another colleague");
 }
 
