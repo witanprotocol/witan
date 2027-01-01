@@ -2068,7 +2068,8 @@ export function adminAuthCases(w: World): void {
       for (const target of ["https://evil.example/admin", "//evil.example/admin", "/\\evil.example", "/%2F%2Fevil.example", "javascript:alert(1)", "/administrator", "/account/passwords"]) {
         const b = await S.notFresh("dave");
         const done = await b.submit(await b.get(`/stepup?return_to=${encodeURIComponent(target)}`), { field: "code" }, { code: await acc.code("dave") });
-        expect(done.url.pathname, `return_to ${target} returns to the start page`).toBe("/");
+        // The answer of the step-up itself: the start page may lead on to Home of the Brain pages.
+        expect(done.chain[1]?.pathname, `return_to ${target} returns to the start page`).toBe("/");
       }
       const ref = await entryOf(await S.fresh("dave"), "claude");
       for (const target of [ADMIN_PATH.agent(ref), "/account/password", "/account/factors"]) {

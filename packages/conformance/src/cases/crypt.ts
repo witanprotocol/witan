@@ -708,6 +708,5 @@ export function cryptCases(w: World): void {
     notBuilt("TC-CRYPT-030 (b)", "needs a seam or storage route that deletes and restores item rows (with a copy) and the server's documented per-pass bound N; not built in 2a");
     notBuilt("TC-CRYPT-030 (c)", "needs a seam or storage route that deletes one item row and puts it back, and a way to run one sweep pass on the moved clock; not built in 2a");
     notBuilt("TC-CRYPT-029", "backups and the documented restore are not built (slice 4)");
-    notBuilt("TC-CRYPT-041", "the Brain pages are not built");
   });
 }

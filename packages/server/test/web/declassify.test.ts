@@ -527,6 +527,36 @@ describe("the declassification page", () => {
       expect((await dave.req("GET", "/approvals")).body).toContain("Carol note");
     });
 
+    it("a request for titles alone: the page says so, shows no source and keeps no title; who opens it sees no more in it than a title of that scope (REQ-SEC-070 item 5, 084 item 6; TC-LEAK-093)", async () => {
+      const f = await published(fin(), "Finance source");
+      await pool().query("insert into readlog.entries (person_handle, version_id, recorded_scope_id, kind) values ($1, $2, $3, 'listed')", [a.e.w.alice, f, fin()]);
+      const z = (await remember(a.e.w.alice, "Alice note", org())).id;
+      expect(await waitsFor(z)).toEqual([fin()]);
+      const text = (await open(carol, z, fin())).replace(/<[^>]+>/g, "");
+      expect(text).toContain("The writer saw titles of notes in Finance, or of their own notes that draw on Finance, before they wrote this note. Which titles is not kept.");
+      for (const absent of ["Finance source", "Sources recorded in", "written with content from", "None are shown"]) expect(text).not.toContain(absent);
+      expect(await entries(a.e.w.carol)).toEqual([`${z} ${org()} request`, `${z} ${fin()} listed`].sort());
+      expect(await waitsFor((await remember(a.e.w.carol, "For all", org())).id)).toEqual([fin()]);
+    });
+
+    it("a steward who is not a member of every listed scope is offered no proposal that draws on a request; one who is reads the fuller sentence (REQ-SEC-037, 084 item 6)", async () => {
+      const f = await published(fin(), "Finance source");
+      const p = await published(people(), "People source");
+      await read(a.e.w.alice, f);
+      const z = (await remember(a.e.w.alice, "Alice note", org())).id;
+      await member(a.e.w.carol, "G-hr");
+      await pool().query("insert into readlog.entries (person_handle, version_id, recorded_scope_id, kind) values ($1, $2, $3, 'listed')", [a.e.w.carol, p, people()]);
+      await open(carol, z, fin());
+      const y = (await remember(a.e.w.carol, "Carol note", org())).id;
+      expect(await waitsFor(y)).toEqual([fin(), people()].sort());
+      await reject(carol, z, fin());
+      await propose(a.e.w.carol, y, org());
+      const hana = await a.browserFor(a.hana);
+      expect((await page(hana, y, people())).statusCode).toBe(404);
+      await member(a.hana, "G-fin");
+      expect((await open(hana, y, people())).replace(/<[^>]+>/g, "")).toContain("The writer saw titles of notes in People, or of their own notes that draw on People, or was shown a request of someone else whose text may carry them, before they wrote this note.");
+    });
+
     it("a steward outside the target scope: her later note still waits for the target scope of the proposal (TC-LEAK-102)", async () => {
       const f = await published(fin(), "Finance source");
       await read(a.e.w.alice, f);
@@ -660,7 +690,14 @@ describe("the declassification page", () => {
     it("controls: a list records nothing; the approval page records the proposal alone; a writer's own request records what the page shows, as read", async () => {
       const { id, src } = await laundering();
       expect((await carol.req("GET", "/declassifications")).body).toContain("Requests to declassify: 1");
-      expect((await carol.req("GET", "/approvals")).body).toContain("Requests to declassify");
+      // One number everywhere: Home, the band and the top of the page count both kinds, and the page says which is which (BRAIN-4).
+      const queue = (await carol.req("GET", "/approvals")).body;
+      expect(queue).toContain('<h1>Waiting for you: 1</h1>\n<p>0 to approve, <a href="#declassify">1 to declassify</a>.</p>');
+      expect(queue).toContain('<h2 class="section" id="declassify">Requests to declassify</h2>');
+      expect(queue).toContain('Approvals <span class="count">1</span>');
+      expect(queue).toContain("<p>Nothing to approve.</p>");
+      expect(queue).not.toContain("Nothing is waiting for you");
+      expect((await carol.req("GET", "/brain")).body).toMatch(/Waiting for you<\/strong> <span class="num strong"><b>1</);
       expect(await entries(a.e.w.carol)).toEqual([]);
       expect((await confirm(carol, (await requirement(id, fin())).id)).statusCode).toBe(303);
       const dave = await a.browserFor(a.admin);

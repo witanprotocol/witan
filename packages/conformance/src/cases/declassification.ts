@@ -50,8 +50,6 @@ export function declassificationCases(w: World): void {
       await fixtureSanity(w, "end");
     }, 120_000);
 
-    notBuilt("TC-LEAK-100 listed", "the server keeps no listed scopes yet (REQ-SEC-084 item 3), so it cannot be checked that X has none");
-
     it("TC-LEAK-100 a declassification request in a list shows no title and binds nobody", { timeout: 300_000 }, async () => {
       // REQ-WRT-024, REQ-WRT-029 item 3, REQ-SEC-070 item 5, 037
       // What earlier cases left for frank is rejected first, so that each list holds one request and no title of another proposal.
@@ -87,6 +85,7 @@ export function declassificationCases(w: World): void {
         expect(await reads(), "no read log entry for frank from these pages").toBe("0");
         x = await propose(w, "frank", "org");
         expect(await queueLists(await session("dave"), x.marker), "X is in dave's queue at once").toBe(true);
+        expect((await a.sql("item", `select count(*) from version_listed_scopes where version_id = '${x.versionId}'`)).trim(), "X has no listed scope").toBe("0");
       } finally {
         await a.removeMember("G-sales", "alice");
         w.forget();

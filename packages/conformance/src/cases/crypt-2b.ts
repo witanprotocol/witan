@@ -8,6 +8,7 @@
 // TC-CRYPT-033 (a) to (c) change `account_records` by storage access and need the table layout of the server branch: they are written after the merge (Task 17 step 3).
 import { createHash } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it, beforeEach } from "vitest";
+import { nextPageHref } from "../admin-driver.js";
 import type { Browser } from "../pages.js";
 import { propose, queueLists, rejectOnPage, stateOf, stepUpAccepted, versionPage, withdraw, type Proposed } from "./approval-support.js";
 import { canary } from "../fixture.js";
@@ -468,6 +469,50 @@ export function crypt2bCases(w: World): void {
       expect([all.length, all.filter((l) => l.damaged).length]).toEqual([3, 0]);
     });
 
+    // After (a) and (d), which count every record and alert; the rows (a) damaged stay, so the command's exit code is theirs.
+    it("TC-CRYPT-023 (a) brain pages: hana's scope list and note page are one record each, titles and content told apart; without a record neither is shown", { timeout: 300_000 }, async () => {
+      // REQ-CRYPT-073, 074, 131; REQ-BRAIN-012
+      await w.quiesceReads(600);
+      const hana = await w.handle("hana");
+      const f1 = w.items["F1"]!.versionId;
+      const b = await session("hana");
+      const list = `/brain/scopes/${w.scope("S-fin")}`;
+      const known = new Set((await command()).lines.map((l) => l.record_id));
+      // The list shows the newest 25 first: F1 may stand on a later page, and each page is a record of its own.
+      const pages = [await b.get(list)];
+      for (let next = nextPageHref(pages[0]!); next !== undefined && !pages.at(-1)!.html.includes(`/brain/notes/${f1}"`); next = nextPageHref(pages.at(-1)!)) pages.push(await b.get(next));
+      expect(pages.at(-1)!.text, "the list shows F1's title").toContain(canary("F1").title);
+      expect((await b.get(`/brain/notes/${f1}`)).text, "and its page its content").toContain(canary("F1").body);
+      const read = await command();
+      const added = read.lines.filter((l) => !known.has(l.record_id));
+      expect(added.length, "one record for each request").toBe(pages.length + 1);
+      for (const l of added) {
+        expect(l).toMatchObject({ person: hana, agent: null });
+        expect(Math.abs(Date.parse(l.time) - a.serverNow().getTime())).toBeLessThan(5 * 60_000);
+      }
+      expect(new Set(added.map((l) => l.session)).size, "under one page session").toBe(1);
+      expect((await a.sql("item", `select count(*) from page_sessions where id::text = '${added[0]!.session}'`)).trim(), "named by its record ID").toBe("1");
+      const content = added.filter((l) => l.versions.some((v) => v.shown === "content"));
+      expect(content.map((l) => l.versions.filter((v) => v.shown === "content").map((v) => v.id)), "one says that F1's content was shown, and no other content").toEqual([[f1]]);
+      expect(added.filter((l) => !content.includes(l)).some((l) => l.versions.some((v) => v.id === f1 && v.shown === "title")), "one that only its title was").toBe(true);
+      const cookies = (b.jar.header() ?? "").split("; ").map((c) => c.slice(c.indexOf("=") + 1)).filter((v) => v.length >= 16);
+      const hashes = cookies.flatMap((c) => [createHash("sha256").update(c).digest(), createHash("sha256").update(Buffer.from(c, "base64url")).digest()]);
+      expect(cookies.length, "control: the browser holds a session cookie").toBeGreaterThan(0);
+      expect(grep(Buffer.from(JSON.stringify(added)), [canary("F1").title, canary("F1").body, ...cookies, ...hashes]), "nothing of a note or a cookie").toEqual([]);
+
+      await a.fault({ target: "read_audit_write", mode: "error" });
+      try {
+        for (const path of [list, `/brain/notes/${f1}`]) {
+          const under = await b.get(path);
+          expect(under.status, `${path} without a record`).toBe(503);
+          expect(under.html).not.toMatch(/CANARY-/);
+        }
+      } finally {
+        await a.clearFaults();
+      }
+      expect((await b.get(`/brain/notes/${f1}`)).text, "control: with the fault cleared the page shows F1").toContain(canary("F1").body);
+    });
+
     it("TC-CRYPT-023 (b) the records expire after 90 days and their period key a week later", { timeout: 300_000 }, async () => {
       // REQ-CRYPT-073, 074. The seam runs the retention step at the date its clock shows.
       expect(kept, "run (a) left its two records").toBeDefined();
@@ -492,7 +537,6 @@ export function crypt2bCases(w: World): void {
       expect([after.code, after.lines.length]).toEqual([0, 1]);
     });
 
-    notBuilt("TC-CRYPT-023 (a) brain pages", "the Brain pages are not built; the run of (a) in which hana opens the scope list and a note page waits for them");
     notBuilt("TC-CRYPT-023 (c)", "the harness cannot load a backup into a deployment whose clock has moved 98 days plus the erasure bound; a server test covers a loaded record whose period key is gone");
   });
 }

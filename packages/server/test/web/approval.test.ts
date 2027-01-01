@@ -80,7 +80,7 @@ describe("the approval page", () => {
       try {
         await a.proposal({ target: other, title: "People note" });
         const filtered = await carol.req("GET", `/approvals?scope=${a.e.w.scopes.fin}`);
-        expect(filtered.body).toContain("<h1>Waiting for approval: 1</h1>");
+        expect(filtered.body).toContain("<h1>Waiting for you: 2</h1>\n<p>1 to approve with this filter.</p>");
         expect(filtered.body).toContain('<a href="/approvals" aria-current="page">Approvals <span class="count">2</span></a>');
       } finally {
         await pool().query("delete from scope_stewards where scope_id = $1 and person_id = (select id from persons where person_handle = $2)", [other, a.e.w.carol]);
@@ -104,43 +104,47 @@ describe("the approval page", () => {
       expect(await pending(second)).toBe(false);
     });
 
-    it("opens for the person alone: another site's link to the queue goes to the start page, a browser that does not say where it comes from is told, a preload or a script gets nothing, and nothing is recorded (REQ-WRT-029 item 7)", async () => {
+    it("records a title of the queue as listed, and a request it opens on its own page as read (decision #379)", async () => {
+      const id = await a.proposal();
+      const kinds = async () => (await pool().query<{ kind: string }>("select distinct kind from readlog.entries where version_id = $1 order by 1", [id])).rows.map((r) => r.kind);
+      await carol.req("GET", "/approvals");
+      expect(await kinds()).toEqual(["listed"]);
+      await carol.req("GET", `/approvals/${id}`);
+      expect(await kinds()).toContain("read");
+    });
+
+    it("opens for the person alone: another site's link to the queue goes to Home, a browser that does not say where it comes from is told, a preload or a script gets nothing, and nothing is recorded (REQ-WRT-029 item 7)", async () => {
       // What a browser without the header and a link from elsewhere lead to: fixed pages, the same whether or not something waits.
       const erin = await a.browserFor(a.erin);
       const met = async () => {
         const pages = [];
         for (const headers of [{}, { "sec-fetch-site": "cross-site" }] as Record<string, string>[])
           for (const [who, b] of [["steward", carol], ["no steward", erin], ["signed out", null]] as const)
-            for (const url of ["/approvals", "/?from=queue-link"]) {
-              const res = b ? await b.req("GET", url, undefined, headers) : await a.app.inject({ method: "GET", url, headers });
-              pages.push({ who, url, headers: JSON.stringify(headers), status: res.statusCode, to: res.headers["location"], body: res.body.replace(/name="csrf" value="[^"]+"/g, "") });
+            {
+              const res = b ? await b.req("GET", "/approvals", undefined, headers) : await a.app.inject({ method: "GET", url: "/approvals", headers });
+              pages.push({ who, headers: JSON.stringify(headers), status: res.statusCode, to: res.headers["location"], body: res.body.replace(/name="csrf" value="[^"]+"/g, "") });
             }
         return pages;
       };
       const nothingWaits = await met();
-      expect((await carol.req("GET", "/approvals")).body).toContain("Waiting for approval: 0");
+      expect((await carol.req("GET", "/approvals")).body).toContain("Waiting for you: 0");
       const id = await a.proposal();
       expect(await met()).toEqual(nothingWaits);
       for (const p of nothingWaits) {
-        const what = `${p.who} ${p.url} ${p.headers}`;
-        if (p.url === "/approvals" && p.headers === "{}") {
+        const what = `${p.who} ${p.headers}`;
+        if (p.headers === "{}") {
           expect([p.status, p.to], what).toEqual([403, undefined]);
           expect(p.body, what).toContain("<title>Approval queue not opened");
           expect(p.body, what).toContain("<h1>This browser cannot open the approval queue</h1><p>Your browser did not say where this request came from, and Witan needs that to open the queue. Update your browser or use another one. If that does not help, ask an administrator. A link to a single request still opens in this browser.</p>");
           expect(p.body, what).toContain('<a href="/">Back to the start</a>');
-        } else if (p.url === "/approvals") {
-          expect([p.status, p.to], what).toEqual([303, "/?from=queue-link"]);
-        } else {
-          const line = {
-            steward: '</h1>\n<p class="notice" role="note">The approval queue does not open from a link on another site. <a href="/approvals">Open the approval queue</a></p>',
-            "signed out": '</h1><p class="notice" role="note">The approval queue does not open from a link on another site. Sign in, then choose Approvals.</p>',
-            "no steward": null,
-          }[p.who];
-          if (line === null) expect(p.body, what).not.toContain("does not open from a link");
-          else expect(p.body.replace(/<\/h1>\s*/, "</h1>").includes(line.replace("\n", "")), what).toBe(true);
-        }
+        } else expect([p.status, p.to], what).toEqual([303, "/brain?from=queue-link"]);
       }
-      expect((await carol.req("GET", "/?from=elsewhere")).body).not.toContain("does not open from a link");
+      // Home says why it opened, to whoever may approve; who signs in first gets there afterwards.
+      const from = { "sec-fetch-site": "cross-site" };
+      expect((await carol.req("GET", "/brain?from=queue-link", undefined, from)).body).toContain('<h1>Brain</h1>\n<p class="notice" role="note">The approval queue does not open from a link on another site. <a href="/approvals">Open the approval queue</a></p>');
+      expect((await erin.req("GET", "/brain?from=queue-link", undefined, from)).body).not.toContain("does not open from a link");
+      expect((await a.app.inject({ method: "GET", url: "/brain?from=queue-link", headers: from })).headers["location"]).toBe(`/signin?return_to=${encodeURIComponent("/brain?from=queue-link")}`);
+      expect((await carol.req("GET", "/brain?from=elsewhere")).body).not.toContain("does not open from a link");
       // The page without the header still says what happened to the note.
       expect((await carol.req("GET", "/approvals?done=published", undefined, {})).body).toContain("Published. The version is now readable in its target scope.");
       const refused: [string, Record<string, string>, number][] = [
@@ -155,7 +159,7 @@ describe("the approval page", () => {
       ];
       for (const [url, headers, status] of refused) {
         const res = await carol.req("GET", url, undefined, headers);
-        expect([res.statusCode, res.headers["location"]], `${url} ${JSON.stringify(headers)}`).toEqual([status, status === 303 ? "/?from=queue-link" : undefined]);
+        expect([res.statusCode, res.headers["location"]], `${url} ${JSON.stringify(headers)}`).toEqual([status, status === 303 ? "/brain?from=queue-link" : undefined]);
         expect(res.body).not.toContain("Forecast note");
       }
       // No page answers a HEAD, which would run the whole page for a request that shows nothing.
@@ -397,6 +401,8 @@ describe("the approval page", () => {
       expect(queue).toContain(`<dt>Name chosen by the agent</dt><dd><bdi class="chosen">${esc(S.agent)}</bdi></dd>`);
       expect(queue).toContain("For <strong><bdi>Finance</bdi></strong>. Proposed ");
       expect(queue).toContain(" by <bdi>alice</bdi> (sign-in name).");
+      // A day without a time says whose day it is, at the end of the page (BRAIN-4).
+      expect(queue).toMatch(/<p class="fine">Dates follow world time \(UTC\), so a date can be one day off from yours\.<\/p>\s*<\/main>/);
       // The version page: each field in its element, the name behind its label, the facts before the sheet in the source.
       expect(version).toContain(`<h1 class="title"><span class="written">${esc(S.title)}</span></h1>`);
       expect(version).toContain(`<pre class="content written">${esc(S.content)}</pre>`);
@@ -874,7 +880,7 @@ describe("the approval page", () => {
       await a.proposal({ title: "Elsewhere", target: a.e.w.scopes.other });
       const p1 = await carol.req("GET", "/approvals");
       expect(p1.statusCode).toBe(200);
-      expect(p1.body).toContain("Waiting for approval: 27");
+      expect(p1.body).toContain("Waiting for you: 27");
       expect(titles(p1.body)).toHaveLength(25);
       expect(p1.body).not.toContain("Previous page");
       expect(p1.body).not.toContain("Waiting one");
@@ -894,7 +900,7 @@ describe("the approval page", () => {
       const ids = await many(26);
       await pool().query("update item_versions set body = set_byte(body, 20, get_byte(body, 20) # 255) where id = $1", [ids[1]]);
       const p1 = await carol.req("GET", "/approvals");
-      expect(p1.body).toContain("Waiting for approval: 26");
+      expect(p1.body).toContain("Waiting for you: 26");
       expect(titles(p1.body)).toHaveLength(25);
       expect(titles(p1.body)).not.toContain("Q01");
       expect(p1.body).toContain("This is the last page.");
@@ -931,8 +937,9 @@ describe("the approval page", () => {
       // Both now wait for a declassification, so nothing in Finance is reviewable.
       await pool().query("insert into declassifications (proposal_version_id, recorded_scope_id) select id, $1 from item_versions where status = 'pending'", [a.e.w.scopes.other]);
       const empty = await carol.req("GET", `/approvals?scope=${a.e.w.scopes.fin}`);
-      expect(empty.body).toContain("Nothing is waiting for you in Finance.");
-      expect(empty.body).toContain(`<a href="/approvals">Show all my scopes.</a>`);
+      // Something may wait outside the filter, so the page speaks of the filter only.
+      expect(empty.body).toContain(`Nothing to approve with this filter. <a href="/approvals">Show all my scopes.</a>`);
+      expect(empty.body).not.toContain("Nothing is waiting for you");
     });
   });
 

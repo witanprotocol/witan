@@ -17,6 +17,7 @@ const REGISTER_SCRIPT = html`<script src="${assetUrl("passkey-register.js")}" de
 export const BAND = {
   skip: "Skip to main content",
   brand: "Witan",
+  brain: "Brain",
   navLabel: "Witan",
   approvals: "Approvals",
   administration: "Administration",
@@ -36,13 +37,15 @@ const HOME_LINK = html`<a class="brand" href="/">${LOCKUP}</a>`;
 const SIGNIN_ABOUT = html`<p class="lead">The governed company brain.</p>
 <p>One place your AI apps share what your company knows. Access rules set by your administrators decide who can find what.</p>`;
 
-export type ShellPlace = "approvals" | "admin" | "account";
+export type ShellPlace = "brain" | "approvals" | "admin" | "account";
 
 /** What the band needs: who is signed in, the anti-CSRF value of the sign-out form, which place is current, and which places this person may use. */
 export interface ShellInfo {
   signedInAs: string;
   csrf: string;
   current?: ShellPlace | undefined;
+  /** The Brain pages are offered to everyone, where the server has them. */
+  brain?: boolean;
   /** Approvals is offered to an admin or a steward only, as Home offers it (final review U4). */
   steward: boolean;
   /** Administration is offered to an enabled admin only (Uma I2). */
@@ -59,7 +62,7 @@ export function topBand(s: ShellInfo, brand?: "plain"): Html {
   const place = (key: ShellPlace, href: string, label: string, count?: number): Html =>
     html`<li><a href="${href}"${s.current === key ? html` aria-current="page"` : ""}>${label}${count === undefined ? "" : html` <span class="count">${count}</span>`}</a></li>`;
   return html`<header class="top">${brand === "plain" ? html`<span class="brand">${LOCKUP}</span>` : HOME_LINK}
-<nav class="primary" aria-label="${BAND.navLabel}"><ul>${s.steward ? place("approvals", "/approvals", BAND.approvals, s.approvals) : ""}${s.admin ? place("admin", "/admin", BAND.administration) : ""}${place("account", "/account/factors", BAND.account)}</ul></nav>
+<nav class="primary" aria-label="${BAND.navLabel}"><ul>${s.brain ? place("brain", "/brain", BAND.brain) : ""}${s.steward ? place("approvals", "/approvals", BAND.approvals, s.approvals) : ""}${s.admin ? place("admin", "/admin", BAND.administration) : ""}${place("account", "/account/factors", BAND.account)}</ul></nav>
 <div class="who"><span>${BAND.signedInAs} <bdi>${s.signedInAs}</bdi></span> ${signOutForm(s.csrf, "secondary quiet")}</div></header>`;
 }
 
@@ -73,7 +76,7 @@ export function topBand(s: ShellInfo, brand?: "plain"): Html {
 export function page(
   title: string,
   body: Html,
-  opts: { passkeyScript?: boolean; registerScript?: boolean; shell?: ShellInfo | undefined; before?: Html; signin?: true; fullTitle?: string; brand?: "plain" | "none" } = {},
+  opts: { passkeyScript?: boolean; registerScript?: boolean; shell?: ShellInfo | undefined; before?: Html; signin?: true; fullTitle?: string; brand?: "plain" | "none"; brainSheet?: true } = {},
 ): string {
   const bareBrand = opts.brand === "none" ? "" : opts.brand === "plain" ? html`<p class="brand">${LOCKUP}</p>\n` : html`${HOME_LINK}\n`;
   return html`<!doctype html>
@@ -83,7 +86,7 @@ export function page(
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${opts.fullTitle ?? `${title} - Witan`}</title>
 <link rel="stylesheet" href="${assetUrl("witan.css")}">
-${ICON_LINK}
+${opts.brainSheet ? html`<link rel="stylesheet" href="${assetUrl("brain.css")}">\n` : ""}${ICON_LINK}
 ${opts.passkeyScript ? PASSKEY_SCRIPT : ""}${opts.registerScript ? REGISTER_SCRIPT : ""}</head>
 <body${opts.shell ? html` class="app"` : opts.signin ? html` class="signin"` : ""}>${opts.before ?? ""}${opts.shell ? html`<a class="skip" href="#main">${BAND.skip}</a>
 ${topBand(opts.shell, opts.brand === "plain" ? "plain" : undefined)}
@@ -141,6 +144,13 @@ export const notOpenedPage = (reply: FastifyReply): FastifyReply =>
 /** The approval queue for a browser that does not say where the request came from (REQ-WRT-029 item 7): the same page for everyone, with what a decision just did. */
 export const queueNotOpenedPage = (reply: FastifyReply, query: unknown): FastifyReply =>
   sendHtml(reply, 403, page("Approval queue not opened", html`<h1>This browser cannot open the approval queue</h1>${doneLine(query)}<p>Your browser did not say where this request came from, and Witan needs that to open the queue. Update your browser or use another one. If that does not help, ask an administrator. A link to a single request still opens in this browser.</p>${WAY_BACK}`));
+
+/** A list of notes or the results of a search for such a browser (REQ-BRAIN-009): one page for both, the same for everyone. */
+export const listNotOpenedPage = (reply: FastifyReply): FastifyReply =>
+  sendHtml(reply, 403, page("Notes not opened", html`<h1>This browser cannot open lists of notes or search results</h1><p>Your browser did not say where this request came from, and Witan needs that to show a list of notes or search results. Update your browser or use another one. If that does not help, ask an administrator. A link to a single note still opens in this browser.</p>${WAY_BACK}`));
+
+/** For the end of every page that shows a day without a time: the server knows no time zone of the person. */
+export const DATES_LINE = html`<p class="fine">Dates follow world time (UTC), so a date can be one day off from yours.</p>`;
 
 /** The sign-out form of a signed-in page (it needs the anti-CSRF token of the page). */
 export const signOutForm = (csrf: string, cls = "secondary"): Html => html`<form method="post" action="/signout"><input type="hidden" name="csrf" value="${csrf}"><button type="submit" class="${cls}">Sign out</button></form>`;

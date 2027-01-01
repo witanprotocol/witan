@@ -571,30 +571,8 @@ export function leakCases(w: World): void {
       expect(resultIds(await search(w, "hana", "claude", canaryBody("F1"))), "control: hana finds F1").toContain(w.id("F1"));
     });
     notBuilt("TC-LEAK-074 superseded", "brain_supersede and the steward's read of a pending version are not built (slice 2b)");
-    notBuilt("TC-LEAK-088", "the Brain pages are not built");
-    notBuilt("TC-LEAK-089", "the Brain pages are not built");
-    notBuilt("TC-LEAK-090", "the Brain pages are not built");
-    notBuilt("TC-LEAK-091", "the Brain pages are not built");
-    notBuilt("TC-LEAK-092", "the Brain pages are not built");
-    notBuilt("TC-LEAK-093", "the Brain pages are not built");
-    notBuilt("TC-LEAK-094", "the Brain pages are not built");
-    notBuilt("TC-LEAK-095", "the Brain pages are not built");
-    notBuilt("TC-LEAK-096", "the Brain pages are not built");
-    notBuilt("TC-LEAK-097", "the Brain pages are not built");
-    notBuilt("TC-LEAK-098", "the Brain pages are not built");
-    notBuilt("TC-LEAK-101", "the Brain pages are not built");
-    notBuilt("TC-LEAK-104", "the Brain pages are not built");
-    notBuilt("TC-LEAK-105", "the Brain pages are not built");
-    notBuilt("TC-LEAK-106", "the Brain pages are not built");
-    notBuilt("TC-LEAK-107", "the Brain pages are not built");
-    notBuilt("TC-LEAK-108", "the Brain pages are not built");
-    notBuilt("TC-LEAK-109", "the Brain pages are not built");
-    notBuilt("TC-LEAK-110", "the Brain pages are not built");
-    notBuilt("TC-LEAK-111", "the Brain pages are not built");
-    notBuilt("TC-LEAK-113", "the Brain pages are not built");
-    notBuilt("TC-LEAK-114", "the Brain pages are not built");
-    notBuilt("TC-LEAK-115", "the Brain pages are not built");
-    notBuilt("TC-LEAK-099", "the read log has no kind listed yet");
+    notBuilt("TC-LEAK-094", "setting titles aside on the Brain pages is not built (REQ-BRAIN-020)");
+    notBuilt("TC-LEAK-110", "setting titles aside on the Brain pages is not built (REQ-BRAIN-020)");
 
     it("TC-LEAK-079 rate limiting does not depend on what a call names", { timeout: 120_000 }, async () => {
       // REQ-TOOL-014; REQ-AUTHZ-030

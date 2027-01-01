@@ -35,7 +35,7 @@ interface SourceRow {
  * The recorded sources of these versions: the rows this request may see, and the rows `witan_source_rows` hands out for the person's own private
  * versions and versions they have read (invisible to this request when its agent has fewer grants than the one that read them).
  */
-async function directRows(db: Db, ids: readonly string[]): Promise<SourceRow[]> {
+export async function directRows(db: Db, ids: readonly string[]): Promise<SourceRow[]> {
   if (ids.length === 0) return [];
   const list = [...ids];
   // One after the other: both run on the request's one client, which runs one query at a time. Chain rows are not read here: they are the bulk of the table.

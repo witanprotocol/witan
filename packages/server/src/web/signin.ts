@@ -23,7 +23,7 @@ import { Gate } from "../util/gate.js";
 import { html, type Html } from "./html.js";
 import { forbiddenPage, page, sendHtml, signOutForm } from "./layout.js";
 import { mark } from "./mark.js";
-import { FROM_QUEUE_LINK, HOME, isListAddress, isOwnNavigation } from "./opened-by.js";
+import { HOME, isListAddress, isOwnNavigation } from "./opened-by.js";
 import { humanRoute } from "./pages.js";
 import { shellFor } from "./shell.js";
 
@@ -493,12 +493,11 @@ export function registerSignin(app: FastifyInstance, deps: SigninDeps): void {
 
   humanRoute(app, { method: "GET", path: "/", session: "page" }, async (req, reply) => {
     const session = await sessions.getPageSession(req.cookies[SESSION_COOKIE] ?? "");
-    // Another site's link to the queue ends here (REQ-WRT-029 item 7). The line says why, and nothing about what waits.
-    const fromQueueLink = (req.query as Record<string, unknown>)["from"] === FROM_QUEUE_LINK;
-    const queueLine = (rest: Html): Html => (fromQueueLink ? html`<p class="notice" role="note">The approval queue does not open from a link on another site.${rest}</p>\n` : html``);
     if (!session) {
-      return sendHtml(reply, 200, page("Home", html`<h1 class="brand">${mark()}<span>Witan</span></h1>${queueLine(html` Sign in, then choose Approvals.`)}<p><a href="/signin">Sign in</a></p>`, { brand: "none" }));
+      return sendHtml(reply, 200, page("Home", html`<h1 class="brand">${mark()}<span>Witan</span></h1><p><a href="/signin">Sign in</a></p>`, { brand: "none" }));
     }
+    // The start of a server that has the Brain pages is the Brain page (REQ-BRAIN-004); the list below is for one that has none.
+    if (reply.server.shellSource?.brain) return reply.code(303).header("location", "/brain").send();
     const csrf = issueCsrf(reply);
     // The band (name, who sees which place, Sign out) is the same one every signed-in page wears, so it comes from the same place and carries this page's token.
     const shell = await shellFor(reply, session.handle, undefined, csrf);
@@ -513,7 +512,7 @@ export function registerSignin(app: FastifyInstance, deps: SigninDeps): void {
       page(
         "Home",
         html`<h1>Witan</h1>
-${steward ? queueLine(html` <a href="/approvals">Open the approval queue</a>`) : ""}<p class="muted">You are signed in.</p>
+<p class="muted">You are signed in.</p>
 <ul>
 ${admin ? html`<li><a href="/admin">Administration</a></li>
 ` : ""}${steward ? html`<li><a href="/approvals">Waiting for approval</a></li>

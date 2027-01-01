@@ -14,6 +14,7 @@ import { checkPrivateWrite, checkTargetScope, checkVersion } from "../authz/pep.
 import { KeyServiceUnavailable } from "../crypto/key-service.js";
 import { openVersions } from "../items/sealing.js";
 import { openProposal, requirementScopes, storedSnapshot } from "../items/declass.js";
+import { storedListedScopes } from "../items/listed.js";
 import { loadSealedRows, loadVersionLinks, loadVersionMeta, insertEvents } from "../items/store.js";
 import { record } from "../items/read-log.js";
 import { transitionVersion, type TransitionSpec } from "../items/transition.js";
@@ -118,7 +119,7 @@ export async function brainPropose(d: ToolDeps, token: TokenContext, args: unkno
       // from them, so that a reject that commits first is seen by the requirements and one that has not is made to wait and then finds this proposal in its
       // cascade (REQ-SEC-051).
       await tx.query("select witan_lock_proposal_sources($1)", [itemId]);
-      const scopes = await requirementScopes(tx, { rows: await storedSnapshot(tx, itemId), targetScopeId: targetId, ownPrivateScopeId: ctx.privateScopeId });
+      const scopes = await requirementScopes(tx, { rows: await storedSnapshot(tx, itemId), listed: await storedListedScopes(tx, itemId), targetScopeId: targetId, ownPrivateScopeId: ctx.privateScopeId });
       await openProposal(tx, { versionId: itemId, writerHandle: ctx.person, targetScopeId: targetId, scopeIds: scopes, at });
       await tx.query("update item_versions set status = 'pending', target_scope_id = $2, target_scope_kind = $3 where id = $1 and status = 'private'", [itemId, targetId, targetKind]);
       await insertEvents(tx, itemId, ["propose"], ctx.person, at);
