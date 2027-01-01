@@ -9,7 +9,7 @@ import { fileURLToPath, URL } from "node:url";
 // The detector of scripts/check-no-egress.sh is a filter over tcpdump lines. This pins it to lines taken from real captures: what a clean server shows must
 // pass, and every way out (another host, the proxy, an IPv6 address, a DNS question for another name) must be reported.
 const script = readFileSync(fileURLToPath(new URL("./check-no-egress.sh", import.meta.url)), "utf8");
-const parts = [/^db_re\(\) \{.*\}$/m, /^CAP_HEAD=.*$/m, /^question_re\(\) \{.*\}$/m, /^answer_re\(\) \{[\s\S]*?^\}/m, /^violations\(\) \{[\s\S]*?^\}/m].map((re) => re.exec(script)?.[0]);
+const parts = [/^none_ok\(\) \{.*\}$/m, /^db_re\(\) \{.*\}$/m, /^CAP_HEAD=.*$/m, /^question_re\(\) \{.*\}$/m, /^answer_re\(\) \{[\s\S]*?^\}/m, /^violations\(\) \{[\s\S]*?^\}/m].map((re) => re.exec(script)?.[0]);
 
 const run = (lines, phase = "startup, model load") =>
   spawnSync("bash", ["-c", `DB_IPS=(192.168.147.2 192.168.147.7); APP_IP=192.168.147.4; ${parts.join("\n")}\nviolations "$1"`, "bash", phase], { input: lines.join("\n") + "\n", encoding: "utf8" }).stdout.trim();
@@ -89,8 +89,8 @@ test("a capture that has stopped or is gone fails the check, in every phase and 
   assert.equal(status("echo true"), 0);
   assert.equal(status("echo false"), 1);
   assert.equal(status("return 1"), 1);
-  assert.match(script, /^ {2}all="\$\(cap_lines "\$CAP"\)"\n {2}need_capture "\$CAP" /m);
-  assert.match(script, /^control_bad="\$\(cap_lines "\$CTLCAP" \| violations control\)"\nneed_capture "\$CTLCAP" /m);
+  assert.match(script, /^ {2}all="\$\(cap_lines "\$CAP"\)" \|\| fail .*\n {2}need_capture "\$CAP" /m);
+  assert.match(script, /^control_bad="\$\(cap_lines "\$CTLCAP" \| violations control\)" \|\| fail .*\nneed_capture "\$CTLCAP" /m);
 });
 
 // A listener that writes its lines one by one. `docker logs | grep -q` stops at the first match, the writer then fails on the closed pipe, and under pipefail
@@ -103,7 +103,7 @@ test("whatever the listener heard fails a phase, and the canary in it fails the 
   // Every writer is slow here, so a reader that ends early (the stub of `violations`, a `head`) is always gone before its text comes: a pipe between the two
   // ends the script with 141, which chance decides when both are quick.
   const slow = 'printf() { command sleep 0.05; builtin printf "$@"; }';
-  const stubs = `SEEN=0; CAP=cap; sleep() { command sleep 0.0; }; cap_lines() { :; }; need_capture() { :; }; violations() { :; }; question_re() { echo x; }; answer_re() { echo x; }; ${slow}`;
+  const stubs = `${parts[0]}; SEEN=0; CAP=cap; sleep() { command sleep 0.0; }; cap_lines() { :; }; need_capture() { :; }; violations() { :; }; question_re() { echo x; }; answer_re() { echo x; }; ${slow}`;
   const phase = (docker, more = "") => bash(`${stubs}; ${more}\n${docker.replaceAll("sleep", "command sleep")}\n${fn}\ncheck_phase p`);
   assert.equal(phase(logs()).status, 0);
   const heard = phase(logs("PROXYCONN", "PROXYLINE CONNECT a:443 HTTP/1.1", "PROXYCONN"));
@@ -122,7 +122,20 @@ test("whatever the listener heard fails a phase, and the canary in it fails the 
   const canary = /^heard=.*\n.*CANARY.*$/m.exec(script)?.[0];
   assert.equal(bash(`${logs("PROXYCONN")}\n${canary}`).status, 0);
   assert.match(bash(`${logs("PROXYLINE canary123", "PROXYCONN")}\n${canary}`).stdout, /the canary reached/);
-  assert.ok(!script.split("\n").some((line) => !/^ *#/.test(line) && /\| *grep -[a-zA-Z]*q/.test(line)), "no grep -q behind a pipe");
+});
+
+test("a log or a filter that fails ends the check, and only a search that found nothing counts as nothing", () => {
+  const defs = `${parts.join("\n")}\n${/^cap_lines\(\) \{.*\}$/m.exec(script)?.[0]}\n${/^check_phase\(\) \{[\s\S]*?^\}/m.exec(script)?.[0]}`;
+  const packet = "1796298166.723853 eth0  Out IP 192.168.147.4.45044 > 192.168.147.2.5432: Flags [S], seq 1, length 0";
+  // `docker logs cap` is the capture, `docker logs proxy` the listener, which heard nothing.
+  const phase = (capture, more = "") =>
+    bash(`DB_IPS=(192.168.147.2); APP_IP=192.168.147.4; SEEN=0; CAP=cap\n${defs}\nsleep() { :; }; need_capture() { :; }; docker() { if [ "$2" = cap ]; then ${capture}; fi; }\n${more}\ncheck_phase p`);
+  for (const nothing of ["echo 'listening on any'", `echo '${packet}'`]) assert.equal(phase(nothing).status, 0, nothing);
+  assert.match(phase(`echo '${packet}'; return 1`).stdout, /^FAIL: phase 'p': the packet capture could not be read/);
+  // A grep that fails, one pattern at a time: in the reading of the log, in each filter, and in the counts.
+  const broken = (when) => phase(`echo '${packet}'`, `grep() { if [[ "$*" == ${when} ]]; then return 2; fi; command grep "$@"; }`);
+  for (const when of ["*'{10}'*", "*'ARP, '*", "*5432*", "*3000*", "-v*'A\\?'*", "-v*1/0/0*", "-c*'A\\?'*", "-c*1/0/0*", "'-c .'"]) assert.notEqual(broken(when).status, 0, when);
+  assert.match(broken("*5432*").stdout, /^FAIL: phase 'p': the packets could not be checked/);
 });
 
 test("the control needs both the capture filter and the proxy listener", () => {
