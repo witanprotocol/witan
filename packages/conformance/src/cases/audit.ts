@@ -623,6 +623,7 @@ export function auditCases(a: ServerAdapter, w: World): void {
     });
 
     notBuilt("TC-AUD-006 admin page", "its setup erases a user with three private versions and restores a withheld version (erasure and restore, slice 5), and repeats everything in a second deployment; the admin audit view itself exists (slice 3)");
+    notBuilt("TC-AUD-006 third run", "dave deletes the shared note ORG1 on the approval page: the delete of shared notes and withholding are not built (REQ-TOOL-902, REQ-SEC-038)");
     notBuilt("TC-AUD-006 pseudonymised", "the pseudonymised marking of an erased person waits for the erasure log (slice 5)");
     describe("TC-AUD-008 first-run setup resumes only before any account exists", () => {
       /** Every run starts from the deployment as first-run setup left it when stopped after replacing the marker with the floor and before creating the first admin. */

@@ -23,6 +23,7 @@ TC-AUD and TC-CRYPT-013: the audit log (D8) TC-AUD-005 a restore is marked and t
 TC-AUD and TC-CRYPT-013: the audit log (D8) TC-AUD-005 a restore is marked and the restored chain verifies TC-AUD-005 admin notice [not built yet: every admin of the org has a notice of the restore: the notice is wired in slice 2b Task 4 and the notifier wiring, not here]
 TC-AUD and TC-CRYPT-013: the audit log (D8) TC-AUD-006 admin page [not built yet: its setup erases a user with three private versions and restores a withheld version (erasure and restore, slice 5), and repeats everything in a second deployment; the admin audit view itself exists (slice 3)]
 TC-AUD and TC-CRYPT-013: the audit log (D8) TC-AUD-006 pseudonymised [not built yet: the pseudonymised marking of an erased person waits for the erasure log (slice 5)]
+TC-AUD and TC-CRYPT-013: the audit log (D8) TC-AUD-006 third run [not built yet: dave deletes the shared note ORG1 on the approval page: the delete of shared notes and withholding are not built (REQ-TOOL-902, REQ-SEC-038)]
 TC-AUD and TC-CRYPT-013: the audit log (D8) TC-AUD-007 keyring-only actions are recorded first TC-AUD-007 (a) the audit append fails: the key is not revoked, no record, the command reports failure
 TC-AUD and TC-CRYPT-013: the audit log (D8) TC-AUD-007 keyring-only actions are recorded first TC-AUD-007 (b) the keyring change fails after the record committed: not revoked, signing_key.revoke then action.failed, failure reported
 TC-AUD and TC-CRYPT-013: the audit log (D8) TC-AUD-007 keyring-only actions are recorded first TC-AUD-007 (c) stopped between the record's commit and the keyring change: the record is there, no revocation, the key still verifies
@@ -659,7 +660,7 @@ TC-LEAK declassification and laundering TC-LEAK-084 run 1: after Z is published,
 TC-LEAK declassification and laundering TC-LEAK-084 run 2: after Z is rejected, a version proposed again still waits for every scope Z drew on
 TC-LEAK declassification and laundering TC-LEAK-084 run 3: after alice erases Z, a version proposed again still waits for every scope Z drew on
 TC-LEAK declassification and laundering TC-LEAK-084 run 3: after alice takes Z back, a version proposed again still waits for every scope Z drew on
-TC-LEAK declassification and laundering TC-LEAK-084 run 4 [not built yet: SA1 is deleted through the approval page: deletion is not built (slice 5)]
+TC-LEAK declassification and laundering TC-LEAK-084 run 4 [not built yet: SA1 is deleted through the approval page: the delete of shared notes is not built (slice 5)]
 TC-LEAK declassification and laundering TC-LEAK-084 run 5 [not built yet: M is withheld and then erased: withholding and the delete of shared notes are not built (slice 5)]
 TC-LEAK declassification and laundering TC-LEAK-084 run 6: every source of Z is recorded, more than the page shows
 TC-LEAK declassification and laundering TC-LEAK-084 run 7: a read log fault shows no title or content of Z or of a source
@@ -687,6 +688,7 @@ TC-LEAK, TC-POIS, TC-CRYPT and TC-AUD: brain_delete TC-CRYPT-042 a damaged wrap 
 TC-LEAK, TC-POIS, TC-CRYPT and TC-AUD: brain_delete TC-CRYPT-042 a damaged wrap does not hold a version back TC-CRYPT-042 (c) with the key service not serving nothing changes
 TC-LEAK, TC-POIS, TC-CRYPT and TC-AUD: brain_delete TC-CRYPT-042 a damaged wrap does not hold a version back TC-CRYPT-042 (d) a version with damaged wraps is not published
 TC-LEAK, TC-POIS, TC-CRYPT and TC-AUD: brain_delete TC-CRYPT-042 a damaged wrap does not hold a version back TC-CRYPT-042 (e) [not built yet: the repair of a version that returned while its wraps were damaged is a step of the restore (REQ-CRYPT-062), which is not built (slice 5)]
+TC-LEAK, TC-POIS, TC-CRYPT and TC-AUD: brain_delete TC-CRYPT-044 [not built yet: the restore does not replay the erasure log yet: the restore step of REQ-CRYPT-062 is not built (slice 5)]
 TC-LEAK, TC-POIS, TC-CRYPT and TC-AUD: brain_delete TC-CRYPT-046 an item row alone destroys no data key TC-CRYPT-046 (a) rows set to erased by hand: the sweep keeps every wrap
 TC-LEAK, TC-POIS, TC-CRYPT and TC-AUD: brain_delete TC-CRYPT-046 an item row alone destroys no data key TC-CRYPT-046 (b) and (e) a wrap put back after a delete goes once it is old, also when the row is put back with it
 TC-LEAK, TC-POIS, TC-CRYPT and TC-AUD: brain_delete TC-CRYPT-046 an item row alone destroys no data key TC-CRYPT-046 (c) a finished delete that is made to name another note's key destroys nothing, and stays in progress
@@ -696,6 +698,8 @@ TC-LEAK, TC-POIS, TC-CRYPT and TC-AUD: brain_delete TC-LEAK-116 deleting a note 
 TC-LEAK, TC-POIS, TC-CRYPT and TC-AUD: brain_delete TC-LEAK-116 deleting a note does not remove what its readers read TC-LEAK-116 run 3 [not built yet: carol deletes F1 on the page and dave deletes the withheld Z1 on the admin page: the delete of shared notes and withholding are not built (slice 5)]
 TC-LEAK, TC-POIS, TC-CRYPT and TC-AUD: brain_delete TC-LEAK-116 deleting a note does not remove what its readers read TC-LEAK-116 run 5: a delete whose readings cannot be recorded changes nothing
 TC-LEAK, TC-POIS, TC-CRYPT and TC-AUD: brain_delete TC-LEAK-116 deleting a note does not remove what its readers read TC-LEAK-116 runs 1 and 4: what alice drew from F1 through N still holds N2 back after she deleted N, and the read audit keeps her readings of N
+TC-LEAK, TC-POIS, TC-CRYPT and TC-AUD: brain_delete TC-LEAK-119 delete link [not built yet: the page that confirms the delete of a shared note is not built (REQ-TOOL-902): brain_delete erases only the caller's own unshared notes, without a page]
+TC-LEAK, TC-POIS, TC-CRYPT and TC-AUD: brain_delete TC-LEAK-119 page for withheld versions [not built yet: withholding and its page are not built (REQ-SEC-039, REQ-SEC-082)]
 TC-LEAK, TC-POIS, TC-CRYPT and TC-AUD: brain_delete TC-POIS-034 the writer deletes an own superseded private draft without a cascade
 TC-LEAK, TC-POIS, TC-CRYPT and TC-AUD: brain_delete TC-POIS-070 an agent cannot empty a person's private notes
 TC-LEAK, TC-POIS, TC-CRYPT and TC-AUD: brain_delete TC-POIS-071 deleting a note takes the writer's own earlier drafts with it, and nothing else TC-POIS-071 (a) and (b) the drafts before the version go in the same action, and a later one stays

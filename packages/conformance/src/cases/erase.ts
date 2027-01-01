@@ -152,6 +152,10 @@ export function eraseCases(w: World): void {
       });
     });
 
+    notBuilt("TC-CRYPT-044", "the restore does not replay the erasure log yet: the restore step of REQ-CRYPT-062 is not built (slice 5)");
+    notBuilt("TC-LEAK-119 delete link", "the page that confirms the delete of a shared note is not built (REQ-TOOL-902): brain_delete erases only the caller's own unshared notes, without a page");
+    notBuilt("TC-LEAK-119 page for withheld versions", "withholding and its page are not built (REQ-SEC-039, REQ-SEC-082)");
+
     it("TC-POIS-034 the writer deletes an own superseded private draft without a cascade", { timeout: 180_000 }, async () => {
       // REQ-SEC-056, 038
       await w.quiesceReads(600);
