@@ -222,7 +222,7 @@ Proposes one of the caller's `private` versions to a group or org scope (T14). T
 
 Input: `item_id`, `target_scope_id` (both required). Output: `{ "item": WireItem }`, the version now `pending`.
 
-**REQ-TOOL-111.** The caller MUST be the writer of the version and the call MUST pass `REQ-TOOL-012` (else `not_found`); `target_scope_id` MUST meet `REQ-TOOL-102` (else `not_found`); the version MUST be `private` (else `invalid_state`). For a version whose predecessor is in a group or org scope, `target_scope_id` MUST be that scope (`REQ-WRT-030`, else `invalid_input`, checked after step 2 of `REQ-TOOL-007`). The server MUST apply `REQ-WRT-035`.
+**REQ-TOOL-111.** The caller MUST be the writer of the version and the call MUST pass `REQ-TOOL-012` (else `not_found`); `target_scope_id` MUST meet `REQ-TOOL-102` (else `not_found`); the version MUST be `private` (else `invalid_state`). For a version whose predecessor is in a group or org scope, `target_scope_id` MUST be that scope (`REQ-WRT-030`, else `invalid_input`, checked after step 2 of `REQ-TOOL-007`). When the version corrects a version of the target scope that is `superseded`, and both the person and the agent may read that version, the server MUST refuse with `invalid_state`. When either may not read it, the answer MUST be the same as if it were still `published`. The server MUST apply `REQ-WRT-035`.
 
 **REQ-TOOL-112.** The returned item MUST have the same `id` as `item_id`, status `pending`, and a `target_scope`.
 
@@ -1077,13 +1077,13 @@ Errors: `invalid_input`, `not_found`, `invalid_state`, `unavailable`.
 
 ### brain_supersede
 
-Writes a corrected version of an existing one. A correction of a `published` version is `pending`, proposed to the predecessor's scope (T2), and the predecessor stays as it is until the correction is published. A correction of one of the caller's `private` versions is `private` (T1), and the private predecessor becomes `superseded` (T6). See `REQ-WRT-030` to `REQ-WRT-033`.
+Writes a corrected version of an existing one. A correction of a `published` version is `pending`, proposed to the predecessor's scope (T2), and the predecessor stays as it is until the correction is published. A correction of one of the caller's `private` versions is `private` (T1), and the private predecessor becomes `superseded` (T6). A correction that was rejected or withdrawn cannot be corrected itself: its writer proposes it again or supersedes the shared version anew. See `REQ-WRT-030` to `REQ-WRT-033`.
 
 Input: `item_id`, `title`, `content` (required); `label`, `sources` (optional). There is no target scope argument (`REQ-WRT-030`). Output: `{ "item": WireItem, "predecessor_id" }`.
 
-**REQ-TOOL-801.** The caller MUST be allowed to supersede the version under `REQ-WRT-033` and the call MUST pass `REQ-TOOL-012` (else `not_found`), and the version MUST be `published` or `private` (else `invalid_state`).
+**REQ-TOOL-801.** The caller MUST be allowed to supersede the version under `REQ-WRT-033` and the call MUST pass `REQ-TOOL-012` (else `not_found`), and the version MUST be `published`, or `private` with no predecessor in a group or org scope (else `invalid_state`).
 
-**REQ-TOOL-802.** The new version MUST set `supersedes` to `item_id`. `REQ-TOOL-101` to `REQ-TOOL-103` apply to it as to `brain_remember`.
+**REQ-TOOL-802.** The new version MUST set `supersedes` to `item_id`. A successor does not inherit its predecessor's `label`: it MUST carry the label the call gives, or none. `REQ-TOOL-101` to `REQ-TOOL-103` apply to it as to `brain_remember`.
 
 Request:
 

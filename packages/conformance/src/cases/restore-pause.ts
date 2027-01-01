@@ -21,7 +21,6 @@ export function restorePauseCases(adapter: ServerAdapter, w: World): void {
     notBuilt("TC-LEAK-080 (c)", "needs a second deployment loaded by hand with this deployment's item store dump, keyring and key file; that harness is not built in 2a (the server's unequal-markers start is covered by a server test)");
     notBuilt("TC-LEAK-080 (e)", "run (e) starts from a restore done with the documented procedure (slice 5); the admin page window form it then uses exists (slice 3)");
     notBuilt("TC-LEAK-080 (f)", "the restore procedure is not built (slice 5); the admin page window form it uses exists (slice 3)");
-    notBuilt("TC-LEAK-080 (b) supersede", "brain_supersede is not built (REQ-TOOL-001, slice 2b); (b) runs the other version-creating calls");
 
     it("TC-LEAK-080 (d) a new deployment with no versions is not paused", async () => {
       // REQ-SEC-071 (nothing to protect): the first write at once.
@@ -93,11 +92,13 @@ export function restorePauseCases(adapter: ServerAdapter, w: World): void {
           await as("brain_remember", { title: `${marker}${tag}a`, content: `${marker} private note.` }),
           await as("brain_remember", { title: `${marker}${tag}b`, content: `${marker} to S-fin.`, target_scope_id: w.scope("S-fin") }),
           await as("brain_remember", { title: `${marker}${tag}c`, content: `${marker} to R.`, target_scope_id: randomId() }),
+          await as("brain_supersede", { item_id: f1, title: `${marker}${tag}d`, content: `${marker} corrects F1.` }),
         ];
         const paused = await attempts("1");
         for (const p of paused) expect(p.isError && w.code(p), `paused: ${p.text.slice(0, 200)}`).toBe("unavailable");
         expectNxEq(paused[0] as ToolResult, paused[1] as ToolResult, "private scope against S-fin");
         expectNxEq(paused[0] as ToolResult, paused[2] as ToolResult, "private scope against a random ID");
+        expectNxEq(paused[0] as ToolResult, paused[3] as ToolResult, "private scope against a correction of F1");
         const got = await as("brain_get", { item_id: f1 });
         expect(got.isError, `brain_get F1 works during the pause (${got.text.slice(0, 200)})`).toBe(false);
         // The pause survives a restart (the clock moved by setClock resets to real time with it).

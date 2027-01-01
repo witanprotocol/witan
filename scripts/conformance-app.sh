@@ -18,6 +18,7 @@ docker run -d --name "$D3_NAME" --network "$D3_NET" -p "$PORT:3000" \
   -v "$D3_KEY_DIR:/run/secrets:ro" \
   -v "$HARNESS_DIR/operator-blocklist.txt:/run/operator-blocklist.txt:ro" -e WITAN_PASSWORD_BLOCKLIST_FILE=/run/operator-blocklist.txt \
   -e WITAN_KEYRING_DATABASE_URL="$D3_KEYRING_URL" \
+  -e WITAN_LABELS='[{"name":"Internal","rank":1},{"name":"Confidential","rank":2}]' \
   --add-host "host.docker.internal:host-gateway" \
   --add-host "$ALIAS_NAME:host-gateway" \
   --add-host "$PRIVATE_NAME:10.255.255.1" \

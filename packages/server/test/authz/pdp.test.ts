@@ -71,7 +71,10 @@ describe("decision point", () => {
       ["a published org version, any active member", () => [S().org, "published", "bob", true] as const],
       ["a published version of the person's group", () => [S().fin, "published", "alice", true] as const],
       ["a published version of a group the person is not in", () => [S().other, "published", "alice", false] as const],
-      ["a superseded version, in 2a nobody", () => [S().fin, "superseded", "alice", false] as const],
+      ["a superseded version of the person's group", () => [S().fin, "superseded", "alice", true] as const],
+      ["a superseded version of a group the person is not in", () => [S().other, "superseded", "alice", false] as const],
+      ["a superseded draft in the person's own private scope", () => [S().priv.alice, "superseded", "alice", true] as const],
+      ["another person's superseded draft", () => [S().priv.alice, "superseded", "bob", false] as const],
       ["a withheld version", () => [S().fin, "withheld", "alice", false] as const],
       ["an erased version", () => [S().fin, "erased", "alice", false] as const],
       ["an unknown status", () => [S().fin, "approved", "alice", false] as const],
@@ -180,6 +183,10 @@ describe("decision point", () => {
       expect((await decide(w.alice, "ag-groups", "propose", S().other, "pending", S().priv.alice))[0]).toBe(false);
       expect((await decide(w.bob, "ag-org", "propose", S().org, "pending", S().priv.bob))[0]).toBe(true);
       expect((await decide(w.alice, "ag-groups", "propose", S().priv.alice, "pending", S().priv.alice))[0]).toBe(false);
+      // The same people may correct a shared version; an agent needs its own grant for it (REQ-WRT-033), and `propose` is not that grant.
+      expect(await decide(w.alice, "ag-groups", "supersede", S().fin, "published", S().priv.alice)).toEqual([true, false]);
+      expect((await decide(w.bob, "ag-groups", "supersede", S().fin, "published", S().priv.bob))[0]).toBe(false);
+      expect((await decide(w.alice, "ag-groups", "supersede", S().priv.alice, "private", S().priv.alice))[0]).toBe(false);
     });
   });
 

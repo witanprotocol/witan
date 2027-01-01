@@ -93,7 +93,7 @@ export function authItemCases(w: World): void {
         expect((await getItem(w, "alice", "claude", w.id("F1"))).isError, "control: a fresh sign-in works").toBe(false);
       });
     });
-    notBuilt("REQ-TOOL-001", "three of the eleven tools (brain_approve, brain_supersede, brain_delete) are not built");
+    notBuilt("REQ-TOOL-001", "two of the eleven tools (brain_approve, brain_delete) are not built");
 
     it("TC-AUTH-013 new agents get the default grants only", async () => {
       // REQ-AUTHZ-012. A never-seen CIMD client signs alice in and behaves as newbie (TC-LEAK-008).

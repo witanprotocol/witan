@@ -5,9 +5,10 @@
 import { checkVersionsForBrain, type PageCtx } from "../authz/page.js";
 import type { VersionRef } from "../authz/permit.js";
 import type { ItemBody } from "../items/sealing.js";
-import { ICONS, nameOf, notePath, type BrainPages, type BrainRequest, type BrainView, type Place } from "./brain-page.js";
+import { ICONS, nameOf, type BrainPages, type BrainRequest, type BrainView, type Place } from "./brain-page.js";
 import { html, showText, titleHtml, type Html } from "./html.js";
 import { InvalidCursor, openPageCursor, sealPageCursor, type PageBinding, type PageCursor } from "./page-cursor.js";
+import { notePath } from "./refs.js";
 
 /** The one line under every waiting note, whether or not it applies to it (REQ-BRAIN-030 item 7, decision #392). */
 export const MAY_WAIT_LONGER =

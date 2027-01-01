@@ -6,20 +6,21 @@ import { displayForm } from "../admin/names.js";
 import { checkVersionsForBrain, commitBrainReads, establishPageContext } from "../authz/page.js";
 import { KeyServiceUnavailable } from "../crypto/key-service.js";
 import type { PersonHandle } from "../directory/types.js";
-import { loadVersionMeta, type VersionMeta } from "../items/store.js";
+import { loadVersionLinks, loadVersionMeta, type VersionMeta } from "../items/store.js";
+import { replacedBy } from "../tools/wire.js";
 import { requestFor, worseLevel } from "./approval.js";
-import { linksHtml, loadLinks, titlesOf } from "./brain-links.js";
+import { linksHtml, loadLinks, readableUnopened, titlesOf } from "./brain-links.js";
 import { ICONS, nameOf, personName, placePath, placesOf, type BrainPages, type BrainRequest } from "./brain-page.js";
 import { MAY_WAIT_LONGER, openTitles } from "./brain-rows.js";
 import { CHOSEN_MARK_APP, html, markerNote, nameBlock, showText, titleHtml, written, type Html } from "./html.js";
 import { DATES_LINE } from "./layout.js";
-import { isVersionId, versionPath } from "./refs.js";
+import { isVersionId, notePath, versionPath } from "./refs.js";
 import { dateText } from "./time.js";
 
 /** What an admin decided about an app, as anyone may read it. */
 const ALLOWED: Record<string, string> = { approved: "Allowed by your admin.", new: "Not yet allowed by your admin.", blocked: "Blocked by your admin." };
 /** The events of a note's history that anyone who may read it sees, and the one more that its writer sees. A return is never one of them (REQ-BRAIN-011, 030). */
-const EVENTS: Record<string, string> = { write: "Written", approve: "Approved" };
+const EVENTS: Record<string, string> = { write: "Written", approve: "Approved", supersede: "Replaced" };
 const WRITER_EVENTS: Record<string, string> = { ...EVENTS, propose: "Sent for approval" };
 
 interface AppEntry {
@@ -115,6 +116,22 @@ async function notReadable(b: BrainPages, { ctx, session }: BrainRequest, id: st
   }
 }
 
+/**
+ * The version that replaced this one, the one it replaced, and the shared one that it corrects while it waits or after it came back (REQ-BRAIN-030 item 8), each
+ * only when the person may read it now (REQ-BRAIN-011, REQ-ITEM-021). None is opened: the page links to them without a title, and nothing is recorded. A
+ * correction that only waits, came back or came too late replaced nothing, and only its own page, which its writer alone opens, says what it corrects.
+ */
+async function otherVersions(b: BrainPages, r: BrainRequest, meta: VersionMeta): Promise<{ newer: string | undefined; older: string | undefined; corrects: VersionMeta | undefined }> {
+  const { client } = r.ctx;
+  const newer = (await loadVersionLinks(client, [meta.id])).get(meta.id)?.successors.find((s) => replacedBy(meta, s))?.id;
+  const before = meta.supersedes === null ? undefined : (await loadVersionMeta(client, [meta.supersedes]))[0];
+  const older = before && replacedBy(before, meta) ? before.id : undefined;
+  const corrects = before && before.scopeKind !== "private" && (meta.status === "pending" || meta.status === "private") ? before : undefined;
+  const readable = await readableUnopened(b, r, await r.ctx.versionRefs([newer, older, corrects?.id].filter((x) => x !== undefined)));
+  const shown = (id: string | undefined): string | undefined => (id !== undefined && readable.has(id) ? id : undefined);
+  return { newer: shown(newer), older: shown(older), corrects: shown(corrects?.id) !== undefined ? corrects : undefined };
+}
+
 /** The way from a note to its place. It names the place and does not say "back": the person may have come from a search or a further page. */
 const toPlace = (href: string, name: Html | string): Html => html`<p class="back"><a href="${href}"><span>${name}</span></a></p>`;
 
@@ -136,6 +153,7 @@ export function registerNote(app: FastifyInstance, b: BrainPages): void {
     const entry =
       meta.agentClientId === null ? undefined : (await ctx.client.query<AppEntry>("select status, registration, level, redirect_hosts from agents where client_id = $1", [meta.agentClientId])).rows[0];
     const sides = [await loadLinks(b, r, ref, "based", body, null), await loadLinks(b, r, ref, "used", null, null)];
+    const versions = await otherVersions(b, r, meta);
     await commitBrainReads(ctx, { content: [ref], titles: titlesOf(sides) });
     const names = await displayNames(b, [meta.writerHandle, ...(meta.approverHandle !== null ? [meta.approverHandle] : [])]);
 
@@ -159,26 +177,46 @@ export function registerNote(app: FastifyInstance, b: BrainPages): void {
     const place = nameIn(meta.scopeId) ?? html`a place`;
     const target = nameIn(meta.targetScopeId);
     const everyone = (scopeId: string | null, name: Html): Html => html`veryone ${places.find((x) => x.id === scopeId)?.isOrg ? "at" : "in"} ${name} can read it.`;
+    // What this correction corrects: its words follow the place and the status of that note and whether this one waits, and nothing else (REQ-BRAIN-030 item 8).
+    const { corrects } = versions;
+    const correctsIn = nameIn(corrects?.scopeId ?? null);
+    const waits = meta.status === "pending";
+    const late = correctsIn !== null && corrects?.status === "superseded";
+    const correction =
+      !corrects || correctsIn === null
+        ? ""
+        : html`\n<p><strong>This is a correction${waits && !late ? "." : ""}</strong>${
+            late
+              ? html` of a note in ${correctsIn} that has been replaced since. It can no longer ${waits ? "be published" : "replace that note"}. To change the note, ask your AI app to correct the newest version.`
+              : waits
+                ? html` If it is approved, it replaces a note in ${correctsIn}.`
+                : html` of a note in ${correctsIn}.`
+          } <a href="${notePath(corrects.id)}">Open the note it corrects</a></p>`;
     const where = !own
       ? html`<p class="spot">In ${place}</p>
 <p class="muted">E${everyone(meta.scopeId, place)}</p>`
-      : meta.status === "pending"
+      : waits
         ? html`<p class="spot">Waiting for approval</p>
-<p>You asked to share it with ${target ?? "a place you are no longer in"}. For now, only you and the people who are asked to approve it can read it.${target ? html` If it is approved, e${everyone(meta.targetScopeId, target)} You see the answer here.` : ""}</p>
+<p>You asked to share it with ${target ?? "a place you are no longer in"}. For now, only you and the people who are asked to approve it can read it.${target ? html`${late ? "" : html` If it is approved, e${everyone(meta.targetScopeId, target)}`} You see the answer here.` : ""}</p>
 <p class="muted">${MAY_WAIT_LONGER}</p>`
         : html`<p class="spot">Only you can see this</p>${back ? html`
 <p>Returned to you on ${day(back)}. Not shared.</p>` : ""}`;
+    const replaced =
+      meta.status !== "superseded"
+        ? ""
+        : html`\n<p><strong>This is an older version.</strong> It was replaced${meta.supersededAt ? html` on ${day(meta.supersededAt)}` : ""}.${versions.newer ? html` <a href="${notePath(versions.newer)}">Open the version that replaced it</a>` : ""}</p>`;
+    const replaces = versions.older ? html`\n<p class="muted">This version replaced an older one. <a href="${notePath(versions.older)}">Open the older version</a></p>` : "";
     const words = mine ? WRITER_EVENTS : EVENTS;
     const history = events.flatMap((e) => (words[e.event] === undefined ? [] : [html`<li>${words[e.event]} <time datetime="${e.at.toISOString()}">${day(e.at)}</time></li>`]));
     const approval = html`${approver(meta, ctx.person, names)}${meta.approverHandle !== null && meta.approvedAt ? `, ${day(meta.approvedAt)}` : ""}${meta.approverHandle === meta.writerHandle ? ". No second person reviewed it." : ""}`;
     // Of a private note that waits for nobody, nobody was asked, or it came back: the page says nothing about an approval.
-    const asked = !own || meta.status === "pending";
+    const asked = !own || waits;
     return {
       title: "Note",
       body: () => html`${own ? toPlace("/brain/mine", "Mine") : toPlace(placePath(meta.scopeId), place)}
 ${markerNote(markers)}<h1 class="title">${title}</h1>
 <div class="where">
-${where}
+${where}${replaced}${replaces}${correction}
 </div>
 <div class="version">
 <section class="body" aria-label="The note">
