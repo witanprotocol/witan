@@ -45,12 +45,7 @@ describe("deleting a shared version (T8)", () => {
   };
   const shared = (title: string, o: { scope?: string; kind?: "group" | "org"; writer?: string; status?: "published" | "superseded" | "withheld"; supersedes?: string } = {}) =>
     a.e.put({ scope: o.scope ?? fin(), kind: o.kind ?? "group", status: o.status ?? "published", writer: o.writer ?? w().alice, title, content: `Words of ${title}`, ...(o.supersedes ? { supersedes: o.supersedes } : {}) });
-  /** `id` was built on `source`, by a row of this kind. */
-  const builtOn = async (id: string, source: string, kind: "declared" | "observed" | "request" = "observed") => {
-    const s = await a.stateOf(source);
-    await a.e.source(id, source, kind, s.target_scope_id ?? s.scope_id);
-    return id;
-  };
+  const builtOn = (id: string, source: string, kind?: "declared" | "observed" | "request") => a.e.builtOn(id, source, kind);
   /** The events that the server writes when a shared version is written and approved. Without them the walk asks for it, because it knows no order. */
   const withEvents = async (id: string) => {
     for (const e of ["write", "approve"]) await pool().query("insert into version_events (version_id, event) values ($1, $2)", [id, e]);
@@ -176,7 +171,6 @@ describe("deleting a shared version (T8)", () => {
     await a.e.source(far, v, "chain", fin(), between);
     const hidden = await builtOn(await shared("Hidden before", { status: "withheld" }), v);
     const behind = await builtOn(await shared("Brought back since"), hidden);
-    await a.e.source(behind, v, "chain", fin(), hidden);
     expect(await affected(v)).toMatchObject({ hidden: 0, returned: 0 });
     expect(await remove(v)).toEqual(DONE);
     expect(await status(before)).toBe("superseded");
@@ -553,6 +547,30 @@ describe("deleting a shared version (T8)", () => {
       expect(ms).toBeLessThan(a.e.k.db.cfg.transition.transactionTimeoutSeconds * 1000);
       expect((await pool().query("select status, count(*)::int as n from item_versions group by 1 order by 1")).rows).toEqual([{ status: "erased", n: 1 }, { status: "private", n: 1000 }, { status: "withheld", n: 5000 }]);
       expect(waiting).toHaveLength(1000);
+    }, 300_000);
+
+    // Every note of a writer names all earlier ones from the writer's own private place, and the root by a direct row, as a real write stores them: 4.5 million rows.
+    it.each([["read in its group", fin], ["the writer's own private note first", () => w().scopes.priv.alice as string]] as const)("3,000 private notes of one writer, the root %s: they stay, and the look for what names it is quick", async (_, recorded) => {
+      const n = 3000;
+      const v = await shared("Root");
+      const ids = await a.e.bulk(n, { scope: fin(), kind: "group", writer: w().alice, text: (i) => `note ${i}` });
+      await pool().query("update item_versions set status = 'private', scope_kind = 'private', scope_id = $1, version_number = null where id = any ($2)", [w().scopes.priv.alice, ids]);
+      await pool().query("insert into version_sources (version_id, source_version_id, recorded_scope_id, kind) select id, $1, $2, 'observed' from unnest($3::text[]) id", [v, recorded(), ids]);
+      // In parts, because one statement may take 10 s.
+      for (let k = 1; k <= n; k += 60) {
+        await pool().query(
+          `with o as materialized (select id, i from unnest($1::text[]) with ordinality t(id, i))
+           insert into version_sources (version_id, source_version_id, recorded_scope_id, kind) select x.id, y.id, $2, 'observed' from o x join o y on y.i < x.i where x.i between $3 and $3 + 59`,
+          [ids, w().scopes.priv.alice, k],
+        );
+      }
+      await pool().query("analyze version_sources");
+      const started = performance.now();
+      expect((await pool().query("select count(*)::int as n from witan_names($1)", [v])).rows).toEqual([{ n }]);
+      expect(performance.now() - started).toBeLessThan(2000);
+      expect(await affected(v)).toMatchObject({ hidden: 0, returned: 0 });
+      expect(await remove(v)).toEqual(DONE);
+      expect((await pool().query("select status, count(*)::int as n from item_versions group by 1 order by 1")).rows).toEqual([{ status: "erased", n: 1 }, { status: "private", n }]);
     }, 300_000);
 
     // The way around that the operators' guide gives for a chain that is too long.

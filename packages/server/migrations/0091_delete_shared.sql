@@ -71,21 +71,22 @@ revoke all on function witan_drop_delete_links() from public;
 grant execute on function witan_drop_delete_links() to witan_app;
 
 -- What is built on `root`, whatever state the versions between are in (REQ-SEC-038, REQ-ERA-011): every version whose snapshot names it, by a direct row or by one of the
--- chain, and so on from each of those. The chain of a version names all that its sources name, except what was recorded in a private place (REQ-SEC-059 item 2). So behind
--- the root and behind a version that had its source from such a place (`own`) every row is followed, and elsewhere the direct ones alone find the same versions: in a long
--- chain they are few, and the others grow with its square.
-create index version_sources_direct on version_sources (source_version_id) where kind <> 'chain';
+-- chain, and so on from each of those. The chain of a version names all that its sources name, except what was recorded in a private place (REQ-SEC-059 item 2). Only behind
+-- a version that had the root from such a place (`own`) can a name be missing, and there one more step is enough, to those that have that version from another place: who has
+-- it from that same private place is its writer, whose notes copy its direct sources and so name the root themselves. Without that exception a writer with thousands of
+-- private notes, each of which names all earlier ones, would bring millions of rows.
+create index version_sources_place on version_sources (source_version_id, recorded_scope_id, version_id);
 create function witan_names(root text) returns setof text language sql stable security definer set search_path = pg_catalog, pg_temp as $$
-  with recursive r(i, own) as (
-    select root, true
-    union
-    select s.version_id, exists (select 1 from public.scopes c where c.id = s.recorded_scope_id and c.kind = 'private')
-      from r cross join lateral (
-        select d.version_id, d.recorded_scope_id from public.version_sources d where d.source_version_id = r.i and d.kind <> 'chain'
-        union all
-        select c.version_id, c.recorded_scope_id from public.version_sources c where r.own and c.source_version_id = r.i and c.kind = 'chain') s
-  )
-  select distinct i from r where i <> root
+  with near as materialized (
+    select d.version_id as i, c.id as own
+      from (select distinct s.version_id, s.recorded_scope_id from public.version_sources s where s.source_version_id = root) d
+      left join public.scopes c on c.id = d.recorded_scope_id and c.kind = 'private')
+  select i from near
+  union
+  select s.version_id from near n cross join lateral (
+    select b.version_id from public.version_sources b where b.source_version_id = n.i and b.recorded_scope_id < n.own
+    union all
+    select b.version_id from public.version_sources b where b.source_version_id = n.i and b.recorded_scope_id > n.own) s
 $$;
 revoke all on function witan_names(text) from public;
 
@@ -313,7 +314,7 @@ drop function witan_erase_rows(text[], timestamptz, text, text, text, text);
 drop function witan_delete_affects(text);
 drop function witan_built_on(text, boolean);
 drop function witan_names(text);
-drop index version_sources_direct;
+drop index version_sources_place;
 drop function witan_drop_delete_links();
 drop function witan_delete_link(bytea, timestamptz);
 drop function witan_add_delete_link(text, bytea, text, timestamptz, timestamptz);

@@ -30,10 +30,7 @@ describe("the delete page", () => {
   const status = async (id: string) => (await a.stateOf(id)).status;
   const shared = (title: string, o: { scope?: string; writer?: string; status?: "published" | "superseded"; supersedes?: string; content?: string; agent?: { clientId: string; level: string; name: string } } = {}) =>
     a.e.put({ scope: o.scope ?? fin(), kind: "group", status: o.status ?? "published", writer: o.writer ?? w().alice, title, content: o.content ?? `Words of ${title}`, ...(o.supersedes ? { supersedes: o.supersedes } : {}), ...(o.agent ? { agent: o.agent } : {}) });
-  const builtOn = async (id: string, source: string) => {
-    await a.e.source(id, source, "observed", (await a.stateOf(source)).scope_id);
-    return id;
-  };
+  const builtOn = (id: string, source: string) => a.e.builtOn(id, source);
   /** The path of a link that the person's agent asked for. */
   const link = async (id: string, person = w().carol, agent = "ag-all"): Promise<string> => {
     const out = await a.e.call("brain_delete", { item_id: id }, { person, agent });
