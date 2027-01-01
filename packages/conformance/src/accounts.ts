@@ -51,7 +51,8 @@ let sourceSeq = 0;
 /** A client address no other browser of the run uses (198.18.0.0/15, the benchmarking range, outside every trusted proxy range). */
 export const nextSource = (): string => {
   sourceSeq++;
-  return `198.${18 + (Math.floor(sourceSeq / 65025) % 2)}.${Math.floor(sourceSeq / 255) % 255}.${(sourceSeq % 254) + 1}`;
+  // The last part runs through 254 values before the third moves on: the two must use the same number, or an address comes back (one a case had blocked on purpose).
+  return `198.${18 + (Math.floor(sourceSeq / 64770) % 2)}.${Math.floor(sourceSeq / 254) % 255}.${(sourceSeq % 254) + 1}`;
 };
 
 /** One passkey sign-in attempt (REQ-SEC-074 item 8): the browser it belongs to and the options the server issued for it (one challenge). */

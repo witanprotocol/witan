@@ -1816,8 +1816,8 @@ export function adminAuthCases(w: World): void {
       address: string;
     }
     /** The address a step-up page returns to, with the key of the draft it kept (`/stepup?return_to=...&draft=...`). */
-    const returnAddress = (stepUp: Pg): string => {
-      const to = stepUp.url.searchParams.get("return_to") ?? descPath();
+    const returnAddress = (stepUp: Pg, fallback = descPath()): string => {
+      const to = stepUp.url.searchParams.get("return_to") ?? fallback;
       const draft = stepUp.url.searchParams.get("draft");
       return draft === null ? to : `${to}${to.includes("?") ? "&" : "?"}draft=${encodeURIComponent(draft)}`;
     };
@@ -1901,6 +1901,32 @@ export function adminAuthCases(w: World): void {
         expect((await getItem(w, "alice", "claude", w.id("ORG1"))).isError, "after he saves, ctx(alice, claude) reads ORG1").toBe(false);
       } finally {
         await restoreClaude();
+      }
+    }, 600_000);
+
+    it("TC-AUTH-057 (a3) changed by someone else during the step-up: the form shows the other admin's deny, says that the agent changed, and applies nothing of his", async () => {
+      const claude = await entryOf(await S.fresh("dave"), "claude");
+      let other: Awaited<ReturnType<typeof scratchAdmin>> | undefined;
+      try {
+        other = await scratchAdmin("e57");
+        expect(outcomeOf((await adm.setAccess(await S.notFresh("dave"), claude, { "org:read": "unset" })).out), "setup: read on org removed").toBe("ok");
+        const stale = await S.notFresh("dave");
+        const form = await stale.get(ADMIN_PATH.agentAction(claude, "access"));
+        const cells = cellOverrides(form.form({ action: /access/ }), { "org:read": "allow" });
+        const out = await stale.submit(form, { action: /access/ }, cells);
+        expect(outcomeOf(out), "the post is sent to step up").toBe("stepup");
+        expect(outcomeOf((await adm.setAccess(await S.fresh(other.user), claude, { "org:read": "deny" })).out), "the other admin saves a deny").toBe("ok");
+        const m = await S.mark();
+        const back = await stale.submit(out, { field: CONTRACT.codeField }, { [CONTRACT.codeField]: await acc.code("dave") });
+        const page = back.url.pathname.startsWith(`/admin`) ? back : await stale.get(returnAddress(out, ADMIN_PATH.agentAction(claude, "access")));
+        const denied = cellOverrides(page.form({ action: /access/ }), { "org:read": "deny" });
+        expect(page.form({ action: /access/ }).fields.filter(([n]) => n in denied), "the form shows deny, not his allow").toEqual(Object.entries(denied));
+        expect(page.text, "the page says that the agent changed in the meantime").toMatch(/changed while you were looking/i);
+        expect(page.text, "the page does not say that his entries were kept").not.toMatch(/check your entries/i);
+        expect(await S.records(m, "agent.grant"), "no grant by dave").toEqual([]);
+      } finally {
+        await restoreClaude();
+        await S.unmakeAdmin("dave", other ? [other.handle] : []);
       }
     }, 600_000);
 
