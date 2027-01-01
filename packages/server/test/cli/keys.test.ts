@@ -10,6 +10,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { surviveLostConnections } from "../../src/db/lost-connection.js";
 import { KeysUsage, parseKeysArgs } from "../../src/cli/keys.js";
 import { createSigner } from "../../src/oauth/signer.js";
 import { createTestAccount } from "../helpers/accounts.js";
@@ -36,6 +37,7 @@ describe("witan keys (built CLI)", () => {
     (await createSigner({ keys: k.keys, ring: k.ring, clock: k.clock, log: () => undefined, reloadMs: 0 })).stop?.();
     adminHandle = await createTestAccount({ pool: k.db.pool, ring: k.ring, keys: k.keys, clock: k.clock }, { name: "keyadmin", password: "unchanged", isAdmin: true });
     ringOwner = new pg.Pool({ connectionString: k.db.cfg.keyringDatabaseUrl, max: 1 });
+    surviveLostConnections(ringOwner);
   }, 180_000);
   afterAll(async () => {
     await ringOwner?.end();

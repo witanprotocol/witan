@@ -2,6 +2,7 @@
 // Copyright 2026 The Witan Authors
 import pg from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { surviveLostConnections } from "../../src/db/lost-connection.js";
 import { establishContext, type ContextDeps, type RequestCtx } from "../../src/authz/context.js";
 import { runtimeConfig } from "../../src/db/roles.js";
 import type { PersonHandle } from "../../src/directory/types.js";
@@ -27,6 +28,7 @@ describe("write path", () => {
     w = await makeWorld(k.db.pool);
     appRing = createKeyringStore(runtimeConfig(k.db.cfg));
     kr = new pg.Pool({ connectionString: k.db.cfg.keyringDatabaseUrl, max: 2 });
+    surviveLostConnections(kr);
     await k.db.pool.query("insert into oauth_clients (client_id, client_name, redirect_uris) values ('ag-prop', 'Planner Bot', '{http://localhost/cb}')");
     await addAgent(k.db.pool, w.orgId, "ag-new", "new");
     await addAgent(k.db.pool, w.orgId, "ag-prop", "approved");

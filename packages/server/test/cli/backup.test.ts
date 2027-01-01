@@ -12,6 +12,7 @@ import type { StartedPostgreSqlContainer } from "@testcontainers/postgresql";
 import { Encrypter, generateIdentity, generateX25519Identity, identityToRecipient } from "age-encryption";
 import pg from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { surviveLostConnections } from "../../src/db/lost-connection.js";
 import { SERVING_LOCK, takeRestoreLock } from "../../src/audit/serving-lock.js";
 import type { StartTool } from "../../src/backup/pg-tools.js";
 import { readBackupKey, sealToFile, verifyBackup, type BackupHeader } from "../../src/backup/seal.js";
@@ -188,6 +189,7 @@ describe("witan backup and witan load", () => {
       const srv = await createServer(envOf(target), k.clock, { log: () => undefined });
       const cfg = loadConfig(envOf(target));
       const pool = new pg.Pool({ connectionString: cfg.databaseUrl });
+      surviveLostConnections(pool);
       const keys = await unlockKeys(cfg, k.clock, { log: () => undefined });
       const ring = createKeyringStore(cfg);
       try {
@@ -226,6 +228,7 @@ describe("witan backup and witan load", () => {
       // The live keyring destroys the period key of an expired record; the item store backup still holds the record.
       const cfg = loadConfig(envOf(target));
       const keyring = new pg.Pool({ connectionString: cfg.keyringDatabaseUrl });
+      surviveLostConnections(keyring);
       expect((await keyring.query("select witan_read_audit_destroy_keys()")).rowCount).toBe(1);
       await keyring.end();
       await loseItemStore();
@@ -236,6 +239,7 @@ describe("witan backup and witan load", () => {
       expect(kept.text).toContain("deployment.restore written");
       expect(kept.code).toBe(0);
       const pool = new pg.Pool({ connectionString: cfg.databaseUrl });
+      surviveLostConnections(pool);
       const ring = createKeyringStore(cfg);
       try {
         const rows = (await pool.query<{ record_id: string; person_handle: string; day: string; key_id: string; sealed: Buffer }>("select record_id, person_handle, day::text, key_id, sealed from read_audit order by day")).rows;
