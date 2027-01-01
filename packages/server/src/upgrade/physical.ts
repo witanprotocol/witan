@@ -4,7 +4,7 @@
 // Dropping a column leaves its values in the table's pages and in the planner statistics until the table is rewritten. After the cutover the owner role
 // rewrites `users`, `groups` and the statistics catalogs (`VACUUM FULL`) and forces a checkpoint, and the rewrite is verified, not trusted: the file
 // node of every relation involved is recorded before and after and the marker is written only when every one changed.
-import type { Pool, PoolClient } from "pg";
+import { DatabaseError, type Pool, type PoolClient } from "pg";
 import { UpgradeRefusal } from "./plan.js";
 
 type Db = Pick<Pool, "query">;
@@ -60,21 +60,22 @@ async function filenodes(db: Db, relations: readonly string[]): Promise<Map<stri
 /**
  * What can still see a row version that transaction `xid` removed, so that a rewrite would copy it into the new file (Rex X2): sessions of this database, and
  * processes without a database (walsenders among them, which carry a standby's feedback; their type is hidden from a role without `pg_read_all_stats`, but
- * `datid` is not, Rex 1 a), whose snapshot or own transaction is at or before it, replication slots whose `xmin` or `catalog_xmin` is, and prepared
- * transactions of this database that are. Names only (a pid and its application name, a slot name, a prepared transaction's GID), never a query. A wait aid
- * and a diagnostic only: the proof is the rewrite's own count of kept rows (ruling #268).
+ * `datid` is not, Rex 1 a), whose snapshot is at or before it, and replication slots whose `xmin` or `catalog_xmin` is. Also every session and prepared
+ * transaction that has written, in any database: the snapshot of the rewrite itself goes back to the oldest open write of the whole server. Names only
+ * (a pid and its application name, a slot name, a prepared transaction's GID), never a query. A wait aid and a diagnostic only: the proof is the rewrite's own
+ * count of kept rows (ruling #268).
  */
 export async function rewriteHolders(db: Db, xid: string): Promise<string[]> {
   const { rows } = await db.query<{ holder: string }>(
     `with c as (select age(xid($1::xid8)) as a)
-     select format('the session with pid %s%s', s.pid, coalesce(format(' (%s)', nullif(s.application_name, '')), '')) as holder
+     select format('the session with pid %s%s', s.pid, coalesce(' (' || nullif(s.application_name, '') || ')', '')) as holder
        from pg_stat_activity s, c
-      where s.pid <> pg_backend_pid() and (s.datname = current_database() or s.datname is null)
-        and (age(s.backend_xmin) >= c.a or age(s.backend_xid) >= c.a)
+      where s.pid <> pg_backend_pid()
+        and (age(s.backend_xid) >= c.a or (age(s.backend_xmin) >= c.a and (s.datname = current_database() or s.datname is null)))
      union all
      select format('the replication slot %s', r.slot_name) from pg_replication_slots r, c where age(r.xmin) >= c.a or age(r.catalog_xmin) >= c.a
      union all
-     select format('the prepared transaction %s', p.gid) from pg_prepared_xacts p, c where p.database = current_database() and age(p.transaction) >= c.a`,
+     select format('the prepared transaction %s', p.gid) from pg_prepared_xacts p, c where age(p.transaction) >= c.a`,
     [xid],
   );
   return rows.map((r) => r.holder);
@@ -108,12 +109,21 @@ async function vacuumFull(client: PoolClient, relation: string, notice: (n: Rewr
   return kept;
 }
 
+async function messagesInEnglish(client: PoolClient): Promise<void> {
+  try {
+    await client.query("set lc_messages = 'C'");
+  } catch (e) {
+    // A role that may not set it keeps the server's language; the count then proves the rewrite only where that is English.
+    if ((e as { code?: string }).code !== "42501") throw e;
+  }
+}
+
 /** The sessions that hold a granted lock on `relation` (Sol T2). Names only, never a query. */
 async function lockHolders(db: Db, relation: string): Promise<string[]> {
   const { rows } = await db.query<{ holder: string }>(
-    `select distinct format('the session with pid %s%s', l.pid, coalesce(format(' (%s)', nullif(a.application_name, '')), '')) as holder
+    `select distinct format('the session with pid %s%s', l.pid, coalesce(' (' || nullif(a.application_name, '') || ')', '')) as holder
        from pg_locks l left join pg_stat_activity a using (pid)
-      where l.relation = to_regclass($1) and l.granted and l.pid <> pg_backend_pid()`,
+      where l.relation = to_regclass($1) and l.database in (0, (select oid from pg_database where datname = current_database())) and l.granted and l.pid <> pg_backend_pid()`,
     [relation],
   );
   return rows.map((r) => r.holder);
@@ -182,12 +192,7 @@ export async function rewriteStorage(d: RewriteDeps): Promise<void> {
   try {
     // A short lock wait: a queued ACCESS EXCLUSIVE request on a statistics catalog also stalls the planners of other sessions.
     await client.query(`set lock_timeout = ${String(Math.max(1, Math.trunc(lockTimeoutMs)))}`);
-    try {
-      await client.query("set lc_messages = 'C'");
-    } catch (e) {
-      // A role that may not set it keeps the server's language; the count then proves the rewrite only where that is English.
-      if ((e as { code?: string }).code !== "42501") throw e;
-    }
+    await messagesInEnglish(client);
     await d.session?.(client);
     for (const rel of existing) {
       if (d.run) {
@@ -236,4 +241,216 @@ export async function rewriteStorage(d: RewriteDeps): Promise<void> {
   if (mayswitch) await run("select pg_switch_wal()");
   else log("witan: the owner role may not switch the WAL; until the next WAL segment is complete, a backup taken on a standby can still hold the removed rows (docs/operators.md)");
   await run("checkpoint");
+}
+
+export interface ProvenRewriteOptions {
+  /** How long one attempt waits for its lock. New readers queue behind the waiting rewrite, so it is short. */
+  lockTimeoutMs: number;
+  attempts: number;
+  /** Between two attempts, so that what queued behind the last one goes on. */
+  pauseMs: number;
+  /** Test hook: sees (and may replace) each notice of the rewrite before its count is read. */
+  notice?: (n: RewriteNotice) => RewriteNotice;
+}
+
+/** No further relation can or may be written. The message says what to do and holds no value. */
+export class RewriteStopped extends Error {}
+
+export interface ProvenRewriteHooks {
+  /** Runs before each relation; a throw ends the run. */
+  before?: () => Promise<void>;
+  /** Gets, at once, a sentence for each relation that stays unproven: what to do, and no value. */
+  unproven: (why: string) => void;
+}
+
+/**
+ * Rewrites each relation while the server runs, and proves it (`witan maintain`, REQ-CRYPT-056): every file node changed, the TOAST table's too, and PostgreSQL
+ * reports 0 kept row versions. Unlike `rewriteStorage` it asks that count of every relation, because the rows were deleted and a kept one is whole. A relation
+ * whose lock is not given is tried again, and so is one that kept rows once nothing holds them any more; one that stays unproven, or that PostgreSQL stops with
+ * an error, does not stop the others. A lost connection ends the run (`RewriteStopped`), and so does a full or failing disk: a write to the WAL that fails there
+ * stops the whole database.
+ */
+export async function rewriteProven(owner: Owner, relations: readonly string[], o: ProvenRewriteOptions, hooks: ProvenRewriteHooks): Promise<void> {
+  const client = await owner.connect();
+  // A connection that ends between two statements would otherwise end the process; the next statement fails and says so.
+  const ignore = (): void => undefined;
+  client.on("error", ignore);
+  try {
+    await client.query("set statement_timeout = 0");
+    await client.query(`set lock_timeout = ${String(Math.max(1, Math.trunc(o.lockTimeoutMs)))}`);
+    await messagesInEnglish(client);
+    for (const rel of relations) {
+      await hooks.before?.();
+      const why = await rewriteRelation(owner, client, rel, o);
+      if (why !== null) hooks.unproven(why);
+    }
+  } finally {
+    // The session's settings were changed: it is closed, never handed to another user of the pool.
+    client.release(true);
+  }
+}
+
+async function rewriteRelation(owner: Owner, client: PoolClient, rel: string, o: ProvenRewriteOptions): Promise<string | null> {
+  let result: RewriteResult = { why: null };
+  try {
+    for (let attempt = 1; attempt <= o.attempts; attempt++) {
+      if (attempt > 1) await new Promise((r) => setTimeout(r, o.pauseMs));
+      // Written again only when nothing holds the kept rows any more: each rewrite blocks the table, and one beside a holder would keep them too.
+      if (result.keptAt !== undefined && (await rewriteHolders(owner, result.keptAt)).length > 0) continue;
+      result = await rewriteOnce(owner, client, rel, o.notice ?? ((x) => x));
+      if (result.why === null || result.again !== true) break;
+    }
+    return result.why;
+  } catch (e) {
+    const code = (e as { code?: string }).code;
+    if (code === "53100") {
+      throw new RewriteStopped(`${rel}: no space is left on the disk of the database, so the tables after it were not written. Free at least two times the size of this table and some reserve there, then run this again`);
+    }
+    if (code === "58030") throw new RewriteStopped(`${rel}: the disk of the database reports an error, so the tables after it were not written. Check the disk before you run this again`);
+    try {
+      await client.query("select 1");
+    } catch {
+      throw new RewriteStopped(`${rel}: the connection to the database ended. Look in the log of the database, then run this again`);
+    }
+    if (!(e instanceof DatabaseError)) throw e;
+    // Never the message of PostgreSQL: it can hold a value.
+    return `${rel}: PostgreSQL stopped the rewrite (db_${code ?? "unknown"}). The log of the database says why. Remove the cause first, then run this again`;
+  }
+}
+
+interface RewriteResult {
+  /** Null: proven. */
+  why: string | null;
+  again?: boolean;
+  /** Rows were kept: a transaction ID (`xid8`) later than whatever holds them. */
+  keptAt?: string;
+}
+
+async function rewriteOnce(owner: Owner, client: PoolClient, rel: string, notice: (n: RewriteNotice) => RewriteNotice): Promise<RewriteResult> {
+  const before = await filenodes(owner, [rel]);
+  let kept: number | null;
+  try {
+    kept = await vacuumFull(client, rel, notice);
+  } catch (e) {
+    if ((e as { code?: string }).code !== "55P03") throw e;
+    const by = await lockHolders(owner, rel);
+    return { why: `${rel}: it stays in use by ${by.length > 0 ? by.join(", ") : "other sessions"}. End the transaction that is open there, or choose a quieter hour, then run this again`, again: true };
+  }
+  const after = await filenodes(owner, [rel]);
+  if ([...before].some(([name, node]) => after.get(name) === node)) {
+    return { why: `${rel}: it was not written again. Check that the database owner role may vacuum it, then run this again` };
+  }
+  if (kept === null) {
+    const role = (await owner.query<{ r: string }>("select quote_ident(current_user) as r")).rows[0]!.r;
+    return { why: `${rel}: the result cannot be checked, because PostgreSQL answers in another language. Run GRANT SET ON PARAMETER lc_messages TO ${role} (PostgreSQL 15 and later) or ALTER ROLE ${role} SET lc_messages = 'C', then run this again` };
+  }
+  if (kept > 0) {
+    const keptAt = (await owner.query<{ x: string }>("select pg_current_xact_id()::text as x")).rows[0]!.x;
+    const by = await rewriteHolders(owner, keptAt);
+    return {
+      why: `${rel}: deleted rows are still there, because ${by.length > 0 ? by.join(", ") : "a transaction or a standby that cannot be named"} can still see them. End that transaction, advance or drop that replication slot, finish that prepared transaction, or turn off hot_standby_feedback on that standby, then run this again`,
+      again: true,
+      keptAt,
+    };
+  }
+  return { why: null };
+}
+
+/**
+ * Whether the disk of the database has `bytes` free: a query writes that much to temporary files, which PostgreSQL removes at its end, and at the next start
+ * after a crash. Unlike a table they need no WAL, so a full disk found here is no danger for the WAL of this session. True when the server limits temporary
+ * files, because then it cannot be told.
+ */
+export async function hasRoom(owner: Owner, bytes: number): Promise<boolean> {
+  const client = await owner.connect();
+  const ignore = (): void => undefined;
+  client.on("error", ignore);
+  try {
+    await client.query("set statement_timeout = 0");
+    await client.query("set temp_tablespaces = ''");
+    await client.query("set work_mem = '1MB'");
+    await client.query("with t as materialized (select repeat('x', 8000) from generate_series(1, $1::bigint)) select count(*) from t", [Math.ceil(bytes / 8000)]);
+    return true;
+  } catch (e) {
+    const code = (e as { code?: string }).code;
+    if (code === "53100") return false;
+    if (code === "53400") return true;
+    throw e;
+  } finally {
+    // The session's settings were changed: it is closed, never handed to another user of the pool.
+    client.release(true);
+  }
+}
+
+export interface RelationSize {
+  name: string;
+  /** With the indexes and TOAST. */
+  bytes: number;
+  /** Whether PostgreSQL writes it to the WAL too. */
+  logged: boolean;
+  /**
+   * The old pages that may go to the WAL as well: with data checksums, the first read of a row after its transaction marks the row, and the whole page is
+   * logged. Counts every page that no VACUUM has found all visible since it was written, as after a load; after a rewrite that is more than will be logged.
+   */
+  unmarked: number;
+}
+
+/** The size of each relation that exists. */
+export async function relationSizes(db: Db, relations: readonly string[]): Promise<RelationSize[]> {
+  const { rows } = await db.query<{ name: string; bytes: string; logged: boolean; unmarked: string }>(
+    `select r as name, pg_total_relation_size(c.oid)::text as bytes, c.relpersistence = 'p' as logged,
+            case when current_setting('data_checksums') = 'on' or current_setting('wal_log_hints') = 'on' then
+              (select coalesce(sum(greatest(0, pg_relation_size(h.oid) - h.relallvisible::bigint * current_setting('block_size')::bigint)), 0) from pg_class h where h.oid in (c.oid, c.reltoastrelid))
+            else 0 end::text as unmarked
+       from unnest($1::text[]) r join pg_class c on c.oid = to_regclass(r)`,
+    [relations],
+  );
+  return rows.map((r) => ({ ...r, bytes: Number(r.bytes), unmarked: Number(r.unmarked) }));
+}
+
+/**
+ * The files of this database that no relation owns, by folder: PostgreSQL leaves the half-written copy of a table behind when it is killed during a rewrite,
+ * and nothing removes it later. Empty files hold nothing and do not count: a dropped table leaves one until the next checkpoint, or for good after a crash. A
+ * table that another session is creating looks the same, so only what is there twice counts. Null when the role may not look.
+ */
+export async function filesWithoutOwner(db: Db, apartMs: number): Promise<Array<{ folder: string; files: string[] }> | null> {
+  const may = await db.query<{ ok: boolean }>(
+    "select has_function_privilege('pg_catalog.pg_ls_dir(text, boolean, boolean)', 'execute') and has_function_privilege('pg_catalog.pg_stat_file(text, boolean)', 'execute') as ok",
+  );
+  if (may.rows[0]?.ok !== true) return null;
+  const look = async (): Promise<Array<{ folder: string; file: string }>> =>
+    (
+      await db.query<{ folder: string; file: string }>(
+        `with folders as materialized (
+           select distinct c.reltablespace as space, regexp_replace(pg_relation_filepath(c.oid), '/[^/]*$', '') as folder
+             from pg_class c where c.reltablespace <> (select oid from pg_tablespace where spcname = 'pg_global') and c.relpersistence <> 't' and pg_relation_filepath(c.oid) is not null
+         ), files as materialized (
+           select distinct d.space, d.folder, substring(f from '^[0-9]+') as file from folders d, pg_ls_dir(d.folder, true, false) f where f ~ '^[0-9]+([._]|$)' and (pg_stat_file(d.folder || '/' || f, true)).size > 0
+         )
+         select folder, file from files where pg_filenode_relation(space, file::oid) is null order by folder, file::oid`,
+      )
+    ).rows;
+  const first = await look();
+  if (first.length === 0) return [];
+  await new Promise((r) => setTimeout(r, apartMs));
+  const seen = new Set(first.map((f) => `${f.folder}/${f.file}`));
+  const byFolder = new Map<string, string[]>();
+  for (const f of await look()) if (seen.has(`${f.folder}/${f.file}`)) byFolder.set(f.folder, [...(byFolder.get(f.folder) ?? []), f.file]);
+  return [...byFolder].map(([folder, files]) => ({ folder, files }));
+}
+
+/**
+ * Moves the WAL on, so that a crash recovery and a backup of the files start after the removed rows, and has PostgreSQL write over the next few old segments: a
+ * checkpoint keeps those for later use with their content. Older ones can be left. False when the role may not switch the WAL.
+ */
+export async function moveWalOn(owner: Db): Promise<boolean> {
+  const may = (await owner.query<{ ok: boolean }>("select has_function_privilege('pg_catalog.pg_switch_wal()', 'execute') as ok")).rows[0]?.ok === true;
+  if (may) await owner.query("select pg_switch_wal()");
+  await owner.query("checkpoint");
+  // A switch right after a switch does nothing, so each one follows a record.
+  for (let i = 0; may && i < 4; i++) {
+    await owner.query("select pg_logical_emit_message(false, 'witan', 'maintain')");
+    await owner.query("select pg_switch_wal()");
+  }
+  return may;
 }

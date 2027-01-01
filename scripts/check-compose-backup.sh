@@ -41,6 +41,8 @@ backup || fail "witan backup failed"
 items="$(backup sh -c 'ls /backups/witan-items-*.age')"
 keyring="$(backup sh -c 'ls /backups/witan-keyring-*.age')"
 if backup sh -c 'grep -l -e backup-admin -e PGDMP /backups/*'; then fail "a backup file is not sealed"; fi
+# The clean-up runs in the same service, beside the running server.
+backup witan maintain || fail "witan maintain failed"
 
 # With the server and the database down, a run fails but still deletes a keyring file past its bound.
 $DC stop witan db
