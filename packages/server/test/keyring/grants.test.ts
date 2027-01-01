@@ -65,6 +65,9 @@ describe("keyring grants", () => {
         "signing_keys.sealed_private UPDATE",
         "signing_keys.retired_at UPDATE",
         "signing_keys.private_destroyed_at UPDATE",
+        "read_audit_period_keys SELECT",
+        "read_audit_period_keys INSERT",
+        "read_audit_period_keys.use_count UPDATE",
       ].sort(),
     );
   });

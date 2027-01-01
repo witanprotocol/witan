@@ -53,7 +53,7 @@ export async function brainPropose(d: ToolDeps, token: TokenContext, args: unkno
     if (ref.status !== "private") return INVALID_STATE;
 
     const report = reporterOf(d, ctx);
-    const opened = await openVersions([permit], { keys: d.keys, ring: d.ring, loadRows: (ids) => loadSealedRows(ctx.client, ids), report, unchanged: unchangedOf(d) });
+    const opened = await openVersions([permit], { keys: d.keys, ring: d.ring, audit: ctx.audit, loadRows: (ids) => loadSealedRows(ctx.client, ids), report, unchanged: unchangedOf(d) });
     const body = opened.opened.get(permit.id);
     const meta = (await loadVersionMeta(ctx.client, [itemId]))[0];
     const links = (await loadVersionLinks(ctx.client, [itemId])).get(itemId);
@@ -61,6 +61,9 @@ export async function brainPropose(d: ToolDeps, token: TokenContext, args: unkno
     // The version as it will be once the transition commits: the same ID and content, now `pending` with its target.
     const [shown] = await renderItems(ctx, d, [{ meta: { ...meta, status: "pending", targetScopeId: targetId, targetScopeKind: targetKind }, body, links }]);
     if (!shown) return NOT_FOUND;
+    // The read is recorded before the version changes (REQ-CRYPT-073): a record that cannot be written leaves the version as it was. It says "content" also
+    // when the transition below is then refused, because by then it is written.
+    await ctx.commit({ ids: [itemId], as: "content" });
     item = shown;
   } catch (e) {
     if (e instanceof KeyServiceUnavailable) return UNAVAILABLE;

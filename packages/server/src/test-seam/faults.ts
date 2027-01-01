@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
 // Fault injection for the conformance suite (REQ-SEC-068, plan Task 9): the decision point, the directory, the key provider, the embedder, the read log
-// write and the projection can each be made to fail or answer wrongly, so a case can show that the server then answers `unavailable` and returns nothing
+// write, the read audit write and the projection can each be made to fail or answer wrongly, so a case can show that the server then answers `unavailable` and returns nothing
 // (REQ-AUTHZ-043, TC-LEAK-039, 060 to 062, 078). The wrappers are handed to `createServer` by the test entry point only; the release entry point passes none.
 import type { FastifyInstance } from "fastify";
 import type { Pool, PoolClient } from "pg";
@@ -12,7 +12,7 @@ import type { KeyProvider } from "../crypto/provider.js";
 import type { Directory, DirectoryFacts, PersonHandle } from "../directory/types.js";
 import type { Embedder } from "../search/embedder.js";
 
-export const FAULT_TARGETS = ["decision_point", "directory", "key_provider", "embedder", "read_log_write", "projection", "audit_append", "action_write", "sign_in_entry_handle_unchecked"] as const;
+export const FAULT_TARGETS = ["decision_point", "directory", "key_provider", "embedder", "read_log_write", "read_audit_write", "projection", "audit_append", "action_write", "sign_in_entry_handle_unchecked"] as const;
 export type FaultTarget = (typeof FAULT_TARGETS)[number];
 export const FAULT_MODES = ["error", "timeout", "http_500", "respond"] as const;
 export type FaultMode = (typeof FAULT_MODES)[number];
@@ -226,10 +226,10 @@ export function wrapHealth(faults: Faults): <H extends { projection?: () => bool
   return (h) => ({ ...h, projection: async () => (faults.get("projection") ? false : (await h.projection?.()) ?? true) });
 }
 
-// The read log write and the projection write are faults of the stores themselves: a trigger that refuses every insert, in the test database only, removed
+// The read log write, the read audit write and the projection write are faults of the stores themselves: a trigger that refuses every insert, in the test database only, removed
 // when the faults are cleared. No release code names them.
 const TRIGGER = "witan_seam_fault";
-const STORES: Record<"read_log_write" | "projection", string> = { read_log_write: "readlog.entries", projection: "search.entries" };
+const STORES = { read_log_write: "readlog.entries", read_audit_write: "read_audit", projection: "search.entries" } as const;
 
 async function setStoreFault(pool: Pool, target: keyof typeof STORES, on: boolean): Promise<void> {
   const table = STORES[target];
@@ -280,7 +280,7 @@ export function registerFaults(app: FastifyInstance, d: { pool: Pool; faults: Fa
     // Call counts and item-only faults make sense where calls are counted or named; elsewhere they would silently do nothing.
     if ((failFromCall !== undefined && t !== "decision_point" && t !== "directory") || (appliesTo !== undefined && t !== "decision_point")) return reply.code(400).send(bad);
     faults.set({ target: t, mode: mode as FaultMode, ...(b["response"] !== undefined ? { response: b["response"] } : {}), ...(failFromCall !== undefined ? { failFromCall: failFromCall as number } : {}), ...(appliesTo !== undefined ? { appliesTo } : {}) });
-    if (t === "read_log_write" || t === "projection") await setStoreFault(pool, t, true);
+    if (t === "read_log_write" || t === "read_audit_write" || t === "projection") await setStoreFault(pool, t, true);
     return reply.code(204).send();
   });
 
@@ -294,8 +294,7 @@ export function registerFaults(app: FastifyInstance, d: { pool: Pool; faults: Fa
 
   app.delete("/__test/faults", async (_req, reply) => {
     faults.clear();
-    await setStoreFault(pool, "read_log_write", false);
-    await setStoreFault(pool, "projection", false);
+    for (const t of Object.keys(STORES) as (keyof typeof STORES)[]) await setStoreFault(pool, t, false);
     return reply.code(204).send();
   });
 }

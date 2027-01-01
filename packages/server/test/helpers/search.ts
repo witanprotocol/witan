@@ -17,7 +17,7 @@ import { createProjection, index, projectionId, tsvParams, tsvSql, vectorLiteral
 import type { SearchAlarm, SearchDeps } from "../../src/search/query.js";
 import { addAgent, addGrant, makeWorld, type World } from "./authz.js";
 import type { ExternalCitation } from "../../src/items/sealing.js";
-import { bodyOf, seedVersion, type SeedOptions } from "./items.js";
+import { bodyOf, noReadAudit, seedVersion, type SeedOptions } from "./items.js";
 import { startKeyed, type Keyed } from "./keys.js";
 
 const DIMS = 48;
@@ -110,7 +110,7 @@ export async function startSearchEnv(dbOpts: { hostPort?: number } = {}): Promis
   await addGrant(k.db.pool, "ag-nopriv", { selector: "private", actions: ["read"], effect: "deny" });
 
   const token = (handle: string, clientId: string): TokenContext => ({ handle: handle as PersonHandle, clientId, sessionId: "sess-1", orgId: w.orgId, tokenId: "jti" });
-  const cdeps = (wrapPdp?: (pdp: Pdp) => Pdp): ContextDeps => ({ pool: k.db.app, directory: w.directory, keys: k.keys, clock: k.clock, ...(wrapPdp ? { wrapPdp } : {}) });
+  const cdeps = (wrapPdp?: (pdp: Pdp) => Pdp): ContextDeps => ({ pool: k.db.app, directory: w.directory, keys: k.keys, clock: k.clock, readAudit: noReadAudit, ...(wrapPdp ? { wrapPdp } : {}) });
   const seedOpts = { keys: k.keys, ring, pool: k.db.pool };
 
   return {

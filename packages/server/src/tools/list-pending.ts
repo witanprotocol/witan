@@ -3,7 +3,7 @@
 // brain_list_pending (REQ-TOOL-501, 502, 011; REQ-AUTHZ-022, 031, 042). Two sets, oldest first: what the person wrote, when the agent may read `private`,
 // and what others proposed to a scope the person stewards and the agent may read, once every declassification is done. The candidates come from the
 // request's row-level security, each one passes the enforcement point, and nothing else is looked at, so no cursor depends on a hidden version. A version
-// the person both wrote and stewards belongs to the first set only. Every version returned goes to the read log, committed before the result is sent.
+// the person both wrote and stewards belongs to the first set only. Every version returned goes to the read log and the read audit, committed before the result is sent.
 import { checkVersions } from "../authz/pep.js";
 import { failureClass, type RequestCtx } from "../authz/context.js";
 import { record, recordedScope } from "../items/read-log.js";
@@ -77,7 +77,8 @@ export async function brainListPending(d: ToolDeps, token: TokenContext, given: 
 
     await record(ctx.client, ctx.person, page.map(({ permit }) => ({ versionId: permit.id, recordedScopeId: recordedScope(permit, ctx.person) })));
     const next_cursor = more && after ? sealCursor(d.keys, d.clock, binding, after) : undefined;
-    await ctx.commit();
+    // What was opened and is not on the page is recorded as not shown.
+    await ctx.commit({ ids: page.map(({ permit }) => permit.id), as: "content" });
     try {
       await withNames(d, page.map((p) => p.item));
     } catch (e) {
@@ -87,7 +88,7 @@ export async function brainListPending(d: ToolDeps, token: TokenContext, given: 
     const items = page.map(({ permit, item }) => ({ item, relation: permit.writerHandle === ctx.person ? "writer" : "steward" }));
     return success({ items, ...(next_cursor !== undefined ? { next_cursor } : {}) });
   } catch {
-    // The database, the key service, or a read log that cannot be written: nothing is returned.
+    // The database, the key service, a read log or a read audit that cannot be written: nothing is returned.
     return UNAVAILABLE;
   } finally {
     await ctx.abort().catch(() => undefined);

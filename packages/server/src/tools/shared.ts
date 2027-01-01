@@ -140,7 +140,8 @@ export async function renderItems(ctx: RequestCtx, d: ToolDeps, items: readonly 
   const scopeIds = new Set<string>();
   for (const i of items) {
     if (i.meta.scopeKind !== "private") scopeIds.add(i.meta.scopeId);
-    if (i.meta.status === "pending" && i.meta.targetScopeId !== null) scopeIds.add(i.meta.targetScopeId);
+    const target = i.meta.status === "pending" ? i.meta.targetScopeId : null;
+    if (target !== null && ctx.readable.memberScopeIds.has(target)) scopeIds.add(target);
   }
   // A scope name that fails to open hides the versions that must show it (REQ-AUTHZ-043) and raises one content-free alert, off the request path; a scope is
   // not a subject the admin page may show, so the alert names none (REQ-CRYPT-002, REQ-CRYPT-130 items 1 and 8).
@@ -151,6 +152,7 @@ export async function renderItems(ctx: RequestCtx, d: ToolDeps, items: readonly 
       body: i.body,
       viewer: ctx.person,
       scopeNames,
+      memberScopes: ctx.readable.memberScopeIds,
       visible,
       declared: i.links.declared,
       observed: i.links.observed,
@@ -177,9 +179,9 @@ export async function withNames<T extends WireItem>(d: Pick<ToolDeps, "accounts"
   return items;
 }
 
-/** The wire items of these permitted versions, in the same order. One that fails its integrity checks, or that cannot be shown, is left out. */
+/** The wire items of these permitted versions, in the same order. One that fails its integrity checks, or that cannot be shown, is left out. The caller commits with the IDs of what it returns (REQ-CRYPT-073). */
 export async function openItems(ctx: RequestCtx, d: ToolDeps, permits: readonly Permit[]): Promise<Array<{ permit: Permit; item: WireItem }>> {
-  const opened = await openVersions(permits, { keys: d.keys, ring: d.ring, loadRows: rowsOf(d, ctx), report: reporterOf(d, ctx), unchanged: unchangedOf(d) });
+  const opened = await openVersions(permits, { keys: d.keys, ring: d.ring, audit: ctx.audit, loadRows: rowsOf(d, ctx), report: reporterOf(d, ctx), unchanged: unchangedOf(d) });
   const shown = permits.filter((p) => opened.opened.has(p.id));
   const ids = shown.map((p) => p.id);
   const metas = new Map((await loadVersionMeta(ctx.client, ids)).map((m) => [m.id, m]));
