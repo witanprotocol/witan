@@ -598,6 +598,24 @@ describe("the approval page", () => {
       }
     });
 
+    it("the second try of an overtaken page starts when the first has given its connection back", async () => {
+      const id = await a.proposal();
+      const { context } = a.tools;
+      const app = a.e.k.db.app;
+      try {
+        for (const url of ["/approvals", `/approvals/${id}`]) {
+          const held: number[] = [];
+          context.wrapPdp = (pdp) => ({ ...pdp, health: async () => (held.push(app.totalCount - app.idleCount), pdp.health()) });
+          const o = overtakeReads(() => pool().query(`begin; select 1 from item_versions where id = '${id}' for update; update item_versions set status = status where id = '${id}'; commit`));
+          const res = await carol.req("GET", url, undefined, { "sec-fetch-site": "same-origin" });
+          o.restore();
+          expect([res.statusCode, held], url).toEqual([200, [1, 1]]);
+        }
+      } finally {
+        delete context.wrapPdp;
+      }
+    });
+
     it("another steward of the same target sees the same version through the same URL (REQ-WRT-024)", async () => {
       const id = await a.proposal();
       const other = await a.browserFor(a.admin);

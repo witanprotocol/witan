@@ -86,7 +86,13 @@ describe("the declassification page", () => {
     const usual = await reads();
     expect(usual.join()).toContain(src);
     const touch = () => pool().query(`begin; select 1 from item_versions where id = '${id}' for update; update item_versions set status = status where id = '${id}'; commit`);
-    const same = await overtakenBy(touch);
+    // The second try starts when the first has given its connection back.
+    const { context } = a.tools;
+    const app = a.e.k.db.app;
+    const held: number[] = [];
+    context.wrapPdp = (pdp) => ({ ...pdp, health: async () => (held.push(app.totalCount - app.idleCount), pdp.health()) });
+    const same = await overtakenBy(touch).finally(() => delete context.wrapPdp);
+    expect(held).toEqual([1, 1]);
     expect([same.res.statusCode, same.tries, same.res.body.includes("Company note"), same.reads]).toEqual([200, 2, true, usual]);
     const twice = await overtakenBy(touch, 2);
     expect([twice.res.statusCode, twice.tries, twice.res.body.includes("Company note"), twice.reads]).toEqual([503, 2, false, []]);

@@ -285,6 +285,14 @@ describe("the Brain pages", () => {
       const { res, tries } = await overtakenBy(note(gone), erase(gone));
       expect([res.statusCode, tries, res.body]).toEqual([404, 1, (await get(alice, note("iv_00000000000000000000000000"))).body]);
       expect(await logged()).toEqual([]);
+      // Two changes in one request end it: there is no third try.
+      const touch = () => pool().query(`begin; select 1 from item_versions where id = '${kept}' for update; update item_versions set status = status where id = '${kept}'; commit`);
+      await pool().query("delete from readlog.entries");
+      const o = overtakeReads(touch, 2);
+      const twice = await get(alice, "/brain/mine");
+      o.restore();
+      expect([twice.statusCode, o.tries(), twice.body.includes("Zebra")]).toEqual([503, 2, false]);
+      expect(await logged()).toEqual([]);
       const last = await mine("Zebra goes");
       const ended = await overtakenBy("/brain/mine", async () => (await erase(last)(), await a.sessions.revokeSessionsFor(w().alice as never)));
       expect([ended.res.statusCode, ended.res.headers["location"]]).toEqual([303, `/signin?return_to=${encodeURIComponent("/brain/mine")}`]);
