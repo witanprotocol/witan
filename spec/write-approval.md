@@ -176,7 +176,7 @@ Informative: without item 1 a page of versions the human may not review, or of v
 
 ## Data shapes
 
-The states and the fields that change on transitions are defined in `schemas/item.schema.json` and `schemas/provenance.schema.json`. The schema enforces `REQ-ITEM-012` (pending versions carry a target scope and sit in a private scope), `REQ-ITEM-022` (only group and org versions carry a version number) and `REQ-WRT-013` (published shared versions carry an approver). `provenance.self_approved` (`REQ-WRT-014` item 3) is derived when a result is built and is present only with the value `true`. The approval page and the admin page are HTML and have no schema; their observable requirements are `REQ-WRT-020` to `REQ-WRT-028` and `REQ-WRT-061`.
+The states and the fields that change on transitions are defined in `schemas/item.schema.json` and `schemas/provenance.schema.json`. The schema enforces one part of `REQ-ITEM-012` (pending versions sit in a private scope), `REQ-ITEM-022` (only group and org versions carry a version number) and `REQ-WRT-013` (published shared versions carry an approver). It does not require `target_scope` on a pending version, because a tool result leaves it out for a person who is not a member of that scope (`REQ-ITEM-012`, `REQ-ITEM-013`). `provenance.self_approved` (`REQ-WRT-014` item 3) is derived when a result is built and is present only with the value `true`. The approval page and the admin page are HTML and have no schema; their observable requirements are `REQ-WRT-020` to `REQ-WRT-028` and `REQ-WRT-061`.
 
 ## Examples
 

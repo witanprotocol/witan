@@ -894,7 +894,7 @@ export const BUNDLED_SCHEMAS = {
        "$ref": "#/$defs/common.schema.json/$defs/ScopeRef"
       },
       "target_scope": {
-       "description": "The scope the writer proposed. Present while pending.",
+       "description": "The scope the writer proposed. Present while pending, for a caller who is a member of that scope (REQ-ITEM-012).",
        "$ref": "#/$defs/common.schema.json/$defs/ScopeRef"
       },
       "title": {
@@ -1980,7 +1980,7 @@ export const BUNDLED_SCHEMAS = {
        "$ref": "#/$defs/common.schema.json/$defs/ScopeRef"
       },
       "target_scope": {
-       "description": "The scope the writer proposed. Present while pending.",
+       "description": "The scope the writer proposed. Present while pending, for a caller who is a member of that scope (REQ-ITEM-012).",
        "$ref": "#/$defs/common.schema.json/$defs/ScopeRef"
       },
       "title": {
@@ -3042,7 +3042,7 @@ export const BUNDLED_SCHEMAS = {
        "$ref": "#/$defs/common.schema.json/$defs/ScopeRef"
       },
       "target_scope": {
-       "description": "The scope the writer proposed. Present while pending.",
+       "description": "The scope the writer proposed. Present while pending, for a caller who is a member of that scope (REQ-ITEM-012).",
        "$ref": "#/$defs/common.schema.json/$defs/ScopeRef"
       },
       "title": {
@@ -4110,7 +4110,7 @@ export const BUNDLED_SCHEMAS = {
        "$ref": "#/$defs/common.schema.json/$defs/ScopeRef"
       },
       "target_scope": {
-       "description": "The scope the writer proposed. Present while pending.",
+       "description": "The scope the writer proposed. Present while pending, for a caller who is a member of that scope (REQ-ITEM-012).",
        "$ref": "#/$defs/common.schema.json/$defs/ScopeRef"
       },
       "title": {
@@ -5173,7 +5173,7 @@ export const BUNDLED_SCHEMAS = {
        "$ref": "#/$defs/common.schema.json/$defs/ScopeRef"
       },
       "target_scope": {
-       "description": "The scope the writer proposed. Present while pending.",
+       "description": "The scope the writer proposed. Present while pending, for a caller who is a member of that scope (REQ-ITEM-012).",
        "$ref": "#/$defs/common.schema.json/$defs/ScopeRef"
       },
       "title": {
@@ -6846,7 +6846,7 @@ export const BUNDLED_SCHEMAS = {
        "$ref": "#/$defs/common.schema.json/$defs/ScopeRef"
       },
       "target_scope": {
-       "description": "The scope the writer proposed. Present while pending.",
+       "description": "The scope the writer proposed. Present while pending, for a caller who is a member of that scope (REQ-ITEM-012).",
        "$ref": "#/$defs/common.schema.json/$defs/ScopeRef"
       },
       "title": {
@@ -7908,7 +7908,7 @@ export const BUNDLED_SCHEMAS = {
        "$ref": "#/$defs/common.schema.json/$defs/ScopeRef"
       },
       "target_scope": {
-       "description": "The scope the writer proposed. Present while pending.",
+       "description": "The scope the writer proposed. Present while pending, for a caller who is a member of that scope (REQ-ITEM-012).",
        "$ref": "#/$defs/common.schema.json/$defs/ScopeRef"
       },
       "title": {
