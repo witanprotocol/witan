@@ -361,13 +361,15 @@ export function brainCases(w: World, harness: () => HarnessListener | undefined)
         ["the search", await searchFor(hana, title)],
         ["Waiting for you", await carol.get("/approvals?order=newest")],
       ];
-      for (const [name, p] of await open()) expect(p.status === 200 && p.links().length > 0 && /CANARY-|pg[0-9a-f]{10}/.test(p.text), `control: ${name} shows a title`).toBe(true);
+      /** The titles a page shows as links, whoever wrote them: notes of earlier cases may fill the first page of a list. */
+      const titles = (p: Pg): string[] => p.links().filter((l) => /^\/(?:brain\/notes|approvals)\/[^/?#]+$/.test(l.href)).map((l) => l.text);
+      for (const [name, p] of await open()) expect(p.status === 200 && (name === "F1" ? p.text.includes(canary("F1").title) : titles(p).length > 0), `control: ${name} shows a title`).toBe(true);
       await quiet();
       await a.fault({ target: "read_log_write", mode: "error" });
       for (const [name, p] of await open()) {
         expect([p.status, p.text], `${name}: the one answer "unavailable"`).toEqual([503, expect.stringMatching(UNAVAILABLE)]);
         for (const s of secrets) expect(whole(p).split(title).join(""), `${name}: no title and no content`).not.toContain(s);
-        expect(noteIds(p), name).toEqual([]);
+        expect(titles(p), name).toEqual([]);
       }
       const front = await home(hana);
       for (const s of secrets) expect(front.html, "Home opens, without a title").not.toContain(s);
@@ -440,6 +442,12 @@ export function brainCases(w: World, harness: () => HarnessListener | undefined)
         // (e) Control: Home's own link, and another site's link to one note.
         await page.goto(at("/brain"));
         await Promise.all([page.waitForURL(at(sales)), page.click(`ul.parts a[href="${sales}"]`)]);
+        // Notes of earlier cases may have a later time: read on to the page that lists it.
+        const next = page.locator("p.pager a", { hasText: "Next page" });
+        while (!(await page.textContent("main"))?.includes(sa.title) && (await next.count()) > 0) {
+          const href = (await next.getAttribute("href")) as string;
+          await Promise.all([page.waitForURL(at(href)), next.click()]);
+        }
         expect(await page.textContent("main"), "(e) the list shows the title").toContain(sa.title);
         expect(await entries("bob"), "(e) recorded as listed").toContain(`${sa.id} ${w.scope("S-sales")} listed`);
         await otherSite(`<a id="go" href="${at(notePath(sa.id))}">go</a>`);
@@ -868,15 +876,17 @@ export function brainCases(w: World, harness: () => HarnessListener | undefined)
     });
 
     it("TC-CRYPT-041 no lasting list of titles seen", { timeout: 900_000 }, async () => {
-      // REQ-CRYPT-013, 016, 118; REQ-SEC-084 items 3 and 4. hana asks with brain_propose: the page that asks is not built. F1's part is played by a note nobody has read.
+      // REQ-CRYPT-013, 016, 118; REQ-SEC-084 items 3 and 4. She asks with brain_propose: the page that asks is not built. F1's part is played by a note nobody has read, and
+      // hana's by an account of its own: Mine lists hana's notes of earlier cases, and a title there passes on the scopes that note holds (REQ-SEC-084 item 3 b).
       await quiet();
       const f = await seed("S-fin");
       const fin = w.scope("S-fin");
-      await seeTitle(await session("hana"), "S-fin", f.id);
-      const handle = await w.handle("hana");
-      const n1 = await write("hana");
+      const user = await S.person(["G-fin"]);
+      await seeTitle(await session(user), "S-fin", f.id);
+      const handle = await w.handle(user);
+      const n1 = await write(user);
       expect(await listedOf(n1), "control: N1 holds the listed scope").toEqual([fin]);
-      /** The rows of a dump that hold F1's version ID and also one of hana's. */
+      /** The rows of a dump that hold F1's version ID and also one of hers. */
       const together = (dump: Buffer, hers: string[]): string[] => {
         const all = dump.toString("latin1").split("\n");
         const withF = all.filter((l) => l.includes(f.id));
@@ -886,11 +896,11 @@ export function brainCases(w: World, harness: () => HarnessListener | undefined)
       const live = await a.dumps();
       expect(together(live.readLog, [handle]).length, "control: within the window the read log holds such a row, and the check finds it").toBeGreaterThan(0);
       await quiet();
-      expect(await entries("hana"), "the expired entries are gone").toEqual([]);
-      const mine = await session("hana");
+      expect(await entries(user), "the expired entries are gone").toEqual([]);
+      const mine = await session(user);
       await further(mine, await S.follow(mine, "/brain/mine"), n1.versionId);
-      const n2 = await write("hana");
-      const r = await w.call("hana", "claude", "brain_propose", { item_id: n2.itemId, target_scope_id: w.scope("org") });
+      const n2 = await write(user);
+      const r = await w.call(user, "claude", "brain_propose", { item_id: n2.itemId, target_scope_id: w.scope("org") });
       expect(r.isError, r.text).toBe(false);
       const hers = [handle, n1.versionId, n1.itemId, n2.versionId, n2.itemId];
       const d = await a.dumps();
@@ -899,7 +909,7 @@ export function brainCases(w: World, harness: () => HarnessListener | undefined)
       for (const bytes of [d.itemStore, Buffer.from(backup.items.sql)]) for (const id of [f.id, n2.versionId]) expect(grep(bytes, [id]).length, "control: the store and the backup hold both versions").toBeGreaterThan(0);
       expect(await asks(n2), "N2 waits for a steward of S-fin").toEqual([fin]);
       await hiddenFrom("dave", n2, "N2");
-      await withdraw(w, "hana", n2);
+      await withdraw(w, user, n2);
     });
     notBuilt("TC-CRYPT-041 after the erasure", "erasing a person is not built (REQ-ERA-001, slice 5)");
   });
