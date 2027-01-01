@@ -16,10 +16,11 @@ import type { PersonHandle } from "../directory/types.js";
 import { makeIntegrityReporter } from "../items/integrity.js";
 import { openScopeNames, type ItemBody } from "../items/sealing.js";
 import { loadVersionMeta, type VersionMeta } from "../items/store.js";
-import { affectedBy, DELETE_LINK_LIFE, deleteLinkHash, eraseSharedVersion, mayDeleteThrough, type Affected } from "../items/withhold.js";
-import { agentRowHtml, TRUST, warningFor, worseLevel, type ApprovalDeps } from "./approval.js";
+import { affectedBy, deleteLinkHash, eraseSharedVersion, mayDeleteThrough, type Affected } from "../items/withhold.js";
+import { agentRowHtml, LEVELS, TRUST, warningFor, worseLevel, writerFacts, type ApprovalDeps } from "./approval.js";
 import { html, markerNote, showText, titleHtml, written, type Html } from "./html.js";
-import { forbiddenPage, page, sendHtml, steppedLine } from "./layout.js";
+import { forbiddenPage, notOpenedPage, page, sendHtml, steppedLine } from "./layout.js";
+import { isBackground, isPreload } from "./opened-by.js";
 import { pageOpener } from "./page-open.js";
 import { humanRoute } from "./pages.js";
 import { deletePath, isDeleteRef, oneValue } from "./refs.js";
@@ -31,14 +32,12 @@ const TITLES = { ask: "Delete a note", damaged: "Note cannot be deleted", done: 
 const DIGEST = /^[0-9a-f]{64}$/;
 const BACK = html`<p><a href="/">Back to the start</a></p>`;
 
-/** A page that the browser fetched on its own, before anybody asked for it. */
-const isPrefetch = (req: FastifyRequest): boolean => [req.headers["sec-purpose"], req.headers["purpose"]].flat().some((v) => v !== undefined && /(?:^|[\s,;])prefetch(?:$|[\s,;])/i.test(v));
-
+/** It names no time: that would say when this link was made, or that there was one (REQ-WRT-027). */
 const refusedPage = (reply: FastifyReply): FastifyReply =>
   sendHtml(
     reply,
     404,
-    page(TITLES.refused, html`<h1>This link does not work</h1><p>A link to delete a note works once, for ${DELETE_LINK_LIFE.words}, and only for the person who asked for it. If you already deleted the note, you are done. If not, ask your AI app for a new link.</p>${BACK}`),
+    page(TITLES.refused, html`<h1>This link does not work</h1><p>A link to delete a note works once, for a limited time, and only for the person who asked for it. If you already deleted the note, you are done. If not, ask your AI app for a new link.</p>${BACK}`),
   );
 /** The same words for every cause: "too many notes" would tell that there are some the steward cannot see. For those a new try never helps, so none is promised. */
 const failedPage = (reply: FastifyReply): FastifyReply =>
@@ -63,6 +62,22 @@ const donePage = (reply: FastifyReply, finished: boolean): FastifyReply =>
 /** The notice takes the focus, so that it is read before the page is (WCAG 2.4.3). */
 const inFocus = (notice: Html): Html => (notice.value === "" ? notice : html`<div tabindex="-1" autofocus>${notice}</div>\n`);
 const CHANGED = inFocus(html`<p class="warning" role="status"><strong>The notes that this delete affects have changed since you opened this page.</strong> Nothing was deleted. Read what happens below and decide again.</p>`);
+
+/** The status of the agent that the note was written through, and what the page says about it (REQ-WRT-021). Nothing of it stops a delete (REQ-TOOL-902). */
+function statusNow(entry: { status: string; reset_at: Date | null } | undefined): [status: string, warning: string | null] {
+  switch (entry?.status) {
+    case "approved":
+      return ["approved", null];
+    case "blocked":
+      return ["blocked", "The agent that wrote this is blocked. You can still delete the note."];
+    case "new":
+      return entry.reset_at !== null
+        ? ["new since it was reset", "Warning: the agent that wrote this has not been approved since it was reset."]
+        : ["new, never approved", "Warning: no admin has ever approved the agent that wrote this."];
+    default:
+      return ["unknown", "Witan cannot tell the status of the agent that wrote this."];
+  }
+}
 
 /** What the box says about the notes this steward may read. */
 function affectedText(a: Affected): Html[] {
@@ -136,7 +151,7 @@ export function registerDeletePage(app: FastifyInstance, deps: ApprovalDeps): vo
   async function noteView(ctx: PageCtx, v: { asked: Asked; meta: VersionMeta; body: ItemBody; affected: Affected; csrf: string; linkRef: string }): Promise<Html> {
     const { meta, body } = v;
     const agents = new Map(
-      (await ctx.client.query<{ client_id: string; registration: string; client_name: string | null; redirect_hosts: string[]; level: string }>("select a.client_id, a.registration, coalesce(a.client_name, c.client_name) as client_name, a.redirect_hosts, a.level from agents a left join oauth_clients c on c.client_id = a.client_id where a.client_id = any ($1)", [[meta.agentClientId, v.asked.agentId]])).rows.map((r) => [r.client_id, r]),
+      (await ctx.client.query<{ client_id: string; registration: string; status: string; reset_at: Date | null; client_name: string | null; redirect_hosts: string[]; level: string }>("select a.client_id, a.registration, a.status, a.reset_at, coalesce(a.client_name, c.client_name) as client_name, a.redirect_hosts, a.level from agents a left join oauth_clients c on c.client_id = a.client_id where a.client_id = any ($1)", [[meta.agentClientId, v.asked.agentId]])).rows.map((r) => [r.client_id, r]),
     );
     const writer = await deps.accounts.openRecord(meta.writerHandle as PersonHandle);
     const names = await openScopeNames(tools.keys, ctx.client, [meta.scopeId]);
@@ -154,21 +169,32 @@ export function registerDeletePage(app: FastifyInstance, deps: ApprovalDeps): vo
       return html`<dd>${agentRowHtml(text, id, entry?.registration ?? null, name, entry?.redirect_hosts ?? [], warningFor(worseLevel(level, entry?.level), level))}</dd>`;
     };
     const asking = agents.get(v.asked.agentId);
+    const askedThrough = agentRow(v.asked.agentId, asking?.client_name ?? null, asking?.level ?? null);
+    const level = (l: string | null): Html => text(LEVELS[l ?? ""] ?? l ?? "unknown level");
+    const writtenThrough = meta.agentClientId === null ? undefined : agents.get(meta.agentClientId);
+    const [agentStatus, agentWarning] = statusNow(writtenThrough);
+    const agentFacts =
+      meta.agentClientId === null
+        ? ""
+        : html`<dt>Agent level when it wrote this</dt><dd>${level(meta.agentLevel)}</dd>
+${writtenThrough && writtenThrough.level !== meta.agentLevel ? html`<dt>Agent level now</dt><dd>${level(writtenThrough.level)}</dd>\n` : ""}<dt>Agent status now</dt><dd>${agentStatus}</dd>
+`;
     const title = titleHtml(text, body.title);
     const label = body.label !== null ? written(text(body.label)) : null;
     const content = written(text(body.content), "pre");
     const facts = html`<dt>Scope</dt><dd>${scope}</dd>
 <dt>Version</dt><dd>${meta.status === "published" ? "Current" : "Older version"}</dd>
-<dt>Written by (sign-in name)</dt><dd><bdi>${text(writer.kind === "ok" ? writer.record.name : "unknown")}</bdi></dd>
-${label ? html`<dt>Label</dt><dd>${label}</dd>\n` : ""}<dt>Review status</dt><dd>${text(TRUST[meta.trustLevel] ?? meta.trustLevel)}</dd>
-<dt>Agent</dt>${meta.agentClientId === null ? html`<dd>None: written by a person.</dd>` : agentRow(meta.agentClientId, meta.agentName, meta.agentLevel)}
-<dt>Asked through</dt>${agentRow(v.asked.agentId, asking?.client_name ?? null, asking?.level ?? null)}`;
+${writerFacts(text, writer.kind === "ok" ? writer.record : undefined)}
+${agentFacts}${label ? html`<dt>Label</dt><dd>${label}</dd>\n` : ""}<dt>Review status</dt><dd>${text(TRUST[meta.trustLevel] ?? meta.trustLevel)}</dd>
+<dt>Agent</dt>${meta.agentClientId === null ? html`<dd>None: written by a person.</dd>` : agentRow(meta.agentClientId, meta.agentName, meta.agentLevel)}`;
     const days = deps.cfg.erasureBoundDays;
     return html`${markerNote(markers)}<h1>Delete this note?</h1>
+<p class="asked">You are asked to delete this version of a note from <strong>${scope}</strong> for good. This agent asked for the link in your name:</p>
+<dl class="facts"><dt>Asked through</dt>${askedThrough}</dl>
 <p class="doomed">${title}</p>
 <section class="notice consequences" aria-labelledby="what-happens">
 <h2 id="what-happens">What happens</h2>
-<p><strong>Nothing is deleted yet.</strong> An AI app asked for this in your name. If you did not want it, close this page.</p>
+<p><strong>Nothing is deleted yet.</strong> If you did not want this, close this page.</p>
 <h3>Gone for good</h3>
 <ul>
 <li>This note, for every member of ${scope}. Nobody can read it or find it again, and nobody can bring it back.</li>
@@ -181,6 +207,7 @@ ${affectedText(v.affected)}
 <h3>What stays</h3>
 <ul>
 ${earlierStays ? html`<li>An earlier version of this note. People can still read it, but it does not become the current one. If it must go too, ask your AI app to delete that version as well.</li>\n` : ""}<li>Backups made before now can still hold an encrypted copy, and the key to it for up to ${days === 1 ? "1 day" : `${days} days`}.</li>
+<li>Notes written by people who saw only the title of this note. The delete does not hide them. Witan shows this line every time, whether there are any or not.</li>
 <li>Copies outside Witan, for example in a chat with an AI app.</li>
 </ul>
 <p><strong>Witan does not tell anyone.</strong> If people use this note, tell them yourself.</p>
@@ -192,7 +219,7 @@ ${facts}
 </dl>
 </section>
 <section class="body">
-<h2>Content</h2>
+${agentWarning === null || meta.agentClientId === null ? "" : html`<p class="warning" role="note">${agentWarning}</p>\n`}<h2>Content</h2>
 ${content}
 <p><strong>This deletes the note for every member of ${scope}. It cannot be undone.</strong> This can take a moment.</p>
 <div class="decision">
@@ -209,7 +236,7 @@ ${content}
 
   humanRoute(app, { method: "GET", path: "/confirm/:ref", session: "page" }, async (req, reply) => {
     // Before the session and the link are looked at, so that it is the same for a link that works and one that does not. The link still opens afterwards.
-    if (isPrefetch(req)) return refusedPage(reply);
+    if (isPreload(req) || isBackground(req)) return notOpenedPage(reply);
     const session = await sessionOf(req);
     if (!session) return reply.code(302).header("location", `/signin?return_to=${encodeURIComponent(req.url)}`).send();
     const ref = (req.params as { ref: string }).ref;

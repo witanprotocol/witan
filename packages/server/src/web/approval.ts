@@ -139,6 +139,16 @@ export function agentRowHtml(show: (s: string) => Html, clientId: string, regist
   return parts.chosen === null ? show(parts.known) : html`${show(parts.known)}${nameBlock(show(parts.chosen))}`;
 }
 
+/** The writer: by display name where the record holds one, always with the account name, labelled as the sign-in name (REQ-WRT-021, decision #386). No record: unknown. */
+export function writerFacts(show: (s: string) => Html, writer: { name: string; displayName?: string | undefined } | undefined): Html {
+  const signIn = writer ? html`<dd><bdi>${show(writer.name)}</bdi></dd>` : "";
+  return !writer
+    ? html`<dt>Written by</dt><dd>unknown</dd>`
+    : writer.displayName === undefined
+      ? html`<dt>Written by (sign-in name)</dt>${signIn}`
+      : html`<dt>Written by</dt><dd><bdi>${show(writer.displayName)}</bdi></dd>\n<dt>Sign-in name</dt>${signIn}`;
+}
+
 /** A level as a chip (REQ-PRIN-013). A level that is not one of the four is shown as it is, with no colour of its own. */
 const levelChip = (show: (s: string) => Html, level: string): Html => html`<strong class="level${/^A[1-4]$/.test(level) ? ` ${level.toLowerCase()}` : ""}">${show(level)}</strong>`;
 
@@ -468,7 +478,6 @@ ${requests.map((r) => html`<li><a href="${declassPath(r.id)}">Content of <bdi>${
     // The writer's name is read from the writer's own sealed record, never from a column (REQ-PRIN-026, TC-POIS-051). A record that does not open shows the
     // writer as unknown, and the open raises the alert once; an outage shows unknown and raises none.
     const opened = await deps.accounts.openRecord(meta.writerHandle as PersonHandle);
-    // By display name where the record holds one, always with the account name, labelled as the sign-in name (REQ-WRT-021, decision #386).
     const writer = opened.kind === "ok" ? opened.record : undefined;
     const entry = meta.agentClientId
       ? (await q<{ status: string; registration: string; redirect_hosts: string[]; level: string }>("select status, registration, redirect_hosts, level from agents where client_id = $1", [meta.agentClientId])).rows[0]
@@ -495,12 +504,7 @@ ${requests.map((r) => html`<li><a href="${declassPath(r.id)}">Content of <bdi>${
     const content = written(show(body.content), "pre");
     const label = body.label !== null ? written(show(body.label)) : null;
     const target = html`<bdi>${show(names.get(meta.targetScopeId ?? "") ?? "a scope")}</bdi>`;
-    const signIn = writer ? html`<dd><bdi>${show(writer.name)}</bdi></dd>` : "";
-    const writtenBy = !writer
-      ? html`<dt>Written by</dt><dd>unknown</dd>`
-      : writer.displayName === undefined
-        ? html`<dt>Written by (sign-in name)</dt>${signIn}`
-        : html`<dt>Written by</dt><dd><bdi>${show(writer.displayName)}</bdi></dd>\n<dt>Sign-in name</dt>${signIn}`;
+    const writtenBy = writerFacts(show, writer);
     const agentLine =
       meta.agentClientId === null
         ? html`<dd>None: written by a person.</dd>`

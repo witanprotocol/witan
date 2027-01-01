@@ -53,6 +53,8 @@ describe("the delete page", () => {
   const reads = async (person: string) => (await pool().query("select 1 from readlog.entries where person_handle = $1", [person])).rowCount;
   const HIDDEN_LINE = "Shared and waiting notes that you cannot see, and notes built on them, are hidden or go back too, if they were built on this one. Witan shows this line every time, whether there are any or not.";
 
+  const TITLE_LINE = "Notes written by people who saw only the title of this note. The delete does not hide them. Witan shows this line every time, whether there are any or not.";
+
   it("shows the note, who asked, and what a delete does; the confirm deletes it for good and the link is used up", async () => {
     const v = await shared("The wrong <policy>", { content: "Wrong text", agent: { clientId: "ag-all", level: "A3", name: "Writer app" } });
     const d = await builtOn(await shared("Built on it", { writer: w().carol }), v);
@@ -65,7 +67,7 @@ describe("the delete page", () => {
     expect(title(page.body)).toBe("Delete a note");
     for (const s of ["<h1>Delete this note?</h1>", "The wrong &#60;policy&#62;", "Wrong text", "<dt>Version</dt><dd>Current</dd>", "<dt>Asked through</dt>", "Delete for good</button>", ">Keep the note</a>", "It cannot be undone.</strong> This can take a moment."]) expect(page.body).toContain(s);
     expect(box(page.body)).toEqual([
-      "Nothing is deleted yet. An AI app asked for this in your name. If you did not want it, close this page.",
+      "Nothing is deleted yet. If you did not want this, close this page.",
       "# Gone for good",
       expect.stringMatching(/^This note, for every member of .+\. Nobody can read it or find it again, and nobody can bring it back\.$/),
       "# Hidden or sent back, not deleted",
@@ -73,9 +75,13 @@ describe("the delete page", () => {
       HIDDEN_LINE,
       "# What stays",
       "Backups made before now can still hold an encrypted copy, and the key to it for up to 30 days.",
+      TITLE_LINE,
       "Copies outside Witan, for example in a chat with an AI app.",
       "Witan does not tell anyone. If people use this note, tell them yourself.",
     ]);
+    // Who asks, and from which place, is said before a word of the note, and every fact before the button (REQ-TOOL-902, REQ-WRT-021).
+    const order = ["You are asked to delete this version of a note from <strong><bdi>", "<dt>Asked through</dt>", "The wrong &#60;policy&#62;", "<dt>Scope</dt>", "<dt>Agent status now</dt>", "<dt>Agent</dt>", '<pre class="content written">Wrong text</pre>', "Delete for good</button>"].map((s) => page.body.indexOf(s));
+    expect(order.every((at, i) => at > (order[i - 1] ?? 0)), String(order)).toBe(true);
     // The page is a read: it is recorded before it is sent (REQ-SEC-070 item 5).
     expect((await pool().query("select version_id from readlog.entries where person_handle = $1", [w().carol])).rows).toEqual([{ version_id: v }]);
     expect((await pool().query("select link_hash from delete_links")).rows).toEqual([{ link_hash: createHash("sha256").update(path.split("/")[2] as string).digest() }]);
@@ -97,7 +103,8 @@ describe("the delete page", () => {
     const [carol, hana, alice] = [await a.browserFor(w().carol), await a.browserFor(a.hana), await a.browserFor(w().alice)];
     const none = await read(carol, randomLink());
     expect([none.status, title(none.body)]).toEqual([404, "Link does not work"]);
-    expect(none.body).toContain("works once, for 1 hour, and only for the person who asked for it");
+    expect(none.body).toContain("works once, for a limited time, and only for the person who asked for it");
+    expect(none.body).not.toMatch(/\d+ (?:hour|minute)/);
     const path = await link(v);
     const good = (await read(carol, path)).body;
     const [before, digest] = [await reads(w().carol), formFields(good, path)["seen"] as string];
@@ -159,13 +166,17 @@ describe("the delete page", () => {
     expect(await status(v)).toBe("superseded");
   });
 
-  it("a page the browser fetches on its own gets the answer of a random link and opens nothing; the link still works", async () => {
+  it("a page the browser fetches on its own gets the same answer as a random link and opens nothing; the link still works", async () => {
     const path = await link(await shared("Root"));
     const carol = await a.browserFor(w().carol);
-    const none = await read(carol, randomLink());
-    for (const headers of [{ "sec-purpose": "prefetch" }, { "sec-purpose": "prefetch;prerender" }, { purpose: "prefetch" }] as Record<string, string>[]) {
-      const r = await a.app.inject({ method: "GET", url: path, headers: { ...headers, cookie: [...carol.jar].map(([k, v]) => `${k}=${v}`).join("; ") } });
-      expect({ status: r.statusCode, body: r.body }).toEqual(none);
+    for (const headers of [{ "sec-purpose": "prefetch" }, { "sec-purpose": "prefetch;prerender" }, { purpose: "prefetch" }, { "sec-fetch-dest": "empty" }] as Record<string, string>[]) {
+      const fetched = async (url: string) => {
+        const r = await a.app.inject({ method: "GET", url, headers: { ...headers, cookie: [...carol.jar].map(([k, v]) => `${k}=${v}`).join("; ") } });
+        return { status: r.statusCode, body: r.body };
+      };
+      const mine = await fetched(path);
+      expect([mine.status, title(mine.body)]).toEqual([403, "Not opened"]);
+      expect(await fetched(randomLink())).toEqual(mine);
     }
     expect(await reads(w().carol)).toBe(0);
     expect((await read(carol, path)).status).toBe(200);
@@ -221,7 +232,7 @@ describe("the delete page", () => {
     const v = await shared("Root");
     const path = await link(v);
     const carol = await a.browserFor(w().carol);
-    const middle = async () => box((await read(carol, path)).body).slice(4, -5);
+    const middle = async () => box((await read(carol, path)).body).slice(4, -6);
     expect(await middle()).toEqual(["No shared or waiting note that you can read was built on this one."]);
     await builtOn(await a.proposal(), v);
     expect(await middle()).toEqual(["1 note that you can read and that waits for approval goes back to its writer."]);
@@ -288,8 +299,23 @@ describe("the delete page", () => {
     }
   });
 
-  it("a note of a blocked agent, and of a writer who left, can be deleted", async () => {
-    await addAgent(pool(), w().orgId, "ag-bad", "blocked");
+  it("a note of a blocked agent, and of a writer who left, can be deleted; the page says what the agent's status and level are now", async () => {
+    await addAgent(pool(), w().orgId, "ag-bad", "approved");
+    const bad = await shared("Another one", { agent: { clientId: "ag-bad", level: "A1", name: "Bad app" } });
+    const [steward, its] = [await a.browserFor(w().carol), await link(bad)];
+    for (const [change, status, warning] of [
+      ["status = 'approved'", "approved", null],
+      ["status = 'new'", "new, never approved", "no admin has ever approved the agent that wrote this"],
+      ["status = 'new', reset_at = now()", "new since it was reset", "has not been approved since it was reset"],
+      ["status = 'blocked', return_status = 'approved'", "blocked", "The agent that wrote this is blocked. You can still delete the note."],
+    ] as const) {
+      await pool().query(`update agents set ${change} where client_id = 'ag-bad'`);
+      const { body } = await read(steward, its);
+      expect(body).toContain(`<dt>Agent status now</dt><dd>${status}</dd>`);
+      expect(body).toMatch(/<dt>Agent level when it wrote this<\/dt><dd>A1.*?<\/dd>\n<dt>Agent level now<\/dt><dd>A/);
+      expect(body.includes('<p class="warning" role="note">')).toBe(warning !== null);
+      if (warning !== null) expect(body).toContain(warning);
+    }
     const v = await shared("Bad note", { writer: w().dan, agent: { clientId: "ag-bad", level: "A4", name: "Bad app" } });
     const path = await link(v);
     const carol = await a.browserFor(w().carol);
