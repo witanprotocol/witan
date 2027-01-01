@@ -27,7 +27,7 @@ import { offeredTo } from "../items/declass.js";
 import { makeIntegrityReporter } from "../items/integrity.js";
 import { openScopeNames, type ItemBody } from "../items/sealing.js";
 import { loadVersionMeta, type VersionMeta } from "../items/store.js";
-import type { ToolDeps } from "../tools/shared.js";
+import { overtaken, type ToolDeps } from "../tools/shared.js";
 import { externalLink, html, markerNote, nameBlock, showText, titleHtml, written, type Html } from "./html.js";
 import { DATES_LINE, doneLine, forbiddenPage, notFoundPage, notOpenedPage, page, queueNotOpenedPage, sendHtml, steppedLine } from "./layout.js";
 import { pageOpener } from "./page-open.js";
@@ -236,7 +236,7 @@ export function registerApprovals(app: FastifyInstance, deps: ApprovalDeps): voi
     return s ? `/approvals?${s}` : "/approvals";
   };
 
-  humanRoute(app, { method: "GET", path: "/approvals", session: "page" }, async (req, reply) => {
+  const queuePage = async (req: FastifyRequest, reply: FastifyReply, again = false): Promise<FastifyReply> => {
     // The titles of the queue are recorded, so only the person may open it (REQ-WRT-029 item 7).
     if (isPreload(req)) return notOpenedPage(reply);
     if (saysNoSite(req)) return queueNotOpenedPage(reply, req.query);
@@ -396,6 +396,10 @@ ${requests.map((r) => html`<li><a href="${declassPath(r.id)}">Content of <bdi>${
 </ul>${offered.length > requests.length ? html`\n<p><a href="/declassifications">All requests to declassify</a></p>` : ""}`
       }${items.length === 0 ? "" : DATES_LINE}`, { shell }));
     } catch (e) {
+      if (overtaken(e) && !again) {
+        await ctx.abort().catch(() => undefined);
+        return await queuePage(req, reply, true);
+      }
       deps.log?.(`approval queue unavailable: ${e instanceof Error ? e.constructor.name : "unexpected"}`);
       unavailablePage(reply);
     } finally {
@@ -403,11 +407,12 @@ ${requests.map((r) => html`<li><a href="${declassPath(r.id)}">Content of <bdi>${
       for (const later of laters) await later();
     }
     return reply;
-  });
+  };
+  humanRoute(app, { method: "GET", path: "/approvals", session: "page" }, (req, reply) => queuePage(req, reply));
 
   // ---- One version -----------------------------------------------------------------------------------------------------------------------------
 
-  humanRoute(app, { method: "GET", path: "/approvals/:id", session: "page" }, async (req, reply) => {
+  const versionPage = async (req: FastifyRequest, reply: FastifyReply, again = false): Promise<FastifyReply> => {
     if (isPreload(req) || isBackground(req)) return notOpenedPage(reply);
     const session = await sessionOf(req);
     if (!session) return toSignin(req, reply);
@@ -438,13 +443,18 @@ ${requests.map((r) => html`<li><a href="${declassPath(r.id)}">Content of <bdi>${
       await ctx.abort().catch(() => undefined);
       return sendHtml(reply, 200, page("Approval", html`${steppedLine(req.query, confirm !== null ? `Now choose ${confirm}, or Reject.` : "Now choose Reject.")}${view(csrf, request.proposalRef)}`, { shell: await shellFor(reply, session.handle, "approvals", csrf) }));
     } catch (e) {
+      if (overtaken(e) && !again) {
+        await ctx.abort().catch(() => undefined);
+        return await versionPage(req, reply, true);
+      }
       deps.log?.(`approval page unavailable: ${e instanceof Error ? e.constructor.name : "unexpected"}`);
       return unavailablePage(reply);
     } finally {
       await ctx.abort().catch(() => undefined);
       for (const later of laters) await later();
     }
-  });
+  };
+  humanRoute(app, { method: "GET", path: "/approvals/:id", session: "page" }, (req, reply) => versionPage(req, reply));
 
   /** The version that a correction replaces. `body` is null when it cannot be shown: the page then says that a note is replaced, and nothing else of it. */
   interface ReplacedNote {

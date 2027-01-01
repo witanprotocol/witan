@@ -5,7 +5,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { PersonHandle } from "../../src/directory/types.js";
 import type { Browser } from "../helpers/factors.js";
-import { formFields, startApprovalEnv, type ApprovalEnv } from "../helpers/approval.js";
+import { formFields, overtakeReads, startApprovalEnv, type ApprovalEnv } from "../helpers/approval.js";
 import { createTestAccount } from "../helpers/accounts.js";
 import { CSRF_COOKIE } from "../../src/web/signin.js";
 
@@ -554,6 +554,47 @@ describe("the approval page", () => {
         }
       } finally {
         delete context.wrapPdp;
+      }
+    });
+
+    it("a page that a change of its note overtakes is tried once more, on what is there then: nothing of the first try is shown or recorded", async () => {
+      const own = { "sec-fetch-site": "same-origin" };
+      const other = await a.browserFor(a.e.w.carol);
+      const kept = await a.proposal({ title: "Stays" });
+      const overtakenBy = async (url: string, change: () => Promise<unknown>, { times = 1, tries = 2 } = {}) => {
+        await pool().query("delete from readlog.entries");
+        const o = overtakeReads(change, times);
+        const res = await carol.req("GET", url, undefined, own);
+        o.restore();
+        expect(o.tries(), url).toBe(tries);
+        return res;
+      };
+      const reject = async (id: string) => {
+        const page = await other.req("GET", `/approvals/${id}`);
+        expect((await other.req("POST", `/approvals/${id}/reject`, formFields(page.body, `/approvals/${id}/reject`))).statusCode).toBe(303);
+        await pool().query("delete from readlog.entries");
+      };
+      const one = await a.proposal({ title: "Goes one" });
+      const gone = await overtakenBy(`/approvals/${one}`, () => reject(one), { tries: 1 }); // the second try has nothing to record
+      expect([gone.statusCode, gone.body]).toEqual([404, (await carol.req("GET", "/approvals/iv_00000000000000000000000000")).body]);
+      expect(await logged(a.e.w.carol, one)).toEqual([]);
+
+      const two = await a.proposal({ title: "Goes two" });
+      const queue = await overtakenBy("/approvals", () => reject(two));
+      expect(queue.statusCode).toBe(200);
+      expect(queue.body).toContain("Stays");
+      expect(queue.body).not.toContain("Goes two");
+      expect([await logged(a.e.w.carol, kept), await logged(a.e.w.carol, two)]).toEqual([[a.e.w.scopes.fin], []]);
+
+      // A change that leaves the note where it is: the same page, recorded once. A second one in the same request ends it: there is no third try.
+      const touch = (id: string) => () => pool().query(`begin; select 1 from item_versions where id = '${id}' for update; update item_versions set status = status where id = '${id}'; commit`);
+      const again = await overtakenBy(`/approvals/${kept}`, touch(kept));
+      expect([again.statusCode, again.body.includes("Stays")]).toEqual([200, true]);
+      expect(await logged(a.e.w.carol, kept)).toEqual([a.e.w.scopes.fin]);
+      for (const url of ["/approvals", `/approvals/${kept}`]) {
+        const res = await overtakenBy(url, touch(kept), { times: 2 });
+        expect([res.statusCode, res.body.includes("Stays")], url).toEqual([503, false]);
+        expect(await logged(a.e.w.carol, kept)).toEqual([]);
       }
     });
 

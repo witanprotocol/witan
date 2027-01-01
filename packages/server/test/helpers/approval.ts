@@ -5,6 +5,8 @@
 // a bound TOTP factor (never through a route), so the window of a page action is the test's to open and close.
 import { randomUUID } from "node:crypto";
 import type { FastifyInstance } from "fastify";
+import pg from "pg";
+import { vi } from "vitest";
 import { Guard } from "../../src/accounts/guard.js";
 import { AccountRecordStore } from "../../src/accounts/store.js";
 import { newSecret } from "../../src/accounts/totp.js";
@@ -147,6 +149,25 @@ export async function startApprovalEnv(): Promise<ApprovalEnv> {
     },
   };
   return env;
+}
+
+/**
+ * Runs `change` at the latest moment that a read can be overtaken: the request has read and opened everything, and is about to record it. The first `times`
+ * tries to record are met. `tries` counts them all.
+ */
+export function overtakeReads(change: () => Promise<unknown>, times = 1): { tries: () => number; restore: () => void } {
+  let tries = 0;
+  let inside = false; // what `change` itself reads and records is not met
+  const query = pg.Client.prototype.query as (...args: unknown[]) => unknown;
+  const spy = vi.spyOn(pg.Client.prototype, "query").mockImplementation(function (this: pg.Client, ...args: unknown[]) {
+    if (inside || typeof args[0] !== "string" || !args[0].includes("witan_hold_reads")) return query.apply(this, args) as never;
+    if (++tries > times) return query.apply(this, args) as never;
+    inside = true;
+    return change()
+      .finally(() => (inside = false))
+      .then(() => query.apply(this, args)) as never;
+  });
+  return { tries: () => tries, restore: () => spy.mockRestore() };
 }
 
 /**
