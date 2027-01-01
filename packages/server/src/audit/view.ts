@@ -167,9 +167,15 @@ function subjectKey(r: AuditRow, configuration: boolean): string[] | null {
   }
 }
 
+const REJECTIONS = new Set(["version.reject", "version.declassify_reject"]);
+
 /** One entry from all the records of one action, in `seq` order. `canRead` is the viewer's readability of versions and scopes, decided for this page. */
-function buildEntry(rows: readonly AuditRow[], canRead: (ref: { type: "version" | "scope"; id: string }) => boolean): ViewEntry {
-  const first = rows[0] as AuditRow;
+function buildEntry(all: readonly AuditRow[], canRead: (ref: { type: "version" | "scope"; id: string }) => boolean, isOwn: (id: string) => boolean): ViewEntry {
+  const first = all[0] as AuditRow;
+  // On a rejection, the record of a returned note that the viewer did not write is left out whole, with its references and its marker: it would tell that a
+  // hidden note was built on the rejected one, also once that note is published (REQ-AUD-051, owner ruling #418). The export has every record. A withdrawal has no other record and stays.
+  const rejection = all.some((r) => REJECTIONS.has(r.action));
+  const rows = rejection ? all.filter((r) => r.action !== "version.system_reject" || safeRefs(r).some(([type, id]) => type === "version" && isOwn(id))) : all;
   const actions = new Map<string, Omit<ViewAction, "attrs" | "refs"> & { attrMap: Map<string, string[]>; refMap: Map<string, ViewRef> }>();
   const lastKey = new Map<string, string>();
   const refs = new Map<string, ViewRef>();
@@ -343,7 +349,7 @@ export async function auditEntriesFor(deps: AuditViewDeps, viewer: AdminViewer, 
   }
   const entries = shown.flatMap((h) => {
     const its = byAction.get(h.id);
-    return its && its.length > 0 ? [buildEntry(its, (ref) => oracle.canRead(ref))] : [];
+    return its && its.length > 0 ? [buildEntry(its, (ref) => oracle.canRead(ref), (id) => oracle.isOwn(id))] : [];
   });
   const first = shown[0] as Head;
   const last = shown[shown.length - 1] as Head;

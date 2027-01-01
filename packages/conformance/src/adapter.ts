@@ -94,6 +94,17 @@ export interface Fault {
 }
 
 /** The raw exports of the stores, for grep checks (crypto cases section 1, Storage access). All are bytes. */
+/** One backup set of `witan backup` (TC-CRYPT-002, 016, 017): each file as it is on disk, and, opened with the backup key, the dump in it and that dump as SQL. */
+export interface BackupSet {
+  items: BackupFile;
+  keyring: BackupFile;
+}
+export interface BackupFile {
+  sealed: Buffer;
+  dump: Buffer;
+  sql: string;
+}
+
 export interface StoreDumps {
   /** `pg_dump` of the item store with `--exclude-schema=search --exclude-schema=readlog` (the documented dump). */
   itemStore: Buffer;
@@ -423,6 +434,8 @@ export interface ServerAdapter {
    * its definition, so the planner statistics of every table, the projection's included, are in the dump.
    */
   dumps(opts?: { physical?: boolean; extraKeyrings?: boolean; statistics?: boolean }): Promise<StoreDumps>;
+  /** Runs the documented backup command (`witan backup`) in the server container, with a key pair of its own, and opens the two files with the image's own tools. */
+  backup(): Promise<BackupSet>;
   /**
    * Storage access to the write-ahead log of the item store's cluster (TC-CRYPT-039): every segment file in `pg_wal` whose name sorts from `from` (a name
    * `pg_walfile_name` printed earlier) to the segment written now, read with `cat` in the database container. A segment the database has removed is not returned.
@@ -462,6 +475,11 @@ export interface ServerAdapter {
   serverNow(): Date;
   /** `GET /__test/limits`: N, M, L, the waits and the lifetimes the throttle was configured with for this run. */
   limits(): Promise<Limits>;
+  /**
+   * `POST /__test/tool-limits` (204): sets the calls one person may make through one agent in the 60 second window of REQ-TOOL-014, or puts the test
+   * build's own high limit back (null). A window begins with its first call.
+   */
+  setToolCallLimit(calls: number | null): Promise<void>;
   /** `GET /__test/agent-texts`: the declared text of each fact about an agent, for each kind of page (TC-AUTH-016, 059). */
   agentTexts(): Promise<AgentTexts>;
   /** `POST /__test/sweep` (204): runs one `guardedSweep` pass with its three guards. */
@@ -536,9 +554,9 @@ export interface ServerAdapter {
   /**
    * TC-AUD-007: the fault points of the local operator's signing key command, which runs in its own process where the seam's faults do not reach. With the
    * deployment's administrative storage credentials: `audit_append` makes every audit record insert fail, `signing_key_change` every change of a signing key
-   * row in the keyring. The returned function removes the fault.
+   * row in the keyring, `integrity_alerts` (TC-CRYPT-023 a) every write to the alert store. The returned function removes the fault.
    */
-  operatorFault(target: "audit_append" | "signing_key_change"): Promise<() => Promise<void>>;
+  operatorFault(target: "audit_append" | "signing_key_change" | "integrity_alerts"): Promise<() => Promise<void>>;
   /**
    * TC-AUD-007 (c): runs a local operator command in the server container, holds every signing key change in the keyring, and kills the command's process
    * (SIGKILL) as soon as `stopWhen` holds (polled every 200 ms, at most 60 s); the hold is released after the kill. Answers whether the command was killed
@@ -1051,6 +1069,30 @@ export class HttpAdapter implements ServerAdapter {
     if (opts.physical) out.physical = await exec(["pg_basebackup", "-U", "witan", "-D", "-", "-Ft", "-X", "fetch", "-c", "fast"]);
     return out;
   }
+  async backup(): Promise<BackupSet> {
+    const app = this.container("WITAN_CONFORMANCE_APP_CONTAINER");
+    const exec = async (args: string[], env: Record<string, string> = {}): Promise<Buffer> =>
+      (await run("docker", ["exec", ...Object.entries(env).flatMap(([k, v]) => ["-e", `${k}=${v}`]), app, ...args], { maxBuffer: 1024 * 1024 * 1024, encoding: "buffer" })).stdout;
+    const dir = (await exec(["mktemp", "-d"])).toString().trim();
+    try {
+      // The key pair is this call's own and only ever opens test data, so it may stay in the test container until the folder goes.
+      const age = `import { readFileSync, writeFileSync } from "node:fs"; const age = await import("/app/node_modules/age-encryption/dist/index.js"); const dir = process.argv[1];`;
+      const recipient = (await exec(["node", "--input-type=module", "-e", `${age} const id = await age.generateIdentity(); writeFileSync(dir + "/key", id); console.log(await age.identityToRecipient(id));`, dir])).toString().trim();
+      await exec(["mkdir", `${dir}/out`]);
+      await exec(["witan", "backup"], { WITAN_BACKUP_DIR: `${dir}/out`, WITAN_BACKUP_RECIPIENT: recipient });
+      const open = async (kind: "items" | "keyring"): Promise<BackupFile> => {
+        const names = (await exec(["ls", `${dir}/out`])).toString().split("\n").filter((n) => n.startsWith(`witan-${kind}-`));
+        if (names.length !== 1) throw new Error(`expected one ${kind} file, found ${names.join(", ")}`);
+        const file = `${dir}/out/${String(names[0])}`;
+        // The first line of the opened file is its header and the last 32 bytes are its tag; the dump is between them.
+        await exec(["node", "--input-type=module", "-e", `${age} const d = new age.Decrypter(); d.addIdentity(readFileSync(dir + "/key", "utf8")); const b = await d.decrypt(readFileSync(process.argv[2])); writeFileSync(dir + "/${kind}.dump", b.subarray(b.indexOf(10) + 1, -32));`, dir, file]);
+        return { sealed: await exec(["cat", file]), dump: await exec(["cat", `${dir}/${kind}.dump`]), sql: (await exec(["pg_restore", "-f", "-", `${dir}/${kind}.dump`])).toString("utf8") };
+      };
+      return { items: await open("items"), keyring: await open("keyring") };
+    } finally {
+      await exec(["rm", "-r", dir]);
+    }
+  }
   async walFilesSince(from: string): Promise<{ name: string; data: Buffer }[]> {
     const db = this.container("WITAN_CONFORMANCE_DB_CONTAINER");
     const segment = /^[0-9A-F]{24}$/;
@@ -1158,6 +1200,9 @@ export class HttpAdapter implements ServerAdapter {
   limits(): Promise<Limits> {
     return this.json<Limits>("/__test/limits", "GET");
   }
+  setToolCallLimit(calls: number | null): Promise<void> {
+    return this.json("/__test/tool-limits", "POST", calls === null ? {} : { callsPerMinute: calls }, 204);
+  }
   agentTexts(): Promise<AgentTexts> {
     return this.json<AgentTexts>("/__test/agent-texts", "GET");
   }
@@ -1171,16 +1216,23 @@ export class HttpAdapter implements ServerAdapter {
     // In this deployment's own server container (D8 for TC-AUD-007).
     const c = this.container("WITAN_CONFORMANCE_APP_CONTAINER");
     try {
-      const { stdout, stderr } = await run("docker", ["exec", c, "node", `dist/cli/${tool}.js`, ...args]);
+      // `witan read-audit` prints one line for each read of the whole run, more than the 1 MiB that execFile allows by default.
+      const { stdout, stderr } = await run("docker", ["exec", c, "node", `dist/cli/${tool}.js`, ...args], { maxBuffer: 256 * 1024 * 1024 });
       return { code: 0, stdout, stderr };
     } catch (e) {
-      const x = e as { code?: number; stdout?: string; stderr?: string };
+      const x = e as { code?: number | string; stdout?: string; stderr?: string };
+      // Output cut by the harness itself is not an answer of the command.
+      if (x.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") throw e;
       return { code: typeof x.code === "number" ? x.code : 1, stdout: x.stdout ?? "", stderr: x.stderr ?? "" };
     }
   }
-  async operatorFault(target: "audit_append" | "signing_key_change"): Promise<() => Promise<void>> {
+  async operatorFault(target: "audit_append" | "signing_key_change" | "integrity_alerts"): Promise<() => Promise<void>> {
     // A trigger that raises, made with the administrative credentials: it refuses the owner's writes as well as the serving role's.
-    const [db, table, when] = target === "audit_append" ? (["item", "audit_records", "insert"] as const) : (["keyring", "signing_keys", "update or delete"] as const);
+    const [db, table, when] = {
+      audit_append: ["item", "audit_records", "insert"],
+      signing_key_change: ["keyring", "signing_keys", "update or delete"],
+      integrity_alerts: ["item", "integrity_alerts", "insert or update"],
+    }[target] as ["item" | "keyring", string, string];
     await this.sql(db, `create function conf_operator_fault() returns trigger language plpgsql as $$ begin raise exception 'conformance fault: ${target}'; end $$;
       create trigger conf_operator_fault before ${when} on ${table} for each row execute function conf_operator_fault();`);
     return async () => void (await this.sql(db, `drop trigger if exists conf_operator_fault on ${table}; drop function if exists conf_operator_fault();`));

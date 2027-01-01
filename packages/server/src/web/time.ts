@@ -10,6 +10,11 @@ export function whenText(d: Date): string {
   return `${d.getUTCDate()} ${MONTHS[d.getUTCMonth()]} ${d.getUTCFullYear()} at ${hh}:${mm}\u00a0UTC`;
 }
 
+/** "6 December", and "6 December 2025" for a day in another year than now. */
+export function dateText(d: Date, now: Date): string {
+  return d.getUTCFullYear() === now.getUTCFullYear() ? dayText(d) : `${dayText(d)} ${d.getUTCFullYear()}`;
+}
+
 /** "6 December": the day of a list row (Uma F11). */
 export function dayText(d: Date): string {
   return `${d.getUTCDate()} ${MONTHS[d.getUTCMonth()]}`;

@@ -352,6 +352,33 @@ describe("brain_propose", () => {
       expect(await requirements(z6.id)).toEqual([{ recorded_scope_id: e.w.scopes.fin, state: "required" }]);
     });
 
+    it("TC-LEAK-092, 093: titles seen in Finance ask a steward of Finance, when the note is written with a target, when it is proposed later and through a note of one's own; not when Finance is the target", async () => {
+      const f1 = await e.put({ scope: e.w.scopes.fin, kind: "group", status: "published", writer: e.w.carol, title: "Fin item", content: "x" });
+      const listed = (id: string, scope: string) => e.k.db.pool.query("insert into readlog.entries (person_handle, version_id, recorded_scope_id, kind) values ($1, $2, $3, 'listed')", [e.w.alice, id, scope]);
+      const kept = async (id: string) => (await e.k.db.pool.query<{ scope_id: string }>("select scope_id from version_listed_scopes where version_id = $1", [id])).rows.map((r) => r.scope_id);
+      await listed(f1, e.w.scopes.fin);
+      const direct = itemOf(await remember({ title: "Z1", content: "x", target_scope_id: e.w.scopes.org }));
+      const n = itemOf(await remember({ title: "N", content: "x" }));
+      const home = itemOf(await remember({ title: "Z2", content: "x", target_scope_id: e.w.scopes.fin }));
+      // No tool result names the title, its note or the scope (REQ-SEC-084 item 6).
+      expect(JSON.stringify([direct, n])).not.toMatch(new RegExp(`${f1}|${e.w.scopes.fin}`));
+      expect((await e.k.db.pool.query("select 1 from version_sources where source_version_id = $1", [f1])).rowCount).toBe(0);
+      expect(await requirements(direct.id)).toEqual([{ recorded_scope_id: e.w.scopes.fin, state: "required" }]);
+      expect(await requirements(home.id)).toEqual([]);
+      await retimeReadLog(e.k.db.pool, 9 * 3_600_000);
+      expect(await kept(n.id)).toEqual([e.w.scopes.fin]);
+      itemOf(await propose({ item_id: n.id, target_scope_id: e.w.scopes.org }));
+      expect(await requirements(n.id)).toEqual([{ recorded_scope_id: e.w.scopes.fin, state: "required" }]);
+      expect((await get(n.id)).isError).toBe(false);
+      const later = itemOf(await remember({ title: "Z3", content: "x", target_scope_id: e.w.scopes.org }));
+      expect(await requirements(later.id)).toEqual([{ recorded_scope_id: e.w.scopes.fin, state: "required" }]);
+      // Opened as well: one requirement, from the source (item 2).
+      expect((await get(f1)).isError).toBe(false);
+      const both = itemOf(await remember({ title: "Z4", content: "x", target_scope_id: e.w.scopes.org }));
+      expect(await kept(both.id)).toEqual([]);
+      expect(await requirements(both.id)).toEqual([{ recorded_scope_id: e.w.scopes.fin, state: "required" }]);
+    });
+
     it("a proposal with sources in two incompatible scopes has one requirement per scope", async () => {
       const f1 = await e.put({ scope: e.w.scopes.fin, kind: "group", status: "published", writer: e.w.carol, title: "Fin item", content: "x" });
       const id = await priv();

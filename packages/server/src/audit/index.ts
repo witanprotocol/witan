@@ -154,7 +154,7 @@ export const actions = {
     built({ ...idOf(i), action: "account.display_name", actor: i.actor, refs: [subjectRef(i.subject)], attrs: { change: i.change } }),
 
   // Records an earlier action caused. They carry the causing action's ID, which is required and the only way to get one.
-  versionSystemReject: (i: { actionId: ActionId; returned: string; targetScope: string; cause: "source_removed" | "rollback" }): AuditEntry =>
+  versionSystemReject: (i: { actionId: ActionId; returned: string; targetScope: string; cause: "source_removed" | "source_withdrawn" | "rollback" }): AuditEntry =>
     built({
       actionId: i.actionId,
       action: "version.system_reject",

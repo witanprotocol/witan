@@ -1,17 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
 // The laundering and declassification cases of slice 2b (spec/security/conformance-cases.md section 1, plan Task 17): TC-LEAK-010 and 011 (get and search; the
-// `brain_list_pending` calls are declared not built in notbuilt.ts), 030 to 035, 037, 071 (a) to (c) with the reject run, and 083 (a), (b), (d).
+// `brain_list_pending` calls are in leak.ts), 030 to 035, 037, 071 (a) to (c) with the reject run, and 083 (a), (b), (d).
 // Written from the spec text. A case reads F1 as alice, then writes into org or S-sales within the observation window W (set short by `quiesceReads`), so
 // the server must route the proposal through carol's declassification (REQ-SEC-035 to 037). The audit clause of TC-LEAK-032 reads the item store's audit
 // records (`audit-read.ts`). The history clause of TC-LEAK-032 is checked where the server returns `provenance.history` (REQ-EXT-007), which is the case's own condition.
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { Browser, Pg } from "../pages.js";
-import { confirmDeclass, confirmOnPage, declassPage, declassQueueOf, historyOf, propose, queueLists, readQueue, differ, rejectDeclass, rejectOnPage, shape, stateOf, stepUpAccepted, uniq, versionPage, withdraw, type Proposed } from "./approval-support.js";
+import { confirmDeclass, confirmOnPage, declassPage, declassQueueOf, drainQueue, historyOf, propose, queueLists, readQueue, differ, rejectDeclass, rejectOnPage, shape, stateOf, stepUpAccepted, uniq, versionPage, withdraw, type Proposed } from "./approval-support.js";
 import { FIXTURE_AGENT_GRANTS, canary } from "../fixture.js";
 import { outcomeOf } from "../admin-driver.js";
 import { notBuilt } from "./support.js";
-import { fixtureSanity, getItem, itemIdOf, randomId, search } from "./leak.js";
+import { fixtureSanity, getItem, itemIdOf, pendingList, randomId, search } from "./leak.js";
 import { auditReader } from "./audit-read.js";
 import { canaryBody, expectNoCanary, expectNxEq, knownOwnNotes, resultIds, type World } from "./world.js";
 
@@ -36,12 +36,12 @@ export function declassificationCases(w: World): void {
   };
   const hiddenFrom = async (user: string, p: Proposed, label: string): Promise<void> => {
     expectNxEq(await getItem(w, user, "claude", p.itemId), await getItem(w, user, "claude", randomId()), `${label}: brain_get is NX-EQ`);
+    expect((await pendingList(w, user)).ids, `${label}: absent from brain_list_pending`).not.toContain(p.itemId);
     expect(await queueLists(await session(user), p.marker), `${label}: absent from the queue`).toBe(false);
   };
 
   describe("TC-LEAK declassification and laundering", () => {
     notBuilt("TC-LEAK-082 (c), (d)", "Z1 is withheld after carol deletes F1 (TC-LEAK-036, deletion and withholding, slice 5), and the admin page of slice 3 shows no version's title or content to open");
-    it.skip("TC-LEAK-083 brain_list_pending calls", () => undefined);
     beforeAll(async () => {
       await w.ensure();
       await fixtureSanity(w, "start");
@@ -49,6 +49,50 @@ export function declassificationCases(w: World): void {
     afterAll(async () => {
       await fixtureSanity(w, "end");
     }, 120_000);
+
+    it("TC-LEAK-100 a declassification request in a list shows no title and binds nobody", { timeout: 300_000 }, async () => {
+      // REQ-WRT-024, REQ-WRT-029 item 3, REQ-SEC-070 item 5, 037
+      // What earlier cases left for frank is rejected first, so that each list holds one request and no title of another proposal.
+      const first = await session("frank");
+      await drainQueue(first);
+      for (let i = 0; i < 50; i++) {
+        const queue = await declassQueueOf(first);
+        const link = queue.links().find((l) => /\/declassifications\/[^/]+$/.test(l.href));
+        if (!link) break;
+        await first.submit(await first.get(new URL(link.href, queue.url)), { action: /reject/ });
+      }
+      await w.quiesceReads(600);
+      const handle = await w.handle("frank");
+      const reads = async (): Promise<string> => (await a.sql("item", `select count(*) from readlog.entries where person_handle = '${handle}'`)).trim();
+      let y: Proposed | undefined;
+      let x: Proposed | undefined;
+      await a.addMember("G-sales", "alice");
+      w.forget();
+      try {
+        expect((await getItem(w, "alice", "claude", w.id("SA1"))).isError, "alice reads SA1").toBe(false);
+        y = await propose(w, "alice", "S-fin");
+        const id = (await a.sql("item", `select id from declassifications where proposal_version_id = '${y.versionId}'`)).trim();
+        expect(id, "control: Y waits for one declassification").toMatch(/^\S+$/);
+        const frank = await session("frank");
+        expect(await reads(), "control: frank has read nothing within W").toBe("0");
+        const lists = { "the approval list": await readQueue(frank), "the list of requests": await declassQueueOf(frank) };
+        for (const [name, list] of Object.entries(lists)) {
+          const requests = list.links().filter((l) => /\/declassifications\/[^/]+$/.test(l.href));
+          expect(requests.map((l) => l.href), `${name} shows the one request`).toEqual([`/declassifications/${id}`]);
+          for (const scope of ["S-sales", "S-fin"]) expect(requests[0]!.text, `${name} names ${scope}`).toContain(scope);
+          expect(list.html, `${name} shows no title and no content of Y`).not.toContain(y.marker);
+        }
+        expect(await reads(), "no read log entry for frank from these pages").toBe("0");
+        x = await propose(w, "frank", "org");
+        expect(await queueLists(await session("dave"), x.marker), "X is in dave's queue at once").toBe(true);
+        expect((await a.sql("item", `select count(*) from version_listed_scopes where version_id = '${x.versionId}'`)).trim(), "X has no listed scope").toBe("0");
+      } finally {
+        await a.removeMember("G-sales", "alice");
+        w.forget();
+        if (x) await withdraw(w, "frank", x);
+        if (y) await withdraw(w, "alice", y);
+      }
+    });
 
     it("TC-LEAK-010 a pending item is invisible to other members of the target scope (get and search)", async () => {
       // REQ-AUTHZ-002, 031; REQ-WRT-004
@@ -365,6 +409,11 @@ export function declassificationCases(w: World): void {
         expect(await declassPage(carol, z.marker), "(a) carol is offered nothing").toBeUndefined();
         expect(await declassPage(frank, z.marker), "(a) frank is offered nothing").toBeUndefined();
         for (const u of ["carol", "frank", "dave"]) expectNxEq(await getItem(w, u, "claude", z.itemId), await getItem(w, u, "claude", randomId()), `(a) ${u}`);
+        for (const u of ["carol", "frank", "dave"]) {
+          const listed = await pendingList(w, u);
+          expect(listed.ids, `(a) ${u}'s brain_list_pending`).not.toContain(z.itemId);
+          expect(listed.bodies.join("\n"), `(a) ${u}'s brain_list_pending`).not.toContain(z.marker);
+        }
         for (const [b, name] of [[carol, "carol"], [frank, "frank"], [dave, "dave"]] as const) expect(await queueLists(b, z.marker), `(a) ${name}'s queue`).toBe(false);
         expect(await stateOf(w, z), "STATE(Z) = pending").toBe("pending");
         expect((await getItem(w, "alice", "claude", z.itemId)).text, "(a) alice still reads Z").toContain(z.marker);

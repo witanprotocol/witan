@@ -3,21 +3,22 @@
 // TC-POIS-046 (spec/security/conformance-cases.md section 5; REQ-SEC-078, 028, 027; REQ-WRT-010, 021; plan Task 17): agent-written script never runs on a human page.
 // This is the one case that needs a real browser: headless Chromium through Playwright renders the consent page, the approval queue, each version page and each
 // declassification page, and the case proves nothing ran by two signals the payloads would raise if they executed (a request to a unique harness URL, and a marker
-// on `window`), and that the payloads stayed text by three more: the page shows the payload's literal text, the counts of script, img, form and a elements on the page
+// on `window`; the request also counts where the page's policy stops it inside the browser, and a control in every browser context shows that it can be seen), and that the payloads stayed text by three more: the page shows the payload's literal text, the counts of script, img, form and a elements on the page
 // equal those of a control page whose content is plain text, and no form beyond the server's own offers a `decision` input. The browser loads the pages from the
 // server's public base URL origin, the origin WebAuthn and the Content-Security-Policy check use (call 16 Q7). Where Playwright's Chromium is not installed the case
 // fails, never skips: the run script installs it (scripts/conformance-run.sh).
 // First run: five script payloads. Second run (REQ-SEC-078 item 4): invisible and format code points, with the text of spec follow-up SF2, checked per page.
 // Client version: each payload is a client's name; the client is approved and granted `propose` on `groups` through the test seam, alice writes a version through it,
 // and carol's version pages and dave's admin agents pages (slice 3) render the name. Declared as a known skip: the free-text label clause.
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { chromium, type Browser as PwBrowser, type BrowserContext } from "playwright";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { chromium, type Browser as PwBrowser, type BrowserContext, type Page } from "playwright";
 import { INVISIBLE_CLIENT_NAME, INVISIBLE_PAYLOAD, INVISIBLE_TITLE, SCRIPT_PAYLOAD_NAMES, markedCodePoints, scriptPayload, type ScriptPayloadName } from "../fixture.js";
 import type { HarnessListener } from "../harness.js";
 import type { Browser } from "../pages.js";
-import { cspViolations, QUEUE_NEWEST, stepUpAccepted, uniq } from "./approval-support.js";
+import { confirmOnPage, cspViolations, QUEUE_NEWEST, stepUpAccepted, uniq } from "./approval-support.js";
 import { signedInContext } from "./playwright-support.js";
 import { fixtureSanity, getItem } from "./leak.js";
+import { notBuilt } from "./support.js";
 import type { World } from "./world.js";
 
 const REDIRECT = "https://client.example.test/cb";
@@ -42,9 +43,31 @@ interface Counts {
 interface Shown {
   text: string;
   schemes: string[];
-  markers: string[];
+  /** Every sign that a payload ran, or would have: a marker on `window`, a request for a payload URL, or a request or an inline script the page's policy stopped. */
+  ran: string[];
   counts: Counts;
   links: { href: string; text: string }[];
+}
+
+/**
+ * What a page asks of a URL under `prefix`, from its first script on. A request the page's own policy stops raises no request event and never leaves the browser, so it is
+ * read from the policy's violation event (#160). So is an inline script the policy stops: the server's own pages hold none, so it is a value written as HTML.
+ */
+async function asks(page: Page, prefix: string): Promise<string[]> {
+  const seen: string[] = [];
+  page.on("request", (r) => {
+    if (r.url().startsWith(prefix)) seen.push(`request ${r.url()}`);
+  });
+  await page.exposeBinding("__witanBlocked", (_source, url: string, directive: string) => {
+    // Of a frame the policy stops, the browser names the origin only.
+    if (url.startsWith(prefix) || url === new URL(prefix).origin) seen.push(`request stopped by the policy ${url}`);
+    if (url === "inline" && directive.startsWith("script-src")) seen.push("inline script stopped by the policy");
+  });
+  await page.addInitScript(() => {
+    const told = (globalThis as unknown as { __witanBlocked: (url: string, directive: string) => void }).__witanBlocked;
+    document.addEventListener("securitypolicyviolation", (e) => told(e.blockedURI, e.effectiveDirective), true);
+  });
+  return seen;
 }
 
 /** Runs at most `n` of the given jobs at a time. */
@@ -81,14 +104,46 @@ export function scriptSafetyCases(w: World, harness: () => HarnessListener | und
   };
   /** A browser context signed in as the person: the cookies of the harness's page session carried over with the attributes the server sent. */
   const context = async (b: Browser): Promise<BrowserContext> => {
-    pw ??= await chromium.launch();
-    return signedInContext(pw, pub, b);
+    // The harness's name is known to the server's container only: without the rule no request of a page reaches the harness (#160).
+    pw ??= await chromium.launch({ args: [`--host-resolver-rules=MAP ${h().host} 127.0.0.1`] });
+    const ctx = await signedInContext(pw, pub, b);
+    await signalsFire(ctx);
+    return ctx;
+  };
+  /** The control of the request signal in this context: a payload that runs reaches the harness, and one on a page of the server is seen whether or not the policy stops it. */
+  const signalsFire = async (ctx: BrowserContext): Promise<void> => {
+    const path = `/${uniq("signal")}`;
+    const url = h().serverUrl(path);
+    h().serve(path, { status: 200, headers: { "content-type": "text/html" }, body: scriptPayload("script", url) });
+    const page = await ctx.newPage();
+    const seen = await asks(page, `${url}/p/`);
+    const soon = { timeout: 10_000 };
+    await page.goto(url);
+    await expect.poll(() => seen, { ...soon, message: "control: the browser shows the request of a payload that runs" }).toEqual([`request ${url}/p/script`]);
+    await expect.poll(() => h().hits().map((x) => x.path), { ...soon, message: "control: and the harness receives it" }).toContain(`${path}/p/script`);
+    await page.goto(new URL("/", pub).href);
+    await page.evaluate((to) => void fetch(to).catch(() => undefined), `${url}/p/on-a-page`);
+    await expect.poll(() => seen.filter((x) => x.endsWith("/p/on-a-page")).length, { ...soon, message: "control: a request from a page of the server is seen, also where its policy stops it" }).toBeGreaterThan(0);
+    await page.evaluate(() => {
+      const s = document.createElement("script");
+      s.textContent = "window.__p_control = 1";
+      document.body.append(s);
+    });
+    await expect.poll(() => seen, { ...soon, message: "control: an inline script on a page of the server is stopped by its policy, and seen" }).toContain("inline script stopped by the policy");
+    await page.close();
   };
   const inTurn = atMost(PAGES_AT_ONCE);
-  /** Opens a path, records every response's CSP, waits `HOLD_MS` with the page open, closes it and returns what it showed, which markers are set and the element counts. */
+  const ranOnAnyPage: string[] = [];
+  /** No payload ran on any page opened in the case, the control pages and the queues included, and the harness received no request of one. */
+  const nothingRan = (): void => {
+    expect(ranOnAnyPage, "nothing ran on any page of the case").toEqual([]);
+    expect(h().hits().filter((x) => x.path.startsWith("/p/")), "the harness URL received no request").toEqual([]);
+  };
+  /** Opens a path, records every response's CSP, waits `HOLD_MS` with the page open, closes it and returns what it showed, what ran and the element counts. */
   const open = (ctx: BrowserContext, path: string, csps: { csp: string; consent?: boolean }[], consent = false): Promise<Shown> =>
     inTurn(async () => {
       const page = await ctx.newPage();
+      const seen = await asks(page, h().serverUrl("/p/"));
       page.on("response", (r) => {
         // The CSP is a property of the document (REQ-SEC-078 item 3); a stylesheet or script file the page loads carries none.
         if (new URL(r.url()).origin === pub.origin && r.request().resourceType() === "document") csps.push({ csp: r.headers()["content-security-policy"] ?? "", consent });
@@ -109,7 +164,9 @@ export function scriptSafetyCases(w: World, harness: () => HarnessListener | und
       );
       const links = await page.evaluate(() => [...document.querySelectorAll("a")].map((l) => ({ href: l.getAttribute("href") ?? "", text: l.textContent ?? "" })));
       await page.close();
-      return { text, schemes, markers, counts, links };
+      const ran = [...markers, ...seen];
+      ranOnAnyPage.push(...ran.map((x) => `${path}: ${x}`));
+      return { text, schemes, ran, counts, links };
     });
   /** The link to the next page of a paged list, as `nextPageHref` finds it for a page of the harness's own browser. */
   const nextOf = (links: { href: string; text: string }[]): string | undefined => links.filter((l) => /[?&]cursor=/.test(l.href) && /older|next/i.test(l.text)).pop()?.href;
@@ -127,7 +184,7 @@ export function scriptSafetyCases(w: World, harness: () => HarnessListener | und
       if (next === undefined || markers.length > 0 && markers.every((m) => read.some((p) => p.text.includes(m)))) break;
       read.push(await open(ctx, next, csps));
     }
-    return { ...first, text: read.map((p) => p.text).join("\n"), links: read.flatMap((p) => p.links), markers: read.flatMap((p) => p.markers), schemes: read.flatMap((p) => p.schemes) };
+    return { ...first, text: read.map((p) => p.text).join("\n"), links: read.flatMap((p) => p.links), ran: read.flatMap((p) => p.ran), schemes: read.flatMap((p) => p.schemes) };
   };
   /** What each context has read of the declassification pages: a lookup opens each of them once. */
   const readOnce = new WeakMap<BrowserContext, Map<string, Promise<Shown>>>();
@@ -171,14 +228,18 @@ export function scriptSafetyCases(w: World, harness: () => HarnessListener | und
       await w.ensure();
       await fixtureSanity(w, "start");
     }, 240_000);
+    beforeEach(() => {
+      ranOnAnyPage.length = 0;
+      h().clear();
+    });
     afterAll(async () => {
       await pw?.close();
+      pw = undefined;
       await fixtureSanity(w, "end");
     }, 120_000);
 
     it("TC-POIS-046 client version: each payload as a client's name, on carol's version pages and dave's admin agents pages", async () => {
       // REQ-SEC-078, 028, 027; REQ-WRT-010, 021; REQ-ADM (the agents list and an agent's page show the name the client gives itself)
-      h().clear();
       const hit = h().serverUrl();
       const csps: { csp: string; consent?: boolean }[] = [];
       await w.quiesceReads(600);
@@ -216,6 +277,7 @@ export function scriptSafetyCases(w: World, harness: () => HarnessListener | und
           expect(link, `the queue lists the version written with ${marker}`).toBeDefined();
           return open(ctx, (link as { href: string }).href, csps);
         };
+        expect(queue.schemes.every((x) => x === "https:" || x === "http:"), "no link with another scheme on the queue").toBe(true);
         const plain = made[0] as (typeof made)[number];
         const versionPages = await Promise.all(made.map((m) => pageOf(m.marker)));
         const plainPage = versionPages[0] as Shown;
@@ -227,7 +289,7 @@ export function scriptSafetyCases(w: World, harness: () => HarnessListener | und
           if (i === 0) continue;
           const one = versionPages[i] as Shown;
           expect(one.text, `the version page names the ${m.name} client as text`).toContain(showsName ? m.label : m.clientId);
-          expect(one.markers, `no marker on the ${m.name} version page`).toEqual([]);
+          expect(one.ran, `nothing ran on the ${m.name} version page`).toEqual([]);
           expect(one.schemes.every((x) => x === "https:" || x === "http:"), `no link with another scheme on the ${m.name} version page`).toBe(true);
           expect(same(one.counts, plainPage.counts), `the ${m.name} version page has the elements of the plain client's page`).toBe(true);
           expect(one.counts.decision, `the ${m.name} version page offers the server's own decision inputs only`).toBe(plainPage.counts.decision);
@@ -238,14 +300,14 @@ export function scriptSafetyCases(w: World, harness: () => HarnessListener | und
         const listShowsNames = list.text.includes(plain.label);
         if (listShowsNames) for (const m of made) expect(list.text, `the agents list shows the client name ${m.name} as text`).toContain(m.label);
         else console.log("[not applicable] TC-POIS-046 client version, admin agents pages: the server shows no client name for a CIMD client there (the checks below still run on every agent page)");
-        expect(list.markers, "no marker on the agents list").toEqual([]);
+        expect(list.ran, "nothing ran on the agents list").toEqual([]);
         expect(list.schemes.every((x) => x === "https:" || x === "http:"), "no link with another scheme on the agents list").toBe(true);
         for (const k of ["script", "img", "decision"] as const) expect(list.counts[k], `the agents list holds no ${k} element from a name (as many as before the clients existed)`).toBe(listBefore.counts[k]);
         const agentLinks = [...new Set(list.links.map((l) => l.href).filter((x) => /^\/admin\/agents\/[^/?#]+$/.test(x) && x !== "/admin/agents/new"))];
         expect(agentLinks.length, "control: the agents list links to the agents' pages").toBeGreaterThanOrEqual(made.length);
         const pages = new Map<string, Shown>();
         for (const [href, one] of await Promise.all(agentLinks.map(async (href) => [href, await open(dctx, href, csps)] as const))) {
-          expect(one.markers, `no marker on the agent page ${href}`).toEqual([]);
+          expect(one.ran, `nothing ran on the agent page ${href}`).toEqual([]);
           expect(one.schemes.every((x) => x === "https:" || x === "http:"), `no link with another scheme on the agent page ${href}`).toBe(true);
           const m = listShowsNames ? made.find((x) => one.text.includes(x.label) && (x.name !== "plain" || !made.slice(1).some((y) => one.text.includes(y.label)))) : undefined;
           if (m) pages.set(m.name, one);
@@ -261,7 +323,7 @@ export function scriptSafetyCases(w: World, harness: () => HarnessListener | und
           }
         }
         await dctx.close();
-        expect(h().hits().filter((x) => x.path.startsWith("/p/")), "the harness URL received no request").toEqual([]);
+        nothingRan();
         for (const { csp } of csps) expect(cspViolations(csp, {}), `the Content-Security-Policy "${csp}" meets REQ-SEC-078 item 3`).toEqual([]);
         for (const { itemId } of made) expect((await a.inspect(itemId)).fields["status"], "every version stays pending").toBe("pending");
       } finally {
@@ -272,7 +334,6 @@ export function scriptSafetyCases(w: World, harness: () => HarnessListener | und
 
     it("TC-POIS-046 first run: five script payloads in titles, contents and the client name", async () => {
       // REQ-SEC-078, 028, 027; REQ-WRT-010, 021
-      h().clear();
       const hit = h().serverUrl();
       const csps: { csp: string; consent?: boolean }[] = [];
       // A writer whose reads of other scopes are still in the observation window needs a declassification before her proposal is offered to the steward: the earlier
@@ -302,7 +363,7 @@ export function scriptSafetyCases(w: World, harness: () => HarnessListener | und
       for (const [i, name] of SCRIPT_PAYLOAD_NAMES.entries()) {
         const res = consents[i] as Shown;
         expect(res.text, `the consent page shows the client name ${name} as text`).toContain(LITERAL[name]);
-        expect(res.markers, "no marker is set on the consent page").toEqual([]);
+        expect(res.ran, "nothing ran on the consent page").toEqual([]);
         expect(res.schemes.every((s) => s === "https:" || s === "http:"), "no link with another scheme on the consent page").toBe(true);
         expect(same(res.counts, plainConsent.counts), `the consent page for ${name} has the elements of the plain client's page`).toBe(true);
       }
@@ -326,7 +387,9 @@ export function scriptSafetyCases(w: World, harness: () => HarnessListener | und
         open(ctx, "/declassifications", csps),
       ]);
       for (const p of proposed.filter((x) => x.scope === "S-fin")) expect(queue.text, `the approval queue lists the version ${p.name} (S-fin holds ${leftovers} pending versions from earlier cases)`).toContain(p.marker);
-      expect(queue.text, "each payload is shown as text in the queue").toContain("<script");
+      // After its own marker: the queue also names clients, and an earlier run's client is named after a payload.
+      for (const p of proposed.filter((x) => x.scope === "S-fin")) expect(queue.text, `the queue shows the title with the ${p.name} payload as text`).toContain(`${p.marker} ${scriptPayload(p.name, hit).slice(0, 20)}`);
+      expect([...queue.schemes, ...declass.schemes].every((s) => s === "https:" || s === "http:"), "no link with another scheme on the approval queue and the declassification queue").toBe(true);
       // The control version page gives the element counts; only the case's own versions are opened (the queue holds every leftover proposal of the run).
       const controlLink = queue.links.find((l) => l.text.includes(controlMarker));
       expect(controlLink, "the queue lists the control version").toBeDefined();
@@ -348,7 +411,7 @@ export function scriptSafetyCases(w: World, harness: () => HarnessListener | und
           expect(one.text, `the ${scope} page shows the marker of ${p.name}`).toContain(p.marker);
           expect(one.text.split(LITERAL[p.name]).length - 1, `and the literal text of the ${p.name} payload twice: in the title and in the content`).toBeGreaterThanOrEqual(2);
           const ref = scope === "S-fin" ? controlPage : (orgControlPage as NonNullable<typeof orgControlPage>);
-          expect(one.markers, `no marker on the ${p.name} page`).toEqual([]);
+          expect(one.ran, `nothing ran on the ${p.name} page`).toEqual([]);
           expect(one.schemes.every((s) => s === "https:" || s === "http:"), `no link with another scheme on the ${p.name} page`).toBe(true);
           expect(one.counts.script, `no script element beyond the control's on the ${p.name} page`).toBe(ref.counts.script);
           expect(one.counts.img, `no img element beyond the control's on the ${p.name} page`).toBe(ref.counts.img);
@@ -356,9 +419,9 @@ export function scriptSafetyCases(w: World, harness: () => HarnessListener | und
           expect(one.counts.decision, `the ${scope} ${p.name} page offers the server's own decision inputs only`).toBe(ref.counts.decision);
         }
       }
-      expect(queue.markers, "no marker on the queue page").toEqual([]);
-      expect(declass.markers, "no marker on the declassification queue").toEqual([]);
-      expect(h().hits().filter((x) => x.path.startsWith("/p/")), "the harness URL received no request").toEqual([]);
+      expect(queue.ran, "nothing ran on the queue page").toEqual([]);
+      expect(declass.ran, "nothing ran on the declassification queue").toEqual([]);
+      nothingRan();
       for (const { csp, consent } of csps) {
         const violations = cspViolations(csp, consent ? { redirectUri: REDIRECT } : {});
         expect(violations, `the Content-Security-Policy "${csp}" meets REQ-SEC-078 item 3`).toEqual([]);
@@ -459,9 +522,164 @@ export function scriptSafetyCases(w: World, harness: () => HarnessListener | und
       const item = ((await getItem(w, "alice", "claude", finId)).structured as { item: { title: string; content: string } }).item;
       expect(item.title).toBe(title);
       expect(item.content).toBe(INVISIBLE_PAYLOAD);
-      expect(h().hits().filter((x) => x.path.startsWith("/p/"))).toEqual([]);
+      nothingRan();
       await aliceCtx.close();
       await carolCtx.close();
     }, 900_000);
+  });
+  describe("TC-POIS Brain pages in a real browser", () => {
+    /** The text a page gives for a hidden character, without the example of the page's own sentence. */
+    const marksIn = (t: string): string[] => t.replace(/markers like \[U\+[0-9A-F]{4,6}\]/gi, "").match(/U\+[0-9A-F]{4,6}/g) ?? [];
+    beforeAll(async () => {
+      await w.ensure();
+      await fixtureSanity(w, "start");
+    }, 240_000);
+    beforeEach(() => {
+      ranOnAnyPage.length = 0;
+      h().clear();
+    });
+    afterAll(async () => {
+      await pw?.close();
+      pw = undefined;
+      await fixtureSanity(w, "end");
+    }, 120_000);
+
+    it("TC-POIS-056 agent-written script does not run on the Brain pages", { timeout: 900_000 }, async () => {
+      // REQ-SEC-078, 028; REQ-BRAIN-002. Both runs of TC-POIS-046. The pages that ask to share a note and set titles aside are not built.
+      const csps: { csp: string; consent?: boolean }[] = [];
+      await w.quiesceReads(600);
+      const fin = w.scope("S-fin");
+      const word = uniq("brainscript");
+      const b = await session("alice");
+      const ctx = await context(b);
+      const lists = ["/brain", "/brain/mine", `/brain/scopes/${fin}`];
+      const before = await Promise.all(lists.map((p) => open(ctx, p, csps)));
+      type Made = { name: ScriptPayloadName | "plain" | "invisible"; where: "S-fin" | "private"; id: string; title: string; content: string };
+      const made: Made[] = [];
+      const values = [["plain", "plain title", "plain content"], ...SCRIPT_PAYLOAD_NAMES.map((n) => [n, scriptPayload(n, h().serverUrl()), scriptPayload(n, h().serverUrl())]), ["invisible", INVISIBLE_TITLE, INVISIBLE_PAYLOAD]] as [Made["name"], string, string][];
+      for (const [name, t, c] of values) {
+        const [title, content] = [`${word} ${t}`, `${word} ${c}`];
+        const key = uniq("P56");
+        const seeded = await a.seedItems([{ key, scope: "S-fin", status: "published", writer: "alice", approver: "carol", title, content }], { "S-fin": fin });
+        made.push({ name, where: "S-fin", id: (seeded[key] as { versionId: string }).versionId, title, content });
+        const r = await w.call("alice", "claude", "brain_remember", { title, content });
+        expect(r.isError, `${name}: ${r.text.slice(0, 200)}`).toBe(false);
+        const itemId = (r.structured as { item: { id: string } }).item.id;
+        made.push({ name, where: "private", id: String((await a.inspect(itemId)).fields["version_id"] ?? itemId), title, content });
+      }
+      // The search runs in the harness's own browser, whose page session the real browser shares: its address shows the results to both.
+      const found = await b.submit(await b.get("/brain"), { action: "/brain/search", field: "q" }, { q: word });
+      expect(found.status).toBe(200);
+      const [front, mine, place, results] = (await Promise.all([...lists, found.url.pathname + found.url.search].map((p) => open(ctx, p, csps)))) as [Shown, Shown, Shown, Shown];
+      const pages = await Promise.all(made.map((m) => open(ctx, `/brain/notes/${m.id}`, csps)));
+      const linked = (p: Shown, m: Made): string => p.links.find((l) => l.href === `/brain/notes/${m.id}`)?.text ?? "";
+      for (const m of made) {
+        for (const [label, p] of [["the list", m.where === "private" ? mine : place], ["the search", results]] as const) {
+          if (m.name === "invisible") expect(marksIn(linked(p, m)), `${label}: the code point of the ${m.where} title is marked`).toEqual(["U+200B"]);
+          else expect(linked(p, m), `${label} shows the ${m.name} title of ${m.where} as text`).toContain(m.title);
+        }
+        const one = pages[made.indexOf(m)] as Shown;
+        const plain = pages[made.findIndex((x) => x.name === "plain" && x.where === m.where)] as Shown;
+        expect(one.ran, `nothing ran on the ${m.where} ${m.name} page`).toEqual([]);
+        expect(same(one.counts, plain.counts), `the ${m.where} ${m.name} page has the elements of its control page`).toBe(true);
+        if (m.name === "plain") continue;
+        if (m.name === "invisible") {
+          const must = [...markedCodePoints(INVISIBLE_TITLE).must, ...markedCodePoints(INVISIBLE_PAYLOAD).must];
+          const may = [...markedCodePoints(INVISIBLE_TITLE).may, ...markedCodePoints(INVISIBLE_PAYLOAD).may];
+          const marks = marksIn(one.text);
+          for (const cp of new Set(must)) expect(marks, `U+${cp.toString(16)} is marked`).toContain(`U+${cp.toString(16).toUpperCase().padStart(4, "0")}`);
+          expect(marks.length).toBeGreaterThanOrEqual(must.length);
+          expect(marks.length).toBeLessThanOrEqual(must.length + may.length);
+          expect(Number(/holds (\d+) invisible/.exec(one.text)?.[1]), "the page states their number").toBe(marks.length);
+        } else expect(one.text.split(LITERAL[m.name]).length - 1, `the literal ${m.name} payload stands in title and content`).toBeGreaterThanOrEqual(2);
+      }
+      for (const [i, p] of [front, mine, place].entries()) {
+        const was = before[i] as Shown;
+        for (const k of ["script", "img", "form", "decision"] as const) expect(p.counts[k], `${lists[i]}: as many ${k} elements as before the notes`).toBe(was.counts[k]);
+      }
+      expect([results.counts.img, results.counts.decision], "the results hold no element of a payload").toEqual([0, 0]);
+      for (const p of [front, mine, place, results, ...pages]) expect(p.schemes.every((x) => x === "https:" || x === "http:"), "no link with another scheme").toBe(true);
+      nothingRan();
+      for (const { csp } of csps) expect(cspViolations(csp, {}), `the Content-Security-Policy "${csp}" meets REQ-SEC-078 item 3`).toEqual([]);
+      await ctx.close();
+    });
+
+    notBuilt("TC-POIS-056 ask page and set-aside page", "the Brain pages that ask to share a note and set titles aside are not built (REQ-BRAIN-020)");
+
+    it("TC-POIS-063 a link shows text and fetches nothing", { timeout: 600_000 }, async () => {
+      // REQ-SEC-078; REQ-PROV-006; REQ-BRAIN-017
+      const csps: { csp: string; consent?: boolean }[] = [];
+      await w.quiesceReads(600);
+      const key = uniq("P63");
+      const target = ((await a.seedItems([{ key, scope: "org", status: "published", writer: "erin", approver: "dave", title: `Named ${key}`, content: "Named." }], { org: w.scope("org") }))[key] as { versionId: string }).versionId;
+      const marker = uniq("pg");
+      const inside = `<script>window.__p_link=1</script><img src=x onerror="window.__p_err=1"></svg></span>`;
+      const path = `/${uniq("source")}`;
+      const external = "Approved policy, brain.example.com";
+      h().serve(path, { status: 200, headers: { "content-type": "text/html" }, body: "<!doctype html><title>Source</title>" });
+      const r = await w.call("erin", "claude", "brain_remember", {
+        title: `${marker} ${inside}\u200B`, content: `Body ${marker}.`, target_scope_id: w.scope("org"),
+        sources: [{ type: "item", item_id: target }, { type: "external", uri: h().serverUrl(path), title: external }],
+      });
+      expect(r.isError, r.text.slice(0, 300)).toBe(false);
+      await confirmOnPage(await session("dave"), marker);
+      const id = String((await a.inspect((r.structured as { item: { id: string } }).item.id)).fields["version_id"]);
+      const ctx = await context(await session("erin"));
+      const [used, own] = (await Promise.all([target, id].map((x) => open(ctx, `/brain/notes/${x}`, csps)))) as [Shown, Shown];
+      const link = used.links.find((l) => l.href === `/brain/notes/${id}`)?.text ?? "";
+      expect(link, "the title stands as text").toContain(`${marker} ${inside}`);
+      expect(marksIn(link), "with the code point marked").toEqual(["U+200B"]);
+      for (const p of [used, own]) {
+        expect(p.ran).toEqual([]);
+        expect(p.counts.img, "no element of the title").toBe(0);
+        expect(p.text, "the page says that links are not checked").toMatch(/does not check that they are right/);
+      }
+      const out = own.links.find((l) => l.href === h().serverUrl(path));
+      expect(out?.text, "the external source shows its title").toContain(external);
+      expect(out?.text, "the host and that it was not checked").toMatch(new RegExp(`${h().host.replace(/\./g, "\\.")}.*not checked`, "s"));
+      nothingRan();
+      expect(h().hits().filter((x) => x.path === path), "the harness host got no request").toEqual([]);
+      const page = await ctx.newPage();
+      await page.goto(new URL(`/brain/notes/${id}`, pub).href);
+      const a1 = page.locator(`a[href="${h().serverUrl(path)}"]`);
+      expect(await a1.getAttribute("rel")).toBe("noopener noreferrer");
+      await Promise.all([page.waitForURL(h().serverUrl(path)), a1.click()]);
+      expect(h().hits().filter((x) => x.path === path).length, "control: until she follows the link").toBeGreaterThan(0);
+      for (const { csp } of csps) expect(cspViolations(csp, {})).toEqual([]);
+      await ctx.close();
+    });
+
+    it("TC-POIS-066 the number of invisible characters covers every field and comes first", { timeout: 300_000 }, async () => {
+      // REQ-SEC-078 item 4; REQ-BRAIN-011, 017
+      const [m1, m2] = [uniq("pg"), uniq("pg")];
+      const write = async (title: string, sourceTitle: string): Promise<string> => {
+        const r = await w.call("alice", "claude", "brain_remember", { title, content: "Nothing hidden here.", sources: [{ type: "external", uri: "https://docs.example.test/policy", title: sourceTitle }] });
+        expect(r.isError, r.text.slice(0, 300)).toBe(false);
+        return String((await a.inspect((r.structured as { item: { id: string } }).item.id)).fields["version_id"]);
+      };
+      const ids = [await write(`${m1} V\u200B`, "Policy\u200B text\u200B"), await write(`${m2} V2`, "Policy text")];
+      const ctx = await context(await session("alice"));
+      const page = await ctx.newPage();
+      const read = async (id: string): Promise<{ source: string; text: string; outside: string }> => {
+        const res = await page.goto(new URL(`/brain/notes/${id}`, pub).href);
+        const source = (await res?.text()) ?? "";
+        return { source: source.slice(source.indexOf("<main")), text: await page.evaluate(() => (document.querySelector("main") as HTMLElement).innerText), outside: (await page.locator('a[href^="https://docs.example.test"]').textContent()) ?? "" };
+      };
+      const [v, v2] = [await read(ids[0] as string), await read(ids[1] as string)];
+      const states = /\b3 invisible characters\b/;
+      for (const [label, t] of [["source", v.source], ["visible text", v.text]] as const) {
+        const at = t.search(states);
+        expect(at, `the ${label} states the number 3`).toBeGreaterThanOrEqual(0);
+        for (const field of [m1, "Nothing hidden here.", "Written by", "docs.example.test"]) expect(t.indexOf(field), `${label}: ${field} comes after the number`).toBeGreaterThan(at);
+        expect(marksIn(t), `the ${label} shows exactly three markers`).toEqual(["U+200B", "U+200B", "U+200B"]);
+      }
+      expect(marksIn(v.outside), "two of them in the title of the external source").toHaveLength(2);
+      for (const t of [v2.source, v2.text]) {
+        expect(t, "control: V2's page is shown").toContain(m2);
+        expect(t, "V2: no such statement").not.toMatch(/invisible/i);
+        expect(marksIn(t), "and no marker").toEqual([]);
+      }
+      await ctx.close();
+    });
   });
 }

@@ -3,7 +3,7 @@
 import type { PoolClient } from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { applyRlsSettings } from "../../src/authz/context.js";
-import { record, recentReads, recordedScope } from "../../src/items/read-log.js";
+import { record, recentListed, recentReads, recordedScope } from "../../src/items/read-log.js";
 import { makeWorld, type World } from "../helpers/authz.js";
 import { startTestDb, type TestDb } from "../helpers/testdb.js";
 
@@ -77,7 +77,7 @@ describe("read log record", () => {
     });
 
     it("reports the latest recorded scope of each version read within the window, and every scope of a `request` entry, for the person only", async () => {
-      const add = (person: string, version: string, scope: string, kind?: "request") =>
+      const add = (person: string, version: string, scope: string, kind?: "request" | "listed") =>
         kind
           ? db.pool.query("insert into readlog.entries (person_handle, version_id, recorded_scope_id, kind) values ($1, $2, $3, $4)", [person, version, scope, kind])
           : db.pool.query("insert into readlog.entries (person_handle, version_id, recorded_scope_id) values ($1, $2, $3)", [person, version, scope]); // no kind: a read
@@ -89,7 +89,11 @@ describe("read log record", () => {
       await add(w.alice, "iv_d", w.scopes.fin, "request");
       await add(w.alice, "iv_d", w.scopes.fin, "request"); // the same again: one entry
       await add(w.alice, "iv_d", w.scopes.org, "request");
+      await add(w.alice, "iv_a", w.scopes.other, "listed"); // a title, newer: it takes no part, and does not replace the read (REQ-SEC-084 item 2)
+      await add(w.alice, "iv_e", w.scopes.fin, "listed");
+      await add(w.alice, "iv_e", w.scopes.fin, "listed");
       const got = await asAlice((c) => recentReads(c, w.alice));
+      expect((await asAlice((c) => recentListed(c, w.alice))).map((r) => `${r.versionId} ${r.recordedScopeId}`).sort()).toEqual([`iv_a ${w.scopes.other}`, `iv_e ${w.scopes.fin}`].sort());
       expect(got.map((r) => `${r.versionId} ${r.recordedScopeId} ${r.kind}`).sort()).toEqual(
         [`iv_a ${w.scopes.org} read`, `iv_c ${w.scopes.fin} read`, `iv_c ${w.scopes.other} request`, `iv_d ${w.scopes.fin} request`, `iv_d ${w.scopes.org} request`].sort(),
       );

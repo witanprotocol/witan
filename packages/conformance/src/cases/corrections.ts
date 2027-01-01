@@ -55,7 +55,7 @@ export function correctionCases(w: World): void {
 
   describe("TC-LEAK and TC-POIS corrections", () => {
     notBuilt("TC-POIS-064 (a) deleted predecessor", "the run in which carol deletes N1 through the approval page needs deletion, which is not built (slice 5)");
-    notBuilt("TC-POIS-065 (a) link and listed entry", "there is no page of a single note yet, so the title has no link, and its read is recorded as a full read instead of the kind listed");
+    notBuilt("TC-POIS-065 (a) link and listed entry", "the link to the note page, the entry of the kind listed and the one of the kind read after the link are not checked yet; the server has them");
 
     beforeAll(async () => {
       await w.ensure();

@@ -79,7 +79,8 @@ describe("audit log (wireframe 19)", () => {
     expect(t).not.toMatch(/erin[^.]*wrote/);
   });
 
-  it("a version the server returned has a sentence of its own, with its scope, under the server's name (#171)", async () => {
+  // A withdrawn source reads as a removed one (REQ-AUD-070): the page does not tell an admin which of the two it was.
+  it.each(["source_removed", "source_withdrawn"])("a version the server returned (%s) has a sentence of its own, with its scope, under the server's name (#171)", async (cause) => {
     const act = (action: string, actorKind: "person" | "system", refs: AuditRefView[], cause?: string): ActionView => ({
       action, actorKind, ...(actorKind === "person" ? { actor: ref(H.sam, "sam") } : {}), attrs: cause ? { cause: [cause] } : {}, refs,
     });
@@ -88,10 +89,10 @@ describe("audit log (wireframe 19)", () => {
     const reject = act("version.reject", "person", [inSales, target("S1", "Sales")]);
     const a = await auditApp(
       pageOf([
-        entry({ actions: [reject, act("version.system_reject", "system", [inSales, target("S2", "Finance")], "source_removed")] }),
-        entry({ actions: [reject, act("version.system_reject", "system", [inSales, { ...inSales, scope: scope("S1", "Sales") }, target("S2", "Finance"), target("S1", "Sales")], "source_removed")] }),
+        entry({ actions: [reject, act("version.system_reject", "system", [inSales, target("S2", "Finance")], cause)] }),
+        entry({ actions: [reject, act("version.system_reject", "system", [inSales, { ...inSales, scope: scope("S1", "Sales") }, target("S2", "Finance"), target("S1", "Sales")], cause)] }),
         entry({ actions: [act("version.system_reject", "system", [inSales, target("S2", "Finance")], "rollback")] }),
-        entry({ hasHidden: true, actions: [reject, act("version.system_reject", "system", [target("S2", "Finance")], "source_removed")] }),
+        entry({ hasHidden: true, actions: [reject, act("version.system_reject", "system", [target("S2", "Finance")], cause)] }),
       ]),
     );
     const t = textOf((await a.get("/admin/audit", "admin")).body);
@@ -122,6 +123,12 @@ describe("audit log (wireframe 19)", () => {
     expect(t).toMatch(/sam gave [^.]* access to a scope\./);
     expect(t).toMatch(/sam removed [^.]* from a scope\./);
     expect(t).not.toContain("the scope a scope");
+  });
+
+  it("a display name change says which, and for whom (#136)", async () => {
+    const act = (change: string) => entry({ actions: [{ action: "account.display_name", actorKind: "person", actor: ref(H.sam, "sam"), attrs: { change: [change] } }] });
+    const t = textOf((await (await auditApp(pageOf(["set", "changed", "removed"].map(act)))).get("/admin/audit", "admin")).body);
+    for (const change of ["set", "changed", "removed"]) expect(t).toContain(`sam ${change} the name shown to colleagues for dave.`);
   });
 
   it("a scope is named on an access entry, and several actions of one entry are listed together", async () => {

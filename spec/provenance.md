@@ -28,7 +28,7 @@ Every item version records who wrote it, through which agent, who approved it, w
 | `observed_sources` | server | Brain items the server returned to the writer within the observation window before the write, plus the sources carried through the writer's own private and pending versions (`REQ-PROV-007`) |
 | `history` | server | The events `REQ-PROV-010` permits in tool results; extension layer only (`REQ-EXT-007`) |
 
-Each recorded event: `activity` (`write`, `propose`, `withdraw`, `approve`, `reject`, `supersede`, `withhold`, `restore`, `delete`, `erase`, `rollback`), `at`, `actor` (the human on whose authority it happened, null for system steps), `agent`, `channel` (`mcp`, `approval_page`, `admin`, `system`) and an optional `reason`. Tool results carry only the subset defined by `REQ-PROV-010` (`schemas/provenance.schema.json#/$defs/WireEvent`).
+Each recorded event: `activity` (`write`, `propose`, `withdraw`, `approve`, `reject`, `supersede`, `withhold`, `restore`, `delete`, `erase`, `rollback`), `at`, `actor` (the human on whose authority it happened, null for system steps), `agent`, `channel` (`mcp`, `approval_page`, `brain_page`, `admin`, `system`) and an optional `reason`. Tool results carry only the subset defined by `REQ-PROV-010` (`schemas/provenance.schema.json#/$defs/WireEvent`).
 
 The source chain (`REQ-PROV-011`) is stored with each version but has no wire form, so the schemas do not define it; `Provenance` does not allow it as a property.
 
@@ -46,7 +46,7 @@ The source chain (`REQ-PROV-011`) is stored with each version but has no wire fo
 
 **REQ-PROV-006.** An external citation is a reference only. The server MUST NOT fetch, dereference, crawl, preview or ingest the cited URI, and MUST NOT copy anything from it into the brain. The source system enforces its own permissions when a person opens the link.
 
-**REQ-PROV-007.** The server MUST record `observed_sources` on every write, whatever the target (private, pending or a successor), as REQ-SEC-035 and REQ-SEC-050 require. The recorded set MUST contain the brain items the server returned to the writer, through any agent, within the observation window before the write, and, for every source (declared, observed or the `supersedes` predecessor) that is a version in the writer's own private scope (`private`, `pending` or a superseded private draft), that version's own declared sources and `observed_sources`, recursively. The server MUST copy this set into the version's provenance at write time. It is item metadata: it MUST persist for the life of the version, whether or not the sources still exist, and it is separate from the short-lived read log the server keeps to compute it, which expires at the end of the window (REQ-SEC-035, REQ-CRYPT-016). The server MUST return it only as `REQ-RET-007` permits. An entry of the kind `request` (REQ-SEC-070 item 5) MUST be recorded and MUST NOT be returned. A version that has another entry than one of the kind `request` is returned once, among `sources` when the writer declared it and otherwise among `observed_sources`, without a sign that it has more entries.
+**REQ-PROV-007.** The server MUST record `observed_sources` on every write, whatever the target (private, pending or a successor), as REQ-SEC-035 and REQ-SEC-050 require. The recorded set MUST contain the brain items the server returned to the writer, through any agent, within the observation window before the write, and, for every source (declared, observed or the `supersedes` predecessor) that is a version in the writer's own private scope (`private`, `pending` or a superseded private draft), that version's own declared sources and `observed_sources`, recursively. The server MUST copy this set into the version's provenance at write time. It is item metadata: it MUST persist for the life of the version, whether or not the sources still exist, and it is separate from the short-lived read log the server keeps to compute it, which expires at the end of the window (REQ-SEC-035, REQ-CRYPT-016). The server MUST return it only as `REQ-RET-007` permits. An entry of the kind `request` (REQ-SEC-070 item 5) MUST be recorded and MUST NOT be returned. A version that has another entry than one of the kind `request` is returned once, among `sources` when the writer declared it and otherwise among `observed_sources`, without a sign that it has more entries. A version of which the writer saw only the title in a list (REQ-SEC-084) is not an observed source for that reason: the server MUST NOT put it into `observed_sources`. Only its scope is kept, apart from the sources in the source snapshot, and no tool result or export returns it.
 
 **REQ-PROV-008.** A server that exports provenance in a W3C PROV serialisation (PROV-O as JSON-LD or Turtle) MUST use the mapping below. Export is OPTIONAL in version 0.1, and an export MUST go through the enforcement point like any other read (`REQ-CORE-009`), and MUST apply `REQ-RET-007` and `REQ-PROV-010` to what it exports.
 
@@ -64,6 +64,8 @@ Informative: the omissions of `REQ-PROV-011` are not a size limit and not trunca
 
 **REQ-PROV-014.** The server MUST return `observed_sources` ordered by `item_id` (ascending, in code point order), after removing hidden versions (`REQ-RET-007`). When no entry remains, whether none was ever recorded or all are hidden, the server MUST omit `observed_sources`. `sources` is always present, as an empty array when no declared citation remains.
 
+**REQ-PROV-015.** An event with `channel: "brain_page"` MUST have `activity` `propose` or `withdraw`, `agent: null` and the writer as `actor` (`spec/brain-page.md` REQ-BRAIN-024). It changes nothing in the version's own `agent`, `writer` or `agent_written`. The schema rejects any other activity, an agent, or a missing actor with that channel.
+
 ## Mapping to W3C PROV
 
 Namespace `prov:` is `http://www.w3.org/ns/prov#`. Namespace `witan:` is `https://witanprotocol.dev/ns/0.1#`.
@@ -77,7 +79,7 @@ Namespace `prov:` is `http://www.w3.org/ns/prov#`. Namespace `witan:` is `https:
 | `write` event | `prov:Activity`; the version `prov:wasGeneratedBy` it; the activity `prov:wasAssociatedWith` the agent and the writer; `prov:generatedAtTime` is `created_at` |
 | `writer` | the version `prov:wasAttributedTo` the writer |
 | `approve` event | `prov:Activity` that `prov:used` the version and `prov:wasAssociatedWith` the steward, qualified with `prov:hadRole witan:approver` |
-| `propose`, `withdraw`, `reject`, `restore` events | `prov:Activity` that `prov:used` the version |
+| `propose`, `withdraw`, `reject`, `restore` events | `prov:Activity` that `prov:used` the version and `prov:wasAssociatedWith` its actor, and the agent where one took part |
 | `supersedes` | the successor `prov:wasRevisionOf` the predecessor |
 | `superseded_at` | the predecessor `prov:wasInvalidatedBy` the successor's approval activity, `prov:invalidatedAtTime` |
 | Item citation in `sources` or `observed_sources` | the version `prov:wasDerivedFrom` the cited version (observed ones qualified with `witan:observed`) |

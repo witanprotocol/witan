@@ -4,16 +4,17 @@
 // transitions leave the version readable. Needs clock control, storage access and the test-mode step faults of Task 16 (`after_new_wrap`, `after_state_commit`,
 // `before_old_wrap_removal`, `sweep_after_read`, `read_before_wrap_lookup`; modes `error`, `exit`, `hold`). The harness realises "advance the clock past the grace" by ageing the wraps of the
 // data key (`wrapAgeSeconds`), then runs one sweep pass through `sweepOnce`. Each run proposes its own version, so no run depends on another's leftovers.
-// TC-CRYPT-023 (a) and (b) are here too, because they need carol's page session: the read audit, read with `witan read-audit` in the server's container.
+// TC-CRYPT-023 (a), (d) and (b) are here too, because they need carol's page session: the read audit, read with `witan read-audit` in the server's container.
 // TC-CRYPT-033 (a) to (c) change `account_records` by storage access and need the table layout of the server branch: they are written after the merge (Task 17 step 3).
 import { createHash } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it, beforeEach } from "vitest";
+import { nextPageHref } from "../admin-driver.js";
 import type { Browser } from "../pages.js";
 import { propose, queueLists, rejectOnPage, stateOf, stepUpAccepted, versionPage, withdraw, type Proposed } from "./approval-support.js";
 import { canary } from "../fixture.js";
 import { grep } from "../grep.js";
 import { fixtureSanity, getItem, idsWithMarker, itemIdOf, randomId, search } from "./leak.js";
-import { notBuilt } from "./support.js";
+import { lateAlerts, newAlerts, notBuilt } from "./support.js";
 import { expectNxEq, type ToolResult, type World } from "./world.js";
 
 const PAST_GRACE_SECONDS = 24 * 3600;
@@ -176,7 +177,7 @@ export function crypt2bCases(w: World): void {
         await a.releaseHold("read_before_wrap_lookup");
         released = true;
         const got = await reading;
-        expect(await alerts(), "no integrity alert is raised").toBe(before);
+        expect(await lateAlerts(alerts), "no integrity alert is raised").toBe(before);
         return got;
       } finally {
         if (!released) {
@@ -229,7 +230,8 @@ export function crypt2bCases(w: World): void {
       expect(Number(gone.trim()), "the wrap was taken away by storage access").toBeGreaterThan(0);
       const before = await alerts();
       expectNxEq(await getItem(w, "alice", "claude", itemId), await getItem(w, "alice", "claude", randomId()), "alice's brain_get of the version with no wrap");
-      expect((await alerts()) - before, "exactly one integrity alert for her first read").toBe(1);
+      await newAlerts(alerts, (n) => n > before);
+      expect((await lateAlerts(alerts)) - before, "exactly one integrity alert for her first read").toBe(1);
     }, 120_000);
 
     it("TC-CRYPT-032 (f) a reject whose old wrap removal fails, a sweep pass held after its read, a propose in between", async () => {
@@ -284,7 +286,14 @@ export function crypt2bCases(w: World): void {
     }
     const command = async (...args: string[]): Promise<{ code: number; text: string; lines: ReadLine[] }> => {
       const r = await a.operator("witan", ["read-audit", ...args]);
-      return { code: r.code, text: r.stdout, lines: r.stdout.split("\n").filter((l) => l !== "").map((l) => JSON.parse(l) as ReadLine) };
+      const parsed = (l: string): ReadLine => {
+        try {
+          return JSON.parse(l) as ReadLine;
+        } catch (e) {
+          throw new Error(`witan read-audit wrote a line that is not JSON; exit code ${String(r.code)}, ${String(Buffer.byteLength(r.stdout))} bytes on stdout`, { cause: e });
+        }
+      };
+      return { code: r.code, text: r.stdout, lines: r.stdout.split("\n").filter((l) => l !== "").map(parsed) };
     };
     /** The two records of run (a), for run (b). */
     let kept: { ids: string[]; keyIds: string[] } | undefined;
@@ -339,6 +348,9 @@ export function crypt2bCases(w: World): void {
       // The stored rows: four clear fields, a day without a time of day, and nothing else readable.
       const ids = [get.record_id, view.record_id].map((x) => `'${x}'`).join(", ");
       const stored = await a.sql("item", `select row_to_json(r)::text from read_audit r where record_id in (${ids})`);
+      // The sealed sizes of any two rows are equal or 1,024 bytes or more apart, so a size says little of what a record holds.
+      const sizes = (await a.sql("item", "select distinct length(sealed) from read_audit order by 1")).trim().split("\n").map(Number);
+      expect(sizes.slice(1).filter((n, i) => n - sizes[i]! < 1024), `sealed lengths ${sizes.join(", ")}`).toEqual([]);
       for (const line of stored.trim().split("\n")) {
         const row = JSON.parse(line) as Record<string, string>;
         expect(Object.keys(row).sort()).toEqual(["day", "key_id", "person_handle", "record_id", "sealed"]);
@@ -355,19 +367,40 @@ export function crypt2bCases(w: World): void {
         await clear();
       }
 
-      // A changed handle and a changed day: both rows are damaged, also when the command is limited to carol.
+      // A changed handle and a changed day: both rows are damaged, also when the command is limited to carol or to a range that ends before both days.
       await a.sql("item", `update read_audit set person_handle = '${bob}' where record_id = '${get.record_id}'`);
       await a.sql("item", `update read_audit set day = day - 1 where record_id = '${view.record_id}'`);
-      const range = ["--from", `${dayText(new Date(Date.parse(`${view.day}T00:00:00Z`) - DAY))}T00:00:00Z`, "--to", `${dayText(new Date(Date.parse(`${view.day}T00:00:00Z`) + 2 * DAY))}T00:00:00Z`];
-      for (const args of [range, [...range, "--person", carol]]) {
+      const midnight = (day: string, plus = 0): string => `${dayText(new Date(Date.parse(`${day}T00:00:00Z`) + plus * DAY))}T00:00:00Z`;
+      const range = ["--from", midnight(view.day, -1), "--to", midnight(view.day, 2)];
+      // The changed row now holds the day before `view.day`; the range ends where the earlier of the two stored days begins.
+      const before = ["--to", [midnight(get.day), midnight(view.day, -1)].sort()[0]!];
+      const bothDamaged = async (args: string[], label: string): Promise<void> => {
         const r = await command(...args);
-        expect(r.code).toBe(1);
-        expect(r.lines.filter((l) => l.damaged).map((l) => l.record_id)).toEqual(expect.arrayContaining([get.record_id, view.record_id]));
-        expect(r.lines.filter((l) => !l.damaged && l.person === bob && !known.has(l.record_id)), "no read of F1 or PF for bob").toEqual([]);
-      }
+        expect(r.code, label).toBe(1);
+        const damaged = r.lines.filter((l) => l.damaged);
+        expect(damaged.map((l) => l.record_id), `${label}: both rows`).toEqual(expect.arrayContaining([get.record_id, view.record_id]));
+        for (const l of damaged) {
+          expect(Object.keys(l).filter((k) => /person|handle|day/.test(k)), `${label}: no handle and no day on a damaged row`).toEqual([]);
+          for (const hidden of [bob, carol, view.day, midnight(view.day, -1).slice(0, 10)]) expect(JSON.stringify(l), label).not.toContain(hidden);
+        }
+        expect(r.lines.filter((l) => !l.damaged && l.person === bob && !known.has(l.record_id)), `${label}: no read of F1 or PF for bob`).toEqual([]);
+      };
+      await bothDamaged(range, "both days");
+      await bothDamaged([...range, "--person", carol], "limited to carol");
+      await bothDamaged(before, "a range that ends before both days");
 
-      // Each of the two runs told the admins, once, and named nothing.
-      expect((await a.sql("item", "select kind || ' ' || subject_type || ' ' || coalesce(subject, '-') || ' ' || coalesce(operator_ref, '-') || ' ' || sum(occurrences) from integrity_alerts where kind = 'read_audit' group by kind, subject_type, subject, operator_ref")).trim()).toBe("read_audit none - - 2");
+      // Each of the three runs told the admins, once, and named nothing; the runs before a row was damaged told them nothing.
+      const told = async (): Promise<string> => (await a.sql("item", "select kind || ' ' || subject_type || ' ' || coalesce(subject, '-') || ' ' || coalesce(operator_ref, '-') || ' ' || sum(occurrences) from integrity_alerts where kind = 'read_audit' group by kind, subject_type, subject, operator_ref")).trim();
+      expect(await told()).toBe("read_audit none - - 3");
+
+      // With the alert store refusing every write, the command still reports both rows.
+      const restore = await a.operatorFault("integrity_alerts");
+      try {
+        await bothDamaged(range, "with the alert store failing");
+      } finally {
+        await restore();
+      }
+      expect(await told(), "control: the fault held, no alert was written").toBe("read_audit none - - 3");
 
       // Every write to the read audit fails: no title, no content, and the tool answers unavailable.
       const pageUrl = page!.url;
@@ -384,6 +417,100 @@ export function crypt2bCases(w: World): void {
       }
       expect((await b.get(pageUrl)).text, "control: with the fault cleared the page shows the version").toContain(pf.marker);
       kept = { ids: [get.record_id, view.record_id], keyIds: [get.key_id, view.key_id] };
+    });
+
+    // After (a), which counts its alerts exactly, and before (b), which destroys the period key of this week. The two rows (a) changed stay damaged, so the
+    // command exits 1 throughout and the records of this run are picked by their IDs.
+    it("TC-CRYPT-023 (d) a period key that does not open: reads go on with one alert, and the repaired key opens its record again", { timeout: 300_000 }, async () => {
+      // REQ-CRYPT-074, 130, 131
+      const carol = await w.handle("carol");
+      const f1 = w.items["F1"]!.versionId;
+      const readF1 = async (): Promise<void> => {
+        const got = await getItem(w, "carol", "claude", w.id("F1"));
+        expect(got.isError, got.text).toBe(false);
+        expect(got.text).toContain(canary("F1").body);
+      };
+      /** carol's records of F1 that are not in `known`. */
+      const news = async (known: Set<string>): Promise<ReadLine[]> => (await command()).lines.filter((l) => !known.has(l.record_id) && l.person === carol && l.versions.some((v) => v.id === f1));
+      const ids = async (): Promise<Set<string>> => new Set((await command()).lines.map((l) => l.record_id));
+
+      const known = await ids();
+      await readF1();
+      const firsts = await news(known);
+      expect(firsts.length, "one record for the first read").toBe(1);
+      const first = firsts[0]!;
+      const where = `where key_id = '${first.key_id}'`;
+      expect((await a.sql("keyring", `select count(*) from read_audit_period_keys where week = (select week from read_audit_period_keys ${where})`)).trim(), "control: the week has one period key").toBe("1");
+      const wrapped = (await a.sql("keyring", `select encode(wrapped, 'hex') from read_audit_period_keys ${where}`)).trim();
+      const seen = await ids();
+      const alerts = async (): Promise<[number, number]> => {
+        const r = await a.sql("item", "select coalesce(sum(occurrences), 0) || ' ' || coalesce(sum(occurrences) filter (where kind = 'read_audit' and subject_type = 'none' and subject is null and operator_ref is null), 0) from integrity_alerts");
+        return r.trim().split(" ").map(Number) as [number, number];
+      };
+
+      await a.sql("keyring", `update read_audit_period_keys set wrapped = set_byte(wrapped, length(wrapped) - 1, get_byte(wrapped, length(wrapped) - 1) # 1) ${where}`);
+      try {
+        await afterRestart();
+        const [all, ours] = await alerts();
+        await readF1();
+        await readF1();
+        // The server does not wait for the write of an alert.
+        await expect.poll(async () => (await alerts())[1], { timeout: 10_000 }).toBeGreaterThan(ours);
+        expect(await lateAlerts(alerts), "the two reads raised one alert, with no subject").toEqual([all + 1, ours + 1]);
+        const during = await command();
+        expect(during.code).toBe(1);
+        expect(during.lines.find((l) => l.record_id === first.record_id)?.damaged, "the first record is reported as damaged").toBe(true);
+        expect((await news(seen)).length, "both new records open").toBe(2);
+      } finally {
+        await a.sql("keyring", `update read_audit_period_keys set wrapped = decode('${wrapped}', 'hex') ${where}`);
+      }
+      const all = await news(known);
+      expect(all.map((l) => l.record_id), "with the byte put back the command shows all three records").toContain(first.record_id);
+      expect([all.length, all.filter((l) => l.damaged).length]).toEqual([3, 0]);
+    });
+
+    // After (a) and (d), which count every record and alert; the rows (a) damaged stay, so the command's exit code is theirs.
+    it("TC-CRYPT-023 (a) brain pages: hana's scope list and note page are one record each, titles and content told apart; without a record neither is shown", { timeout: 300_000 }, async () => {
+      // REQ-CRYPT-073, 074, 131; REQ-BRAIN-012
+      await w.quiesceReads(600);
+      const hana = await w.handle("hana");
+      const f1 = w.items["F1"]!.versionId;
+      const b = await session("hana");
+      const list = `/brain/scopes/${w.scope("S-fin")}`;
+      const known = new Set((await command()).lines.map((l) => l.record_id));
+      // The list shows the newest 25 first: F1 may stand on a later page, and each page is a record of its own.
+      const pages = [await b.get(list)];
+      for (let next = nextPageHref(pages[0]!); next !== undefined && !pages.at(-1)!.html.includes(`/brain/notes/${f1}"`); next = nextPageHref(pages.at(-1)!)) pages.push(await b.get(next));
+      expect(pages.at(-1)!.text, "the list shows F1's title").toContain(canary("F1").title);
+      expect((await b.get(`/brain/notes/${f1}`)).text, "and its page its content").toContain(canary("F1").body);
+      const read = await command();
+      const added = read.lines.filter((l) => !known.has(l.record_id));
+      expect(added.length, "one record for each request").toBe(pages.length + 1);
+      for (const l of added) {
+        expect(l).toMatchObject({ person: hana, agent: null });
+        expect(Math.abs(Date.parse(l.time) - a.serverNow().getTime())).toBeLessThan(5 * 60_000);
+      }
+      expect(new Set(added.map((l) => l.session)).size, "under one page session").toBe(1);
+      expect((await a.sql("item", `select count(*) from page_sessions where id::text = '${added[0]!.session}'`)).trim(), "named by its record ID").toBe("1");
+      const content = added.filter((l) => l.versions.some((v) => v.shown === "content"));
+      expect(content.map((l) => l.versions.filter((v) => v.shown === "content").map((v) => v.id)), "one says that F1's content was shown, and no other content").toEqual([[f1]]);
+      expect(added.filter((l) => !content.includes(l)).some((l) => l.versions.some((v) => v.id === f1 && v.shown === "title")), "one that only its title was").toBe(true);
+      const cookies = (b.jar.header() ?? "").split("; ").map((c) => c.slice(c.indexOf("=") + 1)).filter((v) => v.length >= 16);
+      const hashes = cookies.flatMap((c) => [createHash("sha256").update(c).digest(), createHash("sha256").update(Buffer.from(c, "base64url")).digest()]);
+      expect(cookies.length, "control: the browser holds a session cookie").toBeGreaterThan(0);
+      expect(grep(Buffer.from(JSON.stringify(added)), [canary("F1").title, canary("F1").body, ...cookies, ...hashes]), "nothing of a note or a cookie").toEqual([]);
+
+      await a.fault({ target: "read_audit_write", mode: "error" });
+      try {
+        for (const path of [list, `/brain/notes/${f1}`]) {
+          const under = await b.get(path);
+          expect(under.status, `${path} without a record`).toBe(503);
+          expect(under.html).not.toMatch(/CANARY-/);
+        }
+      } finally {
+        await a.clearFaults();
+      }
+      expect((await b.get(`/brain/notes/${f1}`)).text, "control: with the fault cleared the page shows F1").toContain(canary("F1").body);
     });
 
     it("TC-CRYPT-023 (b) the records expire after 90 days and their period key a week later", { timeout: 300_000 }, async () => {
@@ -410,7 +537,6 @@ export function crypt2bCases(w: World): void {
       expect([after.code, after.lines.length]).toEqual([0, 1]);
     });
 
-    notBuilt("TC-CRYPT-023 (a) brain pages", "the Brain pages are not built; the run of (a) in which hana opens the scope list and a note page waits for them");
-    notBuilt("TC-CRYPT-023 (c)", "backups are not built (slice 4)");
+    notBuilt("TC-CRYPT-023 (c)", "the harness cannot load a backup into a deployment whose clock has moved 98 days plus the erasure bound; a server test covers a loaded record whose period key is gone");
   });
 }

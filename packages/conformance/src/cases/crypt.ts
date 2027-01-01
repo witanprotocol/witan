@@ -1,16 +1,19 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
-// TC-CRYPT cases (spec/security/crypto/conformance-cases.md section 2) that slice 2a builds, written from the spec
-// through the tools, the seam and the raw store exports only. Cases for backups, KEK rotation, erasure, the admin
+// TC-CRYPT cases (spec/security/crypto/conformance-cases.md section 2) that slice 2a builds and those of `witan backup`, written from the spec
+// through the tools, the seam and the raw store exports only. Cases for restore, KEK rotation, erasure, the admin
 // page, HTTPS and the external providers are declared not built, or skipped where the spec's capability clauses allow.
 import { hkdfSync, randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import type { LogMark } from "../adapter.js";
 import { canary, directoryStrings, FIXTURE_DIRECTORY } from "../fixture.js";
 import { binaryControl, grep, grepDirectory, grepNear, tarMembers } from "../grep.js";
+import { outcomeOf } from "../admin-driver.js";
+import { dirSupport } from "./dir-support.js";
 import { fixtureSanity, getItem, itemIdOf, randomId, search } from "./leak.js";
-import { notBuilt } from "./support.js";
-import { canaryBody, expectNoCanary, expectNxEq, nextCursor, resultIds, type ToolResult, type World } from "./world.js";
+import { alertRowLines, notBuilt } from "./support.js";
+import { canaryBody, expectNoCanary, expectNxEq, nextCursor, resultIds, type ToolResult, type WireItem, type World } from "./world.js";
 
 const lp = (s: string): Buffer => {
   const b = Buffer.from(s, "utf8");
@@ -149,7 +152,6 @@ export function cryptCases(w: World): void {
         await a.sql("item", `select pg_drop_replication_slot('${slot}')`);
       }
     });
-    notBuilt("TC-CRYPT-002", "backups, restore and erasure are not built (slices 4 and 5)");
     notBuilt("TC-CRYPT-003", "backups, restore and erasure are not built (slices 4 and 5)");
     notBuilt("TC-CRYPT-004", "backups, restore and erasure are not built (slices 4 and 5)");
     notBuilt("TC-CRYPT-005", "backups, restore and erasure are not built (slices 4 and 5)");
@@ -326,6 +328,97 @@ export function cryptCases(w: World): void {
       const back = await w.callWith((w.forget(), await w.token("carol", "claude")), "brain_get", { item_id: w.id("F1") });
       expect(back.isError, `after the provider returns and the next refresh, get F1 succeeds (${back.text})`).toBe(false);
     });
+    it("TC-CRYPT-028 a person record that fails to open hides only the display name", { timeout: 600_000 }, async () => {
+      // REQ-AUTHZ-043, REQ-PROV-009, REQ-CRYPT-002. This server's alert period P is one hour, aligned to the hour.
+      const a = w.adapter;
+      const D = dirSupport(w);
+      const HOUR = 3_600_000;
+      const [alice, bob] = [await w.handle("alice"), await w.handle("bob")];
+      const names = { [alice]: "CANARY-NAME-Alice Shown", [bob]: "CANARY-NAME-Bob Shown" };
+      const bare = { id: alice, type: "user" };
+      const start = a.serverNow();
+      const writer = (r: ToolResult): unknown => ((r.structured as { item: WireItem }).item.provenance as { writer: unknown }).writer;
+      const f1 = (): Promise<ToolResult> => getItem(w, "hana", "claude", w.id("F1"));
+      const hidden = (r: ToolResult, label: string): void => {
+        expect(r.isError, `${label}: ${r.text.slice(0, 200)}`).toBe(false);
+        expect(r.text, `${label}: the title and the content`).toContain(canaryBody("F1"));
+        for (const n of [...Object.values(names), "pseudonymised"]) expect(r.text, label).not.toContain(n);
+      };
+      /** The alerts raised about alice's record (one row per subject with its count); one is stored after the answer, so a count that is still short is read again. */
+      const alertsOfAlice = async (atLeast: number): Promise<{ count: number; text: string }> => {
+        for (let i = 0; ; i++) {
+          const rows = (await alertRowLines(a)).map((l) => JSON.parse(l) as Record<string, unknown>).filter((r) => r["subject"] === alice);
+          const count = rows.reduce((n, r) => n + Number(r["occurrences"]), 0);
+          if (count >= atLeast || i >= 20) return { count, text: JSON.stringify(rows) };
+          await new Promise((r) => setTimeout(r, 250));
+        }
+      };
+      const dave = await a.admin.fresh("dave");
+      for (const [handle, name] of Object.entries(names)) expect(outcomeOf((await a.admin.setDisplayName(dave, handle, name)).out), "dave sets a display name").toBe("ok");
+      const copy = await D.copyRow(alice);
+      const bobCopy = await D.copyRow(bob);
+      try {
+        expect(writer(await f1()), "control: F1 shows alice's display name").toEqual({ ...bare, display_name: names[alice] });
+        const runs: [label: string, damage: () => Promise<unknown>][] = [
+          ["(a) one byte changed", () => D.flipByte(alice)],
+          ["(b) bob's record", () => a.sql("item", `update account_records r set person_key_version = b.person_key_version, generation = b.generation, sealed = b.sealed from ${bobCopy} b where r.person_handle = '${alice}'`)],
+          ["(d) no record", () => D.deleteRow(alice)],
+        ];
+        for (const [i, [label, damage]] of runs.entries()) {
+          // Each run has two periods of its own: it starts a minute into an hour no earlier run used.
+          const first = (Math.floor(start.getTime() / HOUR) + 1 + 2 * i) * HOUR + 60_000;
+          await a.setClock(new Date(first));
+          w.forget();
+          const before = (await alertsOfAlice(0)).count;
+          await damage();
+          try {
+            for (let n = 0; n < 10; n++) {
+              const r = await f1();
+              hidden(r, `${label}, get ${n + 1}`);
+              expect(writer(r), `${label}, get ${n + 1}: the bare reference`).toEqual(bare);
+            }
+            const s = await search(w, "hana", "claude", canaryBody("F1"));
+            hidden(s, `${label}, search`);
+            const found = (s.structured as { results: WireItem[] }).results.find((x) => x.id === w.id("F1"));
+            expect((found?.provenance as { writer: unknown } | undefined)?.writer, `${label}, search: the bare reference`).toEqual(bare);
+            const one = await alertsOfAlice(before + 1);
+            expect(one.count - before, `${label}: one alert in the first period`).toBe(1);
+            await a.setClock(new Date(first + HOUR));
+            w.forget();
+            const again = await f1();
+            hidden(again, `${label}, the next period`);
+            const two = await alertsOfAlice(before + 2);
+            expect(two.count - before, `${label}: and one in the next`).toBe(2);
+            expect(two.text, `${label}: no alert carries content`).not.toMatch(/CANARY/);
+          } finally {
+            await D.putBack(alice, copy);
+          }
+          expect(writer(await f1()), `${label}: the record is back`).toEqual({ ...bare, display_name: names[alice] });
+        }
+        // (c) The key provider away beyond the bound (15 minutes): `unavailable`, not F1 without a name.
+        const long = await w.longToken("hana", "claude", 930);
+        await a.fault({ target: "key_provider", mode: "error" });
+        try {
+          await a.setClock(new Date(a.serverNow().getTime() + 16 * 60_000));
+          const away = await w.callWith(long, "brain_get", { item_id: w.id("F1") });
+          expect(w.code(away) === "unavailable" || away.http === 503, `(c): HTTP ${away.http}: ${away.text.slice(0, 200)}`).toBe(true);
+          expectNoCanary([away.text], ["F1"], [w.id("F1")]);
+        } finally {
+          // The key service serves again at its next refresh: move the clock past it before anything else.
+          await a.clearFaults();
+          await a.setClock(new Date(a.serverNow().getTime() + 16 * 60_000));
+          w.forget();
+        }
+        expect(writer(await f1()), "(c): the provider is back, and the name with it").toEqual({ ...bare, display_name: names[alice] });
+      } finally {
+        await a.setClock(start);
+        w.forget();
+        const b = await a.admin.fresh("dave");
+        for (const handle of [alice, bob]) await a.admin.removeDisplayName(b, handle);
+        await D.dropCopy(copy);
+        await D.dropCopy(bobCopy);
+      }
+    });
     notBuilt("TC-CRYPT-009", "KEK disable and rotation are not built (REQ-CRYPT-041; the local provider has no rotation in 2a)");
     notBuilt("TC-CRYPT-010", "KEK disable and rotation are not built (REQ-CRYPT-041; the local provider has no rotation in 2a)");
 
@@ -404,7 +497,17 @@ export function cryptCases(w: World): void {
       expectNoHits("database log", logs.database, forbidden);
       expect(d.keyring.length, "control: the keyring dump holds the org key record").toBeGreaterThan(500);
     });
-    notBuilt("TC-CRYPT-016 backups", "backups are not built (slice 4)");
+    it("TC-CRYPT-016 backups", { timeout: 300_000 }, async () => {
+      // REQ-CRYPT-031, 063. Both files of `witan backup`: as they are on disk, opened with the backup key, and as the SQL the opened dump holds uncompressed.
+      const { forbidden } = keyFileSecrets(kekFile("WITAN_CONFORMANCE_KEK_FILE"));
+      const b = await w.adapter.backup();
+      for (const [name, f] of [["item store backup", b.items], ["keyring backup", b.keyring]] as const) {
+        expectNoHits(`${name}, sealed`, f.sealed, forbidden);
+        expectNoHits(`${name}, opened`, f.dump, forbidden);
+        expectNoHits(`${name}, as SQL`, f.sql, forbidden);
+      }
+      expect(b.keyring.sql.length, "control: the keyring backup holds the org key record").toBeGreaterThan(500);
+    });
 
     it("TC-CRYPT-017 read log expires; observed sources persist (expiry)", { timeout: 600_000 }, async () => {
       // REQ-CRYPT-010, 016, 118, 126, REQ-SEC-035. W is 8 hours; the clock advances past W plus one hour. The grep looks only at the
@@ -442,7 +545,33 @@ export function cryptCases(w: World): void {
         w.forget();
       }
     });
-    notBuilt("TC-CRYPT-017 backup", "backups are not built (slice 4)");
+    it("TC-CRYPT-017 backup", { timeout: 600_000 }, async () => {
+      // REQ-CRYPT-010, 016, 118, REQ-SEC-035. The documented backup holds no read log, before the entry expires or after, and still holds the proposal's observed source.
+      await w.adapter.setReadLogWindow(8 * 3600);
+      const sa1 = w.items["SA1"]!.versionId;
+      expect((await getItem(w, "bob", "claude", w.id("SA1"))).isError).toBe(false);
+      const marker = `w17b${randomBytes(5).toString("hex")}`;
+      const proposal = await w.call("bob", "claude", "brain_remember", { title: marker, content: `${marker} body.`, target_scope_id: w.scope("S-sales") });
+      expect(proposal.isError, proposal.text).toBe(false);
+      const version = String((await w.adapter.inspect(itemIdOf(proposal))).fields["version_id"] ?? "");
+      expect(version, "control: the proposal's version ID is known").not.toBe("");
+      const check = async (when: string): Promise<void> => {
+        const { sql } = (await w.adapter.backup()).items;
+        expect(sql, `${when}: no read log table and no read log data`).not.toMatch(/^(COPY|INSERT INTO|CREATE TABLE) "?readlog"?\./m);
+        const observed = sql.split("\n").filter((l) => l.includes(version) && l.includes(sa1) && l.split("\t").includes("observed"));
+        expect(observed, `${when}: the backup lists SA1 as an observed source of the proposal`).toHaveLength(1);
+      };
+      expect((await w.adapter.inspect(sa1)).stores.read_log_entries, "control: the live read log holds the entry").toBeGreaterThan(0);
+      await check("before expiry");
+      await w.adapter.setClock(new Date(Math.max(Date.now(), w.adapter.serverNow().getTime()) + 9 * 3600_000 + 5 * 60_000));
+      try {
+        expect((await w.adapter.inspect(sa1)).stores.read_log_entries, "after expiry the inspection hook reports no entry").toBe(0);
+        await check("after expiry");
+      } finally {
+        await w.adapter.setClock(new Date());
+        w.forget();
+      }
+    });
     notBuilt("TC-CRYPT-017 rollback", "rolling back SA1 moves the proposal to withheld; rollback is not built (slice 5)");
 
     it("TC-CRYPT-017 crash run: a crash loses no read", { timeout: 600_000 }, async () => {
@@ -528,10 +657,8 @@ export function cryptCases(w: World): void {
       }
     });
 
-    it("TC-CRYPT-027 no signing private key in plaintext at rest", { timeout: 300_000 }, async () => {
-      // REQ-CRYPT-123, 031, REQ-SEC-007. The fixture session ran; rotation is not built (see the qualifier below).
-      const mark = await w.adapter.markLogs();
-      await search(w, "alice", "claude", canaryBody("F1"));
+    /** TC-CRYPT-027: no dump, physical copy or log written since `mark` holds a private key in any of the patterns of the case. */
+    const noPrivateKeyAtRest = async (mark: LogMark): Promise<void> => {
       const d = await w.adapter.dumps({ physical: true });
       const logs = await w.adapter.logs(mark);
       const der = ["020100301306072a8648ce3d020106082a8648ce3d030107", "020100300506032b6570", "a00a06082a8648ce3d030107"].map((h) => Buffer.from(h, "hex"));
@@ -545,11 +672,34 @@ export function cryptCases(w: World): void {
       }
       expectNoHits("server log", logs.server, [...der, ...labels]);
       expectNoHits("database log", logs.database, [...der, ...labels]);
-      // Control: the public JWK Set is served, so the case is looking at a deployment that signs.
+    };
+    const jwks = async (): Promise<{ kid: string }[]> => {
       const meta = (await (await w.adapter.request("/.well-known/oauth-authorization-server")).json()) as { jwks_uri: string };
-      expect((await fetch(meta.jwks_uri)).status).toBe(200);
+      const res = await fetch(meta.jwks_uri);
+      expect(res.status).toBe(200);
+      return ((await res.json()) as { keys: { kid: string }[] }).keys;
+    };
+
+    it("TC-CRYPT-027 no signing private key in plaintext at rest", { timeout: 300_000 }, async () => {
+      // REQ-CRYPT-123, 031, REQ-SEC-007. The fixture session ran; the run after a rotation follows.
+      const mark = await w.adapter.markLogs();
+      await search(w, "alice", "claude", canaryBody("F1"));
+      await noPrivateKeyAtRest(mark);
+      // Control: the public JWK Set is served, so the case is looking at a deployment that signs.
+      expect((await jwks()).length).toBeGreaterThan(0);
     });
-    notBuilt("TC-CRYPT-028", "person records with display names are not built (REQ-PROV-009, the sealed directory, slice 2c)");
+    it("TC-CRYPT-027 rotation", { timeout: 300_000 }, async () => {
+      // REQ-SEC-067: one rotation through the setup CLI, so the dumps hold a retired key's record as well as the current one's.
+      const before = (await jwks()).map((k) => k.kid);
+      const mark = await w.adapter.markLogs();
+      const r = await w.adapter.operator("witan", ["keys", "rotate", "--reason", "precaution"]);
+      expect(r.code, `${r.stdout}${r.stderr}`).toBe(0);
+      // Control: the server has read the new key and serves it next to the retired one.
+      await expect.poll(async () => (await jwks()).filter((k) => !before.includes(k.kid)).length, { timeout: 15_000 }).toBe(1);
+      expect((await jwks()).map((k) => k.kid), "the retired key is still in the set").toEqual(expect.arrayContaining(before));
+      await search(w, "alice", "claude", canaryBody("F1"));
+      await noPrivateKeyAtRest(mark);
+    });
     notBuilt("TC-CRYPT-008 clock step run", "needs control of the server host's real-time clock with the monotonic clock left running (libfaketime with FAKETIME_DONT_FAKE_MONOTONIC=1, or a virtual machine); the test seam moves only the server's own clock and a container cannot set the real-time clock; the key bound's monotonic age is covered by a server test (f72d2ef)");
     notBuilt("TC-CRYPT-030 (e)", "needs storage access that deletes and restores an item row (with a copy) during a write pause, and a way to trigger one sweep pass; not built in 2a");
     notBuilt("TC-CRYPT-030 (f)", "needs a server restart with the read log store removed and an item row deleted with storage access, and a way to trigger one sweep pass; not built in 2a");
@@ -558,6 +708,5 @@ export function cryptCases(w: World): void {
     notBuilt("TC-CRYPT-030 (b)", "needs a seam or storage route that deletes and restores item rows (with a copy) and the server's documented per-pass bound N; not built in 2a");
     notBuilt("TC-CRYPT-030 (c)", "needs a seam or storage route that deletes one item row and puts it back, and a way to run one sweep pass on the moved clock; not built in 2a");
     notBuilt("TC-CRYPT-029", "backups and the documented restore are not built (slice 4)");
-    notBuilt("TC-CRYPT-027 rotation", "signing-key rotation (REQ-SEC-067) is not built; the case runs after one rotation when it is");
   });
 }

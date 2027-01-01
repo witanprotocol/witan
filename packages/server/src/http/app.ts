@@ -10,6 +10,7 @@ import { KeyServiceUnavailable, type KeyService } from "../crypto/key-service.js
 import type { Directory, PersonHandle } from "../directory/types.js";
 import { systemClock, type Clock } from "../clock.js";
 import { mountMcp } from "../mcp/endpoint.js";
+import { ToolCallLimiter } from "../mcp/limits.js";
 import { registerAuthorize } from "../oauth/authorize.js";
 import type { CimdDeps } from "../oauth/cimd.js";
 import { registerMetadata } from "../oauth/metadata.js";
@@ -34,6 +35,7 @@ import { registerAssets } from "../web/assets.js";
 import { failurePage, notFoundPage } from "../web/layout.js";
 import { HUMAN_PAGES } from "../web/pages.js";
 import { registerApprovals } from "../web/approval.js";
+import { registerBrain } from "../web/brain.js";
 import { registerDeclassifications } from "../web/declassify.js";
 import { isPrivilegedAccount } from "../accounts/hold.js";
 import { isOrgAdmin } from "../directory/admin.js";
@@ -76,6 +78,8 @@ export interface AppDeps {
   cimd?: CimdDeps;
   /** The three tools. Without it /mcp serves an empty tool list (the slice 1 tests of the OAuth layer). */
   tools?: ToolDeps;
+  /** The limit on tool calls, with the counts of the last run. Absent (tests): one built here from `cfg`, in memory only. */
+  toolLimiter?: ToolCallLimiter;
   /** The sealed person records (Task 6): present whenever the server has keys. Without it a sign-in is password only (slice 1 route tests). */
   accounts?: AccountRecordStore;
   /** A guard to use instead of the one built from `keys` and `throttle`; only tests pass one (to hold a verification at a named point). */
@@ -177,7 +181,7 @@ export function buildApp(deps: AppDeps): FastifyInstance {
       const notices = new Notices(pool, clock);
       registerAssets(scope);
       // The band of the signed-in pages (layout.ts): the name, and whether Approvals and Administration are offered.
-      if (deps.accounts) registerShellSource(scope, { accounts: deps.accounts, isPrivileged: (h) => isPrivilegedAccount(pool, h), isAdmin: (h) => isOrgAdmin(pool, h) });
+      if (deps.accounts) registerShellSource(scope, { accounts: deps.accounts, isPrivileged: (h) => isPrivilegedAccount(pool, h), isAdmin: (h) => isOrgAdmin(pool, h), brain: Boolean(throttle && deps.tools && deps.audit) });
       const accountsForNotices = deps.accounts;
       registerNotices(scope, {
         cfg,
@@ -221,6 +225,7 @@ export function buildApp(deps: AppDeps): FastifyInstance {
       registerAdmin(scope, { cfg, sessions, clock, services: adminServices, ...(setup ? { setup } : {}), ...(throttle ? { isTrusted: throttle.isTrusted } : {}) });
       const attempts = new SigninAttempts(pool, clock);
       if (throttle && deps.accounts && deps.tools && deps.audit) registerApprovals(scope, { cfg, sessions, accounts: deps.accounts, guard: throttle.guard, clock, tools: deps.tools, audit: deps.audit, ...(deps.log ? { log: deps.log } : {}) });
+      if (throttle && deps.accounts && deps.tools && deps.audit) registerBrain(scope, { sessions, clock, tools: deps.tools, publicBaseUrl: cfg.publicBaseUrl, ...(deps.log ? { log: deps.log } : {}) });
       if (throttle && deps.accounts && deps.tools && deps.audit) registerDeclassifications(scope, { cfg, sessions, accounts: deps.accounts, guard: throttle.guard, clock, tools: deps.tools, audit: deps.audit, ...(deps.log ? { log: deps.log } : {}) });
       if (throttle && deps.accounts) registerStepup(scope, { cfg, sessions, guard: throttle.guard, accounts: deps.accounts, clock });
       const enrol = deps.accounts && deps.audit ? { store: deps.accounts, sessions, audit: deps.audit, clock, ...(deps.firstBindingHoldMs !== undefined ? { firstBindingHoldMs: deps.firstBindingHoldMs } : {}), ...(deps.keys ? { orgName: () => readOrgName(deps.keys as KeyService, pool) } : {}) } : undefined;
@@ -252,7 +257,7 @@ export function buildApp(deps: AppDeps): FastifyInstance {
       registerMetadata(scope, cfg, tokens);
       registerAuthorize(scope, { cfg, pool, clock, sessions, notices, ...(deps.accounts ? { accounts: deps.accounts } : {}), ...(deps.cimd ? { cimd: deps.cimd } : {}) , ...(deps.audit ? { audit: deps.audit } : {}) });
       registerToken(scope, { cfg, pool, clock, directory, tokens, store, ...(deps.cimd ? { cimd: deps.cimd } : {}), ...(deps.audit ? { audit: deps.audit } : {}) });
-      mountMcp(scope, { cfg, tokens, directory, store, ...(deps.tools ? { tools: deps.tools } : {}) });
+      mountMcp(scope, { cfg, tokens, directory, store, limiter: deps.toolLimiter ?? new ToolCallLimiter({ clock, limits: cfg.toolLimits }), ...(deps.tools ? { tools: deps.tools } : {}) });
     });
   }
   return app;

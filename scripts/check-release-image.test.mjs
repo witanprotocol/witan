@@ -78,6 +78,8 @@ test("every fault and setting name the script forbids still exists in the seam's
 test("the script probes once per configuration source and checks the sign-in notice", () => {
   assert.match(script, /boot_app environment\nprobe_seam environment/);
   assert.match(script, /boot_app flag\nprobe_seam flag/);
+  // The authorization request on the harness host is sent for each source too: a listener left untouched proves nothing without it.
+  for (const source of ["environment", "flag"]) assert.match(script, new RegExp(`^probe_harness ${source}$`, "m"));
   assert.match(script, /grep -qi 'test build'/);
 });
 

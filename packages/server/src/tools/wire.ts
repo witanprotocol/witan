@@ -10,6 +10,8 @@ import type { Successor, VersionMeta } from "../items/store.js";
 export interface WirePrincipal {
   id: string;
   type: "user";
+  /** From the person's sealed record (REQ-PRIN-026, REQ-PROV-009); filled by `withNames`, absent when there is none or the record does not open. */
+  display_name?: string;
 }
 export interface WireScope {
   id: string;
@@ -52,8 +54,10 @@ export const WIRE_STATUSES: ReadonlySet<string> = new Set(["private", "pending",
 export interface WireInput {
   meta: VersionMeta;
   body: ItemBody;
-  /** The person the result is for. A `pending` version names its target scope to its writer only (REQ-ITEM-013). */
+  /** The person the result is for. */
   viewer: string;
+  /** The places that person is in now. A `pending` version names no other target scope (REQ-ITEM-013). */
+  memberScopes: ReadonlySet<string>;
   /** Opened names of the group and org scopes this item refers to; a name that failed to open is `undefined` (an integrity failure). */
   scopeNames: ReadonlyMap<string, string | undefined>;
   /** The versions the caller may see now, as the enforcement point decided; every version a link points at is looked up here (REQ-RET-007). */
@@ -104,9 +108,9 @@ export function toWireItem(i: WireInput): WireItem | null {
   const scope = scopeRef(m.scopeId, m.scopeKind, i.scopeNames);
   if (!scope) return null;
   let targetScope: WireScope | undefined;
-  // A pending version is seen only by its writer and by the stewards of its target (row-level security), so the target is shown to every viewer of one:
-  // REQ-ITEM-012 makes it required, and the output schema refuses a pending item without it.
-  if (m.status === "pending" && m.targetScopeId !== null && m.targetScopeKind !== null) {
+  // A pending version is seen only by its writer and by the stewards of its target (row-level security). A steward is a member of it; a writer may have left
+  // it since, and is then not told its name (REQ-ITEM-013) until they are a member again.
+  if (m.status === "pending" && m.targetScopeId !== null && m.targetScopeKind !== null && i.memberScopes.has(m.targetScopeId)) {
     const t = scopeRef(m.targetScopeId, m.targetScopeKind, i.scopeNames);
     if (!t) return null;
     targetScope = t;
@@ -154,7 +158,7 @@ export function toWireItem(i: WireInput): WireItem | null {
     agent_written: m.agentWritten,
     trust_level: m.trustLevel,
     provenance: {
-      // The handle only: no display name is resolved for a built-in account (an account name is not a display name, REQ-PROV-009, ruling #129).
+      // The handle only: `withNames` adds the display name once the request has given its connection back. Never the account name (REQ-PROV-009, ruling #129).
       writer: { id: m.writerHandle, type: "user" },
       agent,
       created_at: m.createdAt.toISOString(),

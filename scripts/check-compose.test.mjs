@@ -22,6 +22,16 @@ test("the database volume mounts at /var/lib/postgresql (the Postgres 18 image l
   assert.match(db, /^\s+- witan-db:\/var\/lib\/postgresql$/m);
 });
 
+test("the database has an init process, so a stopped health check cannot make PostgreSQL restart (#200)", () => {
+  const db = compose.split(/\n {2}db:\n/)[1].split(/\n {2}[\w-]+:\n/)[0];
+  assert.match(db, /^ {4}init: true$/m);
+});
+
+test("the database is asked over TCP, so its first setup does not count as healthy (#203)", () => {
+  const db = compose.split(/\n {2}db:\n/)[1].split(/\n {2}[\w-]+:\n/)[0];
+  assert.match(db, /"pg_isready -h 127\.0\.0\.1 /);
+});
+
 test("the Postgres image is pinned once, in compose.yaml, which Dependabot tracks", async () => {
   const { readdirSync } = await import("node:fs");
   const root = fileURLToPath(new URL("..", import.meta.url));
@@ -33,6 +43,15 @@ test("the Postgres image is pinned once, in compose.yaml, which Dependabot track
     assert.doesNotMatch(readFileSync(`${root}${f}`, "utf8"), /pgvector\/pgvector:\d/, `${f} must read the image from compose.yaml`);
   }
   assert.match(compose, /^\s+image: pgvector\/pgvector:\d[^\s]*$/m);
+});
+
+// `pg_dump` refuses a server newer than itself, so the image's tools and the database move together (Dependabot groups both files).
+test("the image takes its PostgreSQL tools from the same pgvector release and major version as the database", () => {
+  const dockerfile = readFileSync(fileURLToPath(new URL("../packages/server/Dockerfile", import.meta.url)), "utf8");
+  const db = /^\s+image: (pgvector\/pgvector:\S+)$/m.exec(compose)[1];
+  assert.equal(/^FROM (pgvector\/pgvector:\S+) AS pgtools$/m.exec(dockerfile)?.[1], `${db}-trixie`);
+  const major = /-pg(\d+)$/.exec(db)[1];
+  assert.deepEqual([...new Set([...dockerfile.matchAll(/postgresql(?:\/|-client-)(\d+)/g)].map((m) => m[1]))], [major]);
 });
 
 test("the app service has a health check on /healthz, so `up --wait` means ready (fix round 3, item 6)", () => {
@@ -52,6 +71,25 @@ test("every `up` in the persistence script waits for healthy services before set
 });
 
 const service = (name) => compose.split(new RegExp(`\\n {2}${name}:\\n`))[1].split(/\n {2}[\w-]+:\n/)[0];
+
+test("only the backup service reaches the backup folder: it is outside the database volume, ignored by git, and not started by `up`", () => {
+  const backup = service("backup");
+  assert.match(backup, /^\s+- \$\{WITAN_BACKUPS_DIR:-\.\/backups\}:\/backups$/m);
+  assert.match(backup, /^\s+- \$\{WITAN_SECRETS_DIR:-\.\/secrets\}:\/run\/secrets:ro$/m);
+  assert.match(backup, /^\s+profiles: \["backup"\]$/m);
+  assert.doesNotMatch(backup, /^\s+(ports|depends_on):$/m, "no port, and it runs with everything else down");
+  assert.match(backup, /^\s+image: \$\{COMPOSE_PROJECT_NAME\}-witan$/m, "the image Compose builds for the witan service, so both are the same release");
+  assert.doesNotMatch(service("witan"), /^\s+image:/m);
+  for (const name of ["db", "kek-init", "witan"]) assert.doesNotMatch(service(name), /\/backups|WITAN_BACKUP_RECIPIENT/, name);
+  assert.match(readFileSync(fileURLToPath(new URL("../.gitignore", import.meta.url)), "utf8"), /^deploy\/compose\/backups\/$/m);
+});
+
+test("a check script that ends with `down -v` takes its project name from nowhere else", () => {
+  for (const f of ["persistence", "keys", "backup"]) {
+    const script = readFileSync(fileURLToPath(new URL(`check-compose-${f}.sh`, import.meta.url)), "utf8");
+    assert.match(script, /^export COMPOSE_PROJECT_NAME="witan-[a-z]+-check"$/m, f);
+  }
+});
 
 test("kek-init is a one-shot with the narrowest rights that can create the file (ruling #133)", () => {
   const init = service("kek-init");

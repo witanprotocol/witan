@@ -180,7 +180,8 @@ export class Browser {
     const res = await harnessFetch(url, {
       method,
       redirect: "manual",
-      headers: { ...this.extraHeaders, ...(cookie ? { cookie } : {}), ...init.headers },
+      // What a browser says of a person who follows a link of the server's own pages: the approval queue opens for nothing else (REQ-WRT-029 item 7).
+      headers: { "sec-fetch-site": "same-origin", ...this.extraHeaders, ...(cookie ? { cookie } : {}), ...init.headers },
       ...(init.body === undefined ? {} : { body: init.body }),
     });
     this.jar.absorb(res);

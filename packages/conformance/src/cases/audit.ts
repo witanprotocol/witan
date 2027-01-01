@@ -9,7 +9,7 @@ import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { DEFAULT_CLIENT, type AuditHead, type AuditRecordOut, type AuditVerify, type ServerAdapter } from "../adapter.js";
 import { canary, FIXTURE_DIRECTORY } from "../fixture.js";
 import { grep } from "../grep.js";
-import { notBuilt } from "./support.js";
+import { newAlerts, notBuilt } from "./support.js";
 import type { World } from "./world.js";
 
 const ADMIN = "dave";
@@ -297,7 +297,7 @@ export function auditCases(a: ServerAdapter, w: World): void {
           expect(await floorSeq()).toBe(o.floor);
         };
         const alertAndRestoreHint = async (since: string): Promise<void> => {
-          const alerts = Number((await sqlItem("select coalesce(sum(occurrences), 0) from integrity_alerts")).trim());
+          const alerts = await newAlerts(async () => Number((await sqlItem("select coalesce(sum(occurrences), 0) from integrity_alerts")).trim()), (n) => n > 0);
           expect(alerts, "the integrity alert is raised").toBeGreaterThan(0);
           const logs = (await a.logs(since)).server;
           expect(logs, "the log line names a restore as the way back").toMatch(/restore/i);
@@ -553,7 +553,7 @@ export function auditCases(a: ServerAdapter, w: World): void {
         const ids = exported.records.flatMap((r) => [String(r["action_id"]), String(r["mac"])]);
         expect(grep(Buffer.from(responses.join("\n")), ids), "the MCP responses").toEqual([]);
       });
-      notBuilt("TC-AUD-004 other actions", "TC-LEAK-052, TC-AUTH-035, 044 and 046 and TC-LEAK-081 are not built (slices 3 to 5); the audited actions of the cases that are built are read where those cases run (factor-audit.ts for the factor actions and the recovery, TC-LEAK-032 for the declassification reject), and the restore and the observation window change are audited here");
+      notBuilt("TC-AUD-004 other actions", "TC-LEAK-052, TC-AUTH-044 and 046 and TC-LEAK-081 are not built (slices 3 to 5); the audited actions of the cases that are built are read where those cases run (factor-audit.ts for the factor actions and the recovery, TC-LEAK-032 for the declassification reject), and the restore and the observation window change are audited here");
     });
 
     describe("TC-AUD-005 a restore is marked and the restored chain verifies", () => {

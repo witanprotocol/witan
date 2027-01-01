@@ -20,7 +20,7 @@ import { createResumeLoop } from "./audit/resume-loop.js";
 import { createScheduledVerifier, type ScheduledVerifier } from "./audit/scheduled-verify.js";
 import { createSessions, type Sessions } from "./auth/sessions.js";
 import type { Clock } from "./clock.js";
-import { loadConfig, type Config } from "./config.js";
+import { loadConfig, type Config, type ToolLimits } from "./config.js";
 import { StartupRefusal, refuseDebugOptions, unlockKeys, type KeyService } from "./crypto/key-service.js";
 import { runItemMigrations, runKeyringMigrations } from "./db/migrate.js";
 import { createPool, createTransitionPool, serverSupportsTransactionTimeout } from "./db/pool.js";
@@ -44,10 +44,12 @@ import { makeIntegrityReporter } from "./items/integrity.js";
 import type { ThrottleConfig } from "./accounts/waits.js";
 import type { AdminStep } from "./admin/commit.js";
 import { buildApp } from "./http/app.js";
+import { ToolCallLimiter } from "./mcp/limits.js";
 import type { CimdDeps } from "./oauth/cimd.js";
 import type { Embedder } from "./search/embedder.js";
 import { createEmbedder } from "./search/embedder-factory.js";
 import { createProjection, type Projection } from "./search/projection.js";
+import { SearchQueue } from "./search/queue.js";
 import type { ToolDeps } from "./tools/shared.js";
 import { checkBeforeMigrations, directoryGate } from "./upgrade/gate.js";
 
@@ -70,6 +72,7 @@ export interface Server {
   /** The actions that must be completed once begun (REQ-AUD-020 item 5): slice 5 registers its resumers here. */
   inProgress: InProgress;
   readAudit: ServingReadAuditSink;
+  toolLimiter: ToolCallLimiter;
 }
 
 /**
@@ -114,6 +117,8 @@ export async function createServer(
     notice?: string;
     /** Sign-in throttle values: only the test entry point passes any (short waits). The release entry point builds from `cfg.signin` alone. */
     throttle?: ThrottleConfig;
+    /** Tool call limits: only the test entry point passes any (high ones, which a case lowers). The release entry point builds from `cfg.toolLimits` alone. */
+    toolLimits?: ToolLimits;
     /** Test build only: the hold after the first binding, in milliseconds. */
     firstBindingHoldMs?: number;
     /** Registers the resumers of actions in progress before the startup resume runs (slice 5 passes its own; the startup test passes a synthetic one). */
@@ -255,6 +260,7 @@ export async function createServer(
   const readAudit = createReadAuditSink({ pool, ring, keys, clock, onFailure: (e) => log(`read audit: a record could not be written: ${e instanceof PeriodKeyUnusable ? "period_key" : failureClass(e)}`) });
   const tools: ToolDeps = {
     changePool,
+    accounts,
     audit,
     ...(extra.readStep ? { readStep: extra.readStep } : {}),
     transition: { pool: transitionPool, bounds: cfg.transition, report: makeIntegrityReporter({ pool, ring, clock }), ...(extra.transitionStep ? { step: extra.transitionStep } : {}) },
@@ -272,12 +278,16 @@ export async function createServer(
     ring,
     clock,
     embedder,
+    searches: new SearchQueue(),
     labels: cfg.labels,
     ...(projection ? { rebuild: () => projection.ensure() } : {}),
-    alarm: (a) => log(`search: a version was filtered in and then denied (${a.kind}) ${a.versionId}`),
+    alarm: (a) => log(`tools: a version was filtered in and then denied (${a.kind}) ${a.versionId}`),
     log,
   };
   const guard = new Guard({ pool, clock, keys, throttle: extra.throttle ?? cfg.signin, audit, ...(extra.log ? { log: extra.log } : {}), ...(extra.guardStep ? { step: extra.guardStep } : {}) });
+  const toolLimiter = new ToolCallLimiter({ clock, limits: extra.toolLimits ?? cfg.toolLimits, pool, log });
+  await toolLimiter.load();
+  const stopLimiter = toolLimiter.start();
   const app = buildApp({
     cfg,
     pool,
@@ -291,6 +301,7 @@ export async function createServer(
     directory,
     sessions,
     tools,
+    toolLimiter,
     ...(extra.cimd ? { cimd: extra.cimd } : {}),
     ...(extra.notice ? { notice: extra.notice } : {}),
     ...(extra.throttle ? { throttle: extra.throttle } : {}),
@@ -345,11 +356,13 @@ export async function createServer(
   const maintenance = startReadLogMaintenance(pool, extra.log ?? (() => undefined));
   // The read audit's retention (REQ-CRYPT-073, 074), first before the server listens: a restore brings back records and keys that were gone.
   const readAuditMaintenance = await startReadAuditMaintenance({ pool, ring, clock }, (e) => log(`read audit retention failed; will retry: ${failureClass(e)}`));
-  // First rebuild in the background as soon as the server is up; `healthy()` starts another whenever a search finds the index not ready.
+  // An index that is ready and agrees with the item store is kept (#192); any other is rebuilt in the background, now and whenever a search finds it not ready.
   // The model is loaded first, so the projection is compared with the model ID the embedder will really report.
   if (!(await Promise.resolve(embedder.healthy?.() ?? true))) log("search: the embedding provider is not ready; search and writes are unavailable until it is");
-  projection?.ensure();
+  await projection?.start();
   app.addHook("onClose", async () => {
+    stopLimiter();
+    await toolLimiter.flush();
     await servingLock.close();
     clearInterval(timer);
     clearInterval(pickupTimer);
@@ -374,5 +387,5 @@ export async function createServer(
     await transitionPool.end().catch(() => undefined);
     await changePool.end().catch(() => undefined);
   });
-  return { cfg, pool, transitionPool, app, sessions, keys, signer: lazy.signer, projection, embedder, audit, gate, verifier, inProgress, readAudit };
+  return { cfg, pool, transitionPool, app, sessions, keys, signer: lazy.signer, projection, embedder, audit, gate, verifier, inProgress, readAudit, toolLimiter };
 }
