@@ -23,7 +23,7 @@ import { forbiddenPage, notOpenedPage, page, sendHtml, steppedLine } from "./lay
 import { isBackground, isPreload } from "./opened-by.js";
 import { pageOpener } from "./page-open.js";
 import { humanRoute } from "./pages.js";
-import { deletePath, isDeleteRef, oneValue } from "./refs.js";
+import { deletePath, isDeleteRef, notePath, oneValue } from "./refs.js";
 import { shellFor } from "./shell.js";
 import { csrfOk, issueCsrf } from "./signin.js";
 
@@ -190,8 +190,8 @@ ${agentFacts}${label ? html`<dt>Label</dt><dd>${label}</dd>\n` : ""}<dt>Review s
     const days = deps.cfg.erasureBoundDays;
     return html`${markerNote(markers)}<h1>Delete this note?</h1>
 <p class="asked">You are asked to delete this version of a note from <strong>${scope}</strong> for good. This agent asked for the link in your name:</p>
-<dl class="facts"><dt>Asked through</dt>${askedThrough}</dl>
-<p class="doomed">${title}</p>
+<dl class="facts"><dt>Asked through</dt>${askedThrough}
+<dt>The note</dt><dd class="doomed">${title}</dd></dl>
 <section class="notice consequences" aria-labelledby="what-happens">
 <h2 id="what-happens">What happens</h2>
 <p><strong>Nothing is deleted yet.</strong> If you did not want this, close this page.</p>
@@ -207,7 +207,7 @@ ${affectedText(v.affected)}
 <h3>What stays</h3>
 <ul>
 ${earlierStays ? html`<li>An earlier version of this note. People can still read it, but it does not become the current one. If it must go too, ask your AI app to delete that version as well.</li>\n` : ""}<li>Backups made before now can still hold an encrypted copy, and the key to it for up to ${days === 1 ? "1 day" : `${days} days`}.</li>
-<li>Notes written by people who saw only the title of this note. The delete does not hide them. Witan shows this line every time, whether there are any or not.</li>
+<li>Private notes that people wrote with the help of this note: they stay with their writers. Also notes by people who saw only its title and nothing that was built on it. Witan shows this line every time, whether there are any or not.</li>
 <li>Copies outside Witan, for example in a chat with an AI app.</li>
 </ul>
 <p><strong>Witan does not tell anyone.</strong> If people use this note, tell them yourself.</p>
@@ -228,7 +228,7 @@ ${content}
 <input type="hidden" name="seen" value="${v.affected.digest}">
 <button type="submit" class="danger">Delete for good</button>
 </form>
-<a class="cancel" href="/">Keep the note</a>
+<a class="cancel" href="${notePath(v.asked.ref.id)}">Keep the note</a>
 </div>
 </section>
 </div>`;

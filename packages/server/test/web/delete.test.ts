@@ -50,7 +50,7 @@ describe("the delete page", () => {
   const reads = async (person: string) => (await pool().query("select 1 from readlog.entries where person_handle = $1", [person])).rowCount;
   const HIDDEN_LINE = "Shared and waiting notes that you cannot see, and notes built on them, are hidden or go back too, if they were built on this one. Witan shows this line every time, whether there are any or not.";
 
-  const TITLE_LINE = "Notes written by people who saw only the title of this note. The delete does not hide them. Witan shows this line every time, whether there are any or not.";
+  const STAYS_LINE = "Private notes that people wrote with the help of this note: they stay with their writers. Also notes by people who saw only its title and nothing that was built on it. Witan shows this line every time, whether there are any or not.";
 
   it("shows the note, who asked, and what a delete does; the confirm deletes it for good and the link is used up", async () => {
     const v = await shared("The wrong <policy>", { content: "Wrong text", agent: { clientId: "ag-all", level: "A3", name: "Writer app" } });
@@ -62,7 +62,7 @@ describe("the delete page", () => {
     const page = await read(carol, path);
     expect(page.status).toBe(200);
     expect(title(page.body)).toBe("Delete a note");
-    for (const s of ["<h1>Delete this note?</h1>", "The wrong &#60;policy&#62;", "Wrong text", "<dt>Version</dt><dd>Current</dd>", "<dt>Asked through</dt>", "Delete for good</button>", ">Keep the note</a>", "It cannot be undone.</strong> This can take a moment."]) expect(page.body).toContain(s);
+    for (const s of ["<h1>Delete this note?</h1>", "The wrong &#60;policy&#62;", "Wrong text", "<dt>Version</dt><dd>Current</dd>", "<dt>Asked through</dt>", "Delete for good</button>", `href="/brain/notes/${v}">Keep the note</a>`, "It cannot be undone.</strong> This can take a moment."]) expect(page.body).toContain(s);
     expect(box(page.body)).toEqual([
       "Nothing is deleted yet. If you did not want this, close this page.",
       "# Gone for good",
@@ -72,12 +72,12 @@ describe("the delete page", () => {
       HIDDEN_LINE,
       "# What stays",
       "Backups made before now can still hold an encrypted copy, and the key to it for up to 30 days.",
-      TITLE_LINE,
+      STAYS_LINE,
       "Copies outside Witan, for example in a chat with an AI app.",
       "Witan does not tell anyone. If people use this note, tell them yourself.",
     ]);
     // Who asks, and from which place, is said before a word of the note, and every fact before the button (REQ-TOOL-902, REQ-WRT-021).
-    const order = ["You are asked to delete this version of a note from <strong><bdi>", "<dt>Asked through</dt>", "The wrong &#60;policy&#62;", "<dt>Scope</dt>", "<dt>Agent status now</dt>", "<dt>Agent</dt>", '<pre class="content written">Wrong text</pre>', "Delete for good</button>"].map((s) => page.body.indexOf(s));
+    const order = ["You are asked to delete this version of a note from <strong><bdi>", "<dt>Asked through</dt>", "<dt>The note</dt>", "The wrong &#60;policy&#62;", "<dt>Scope</dt>", "<dt>Agent status now</dt>", "<dt>Agent</dt>", '<pre class="content written">Wrong text</pre>', "Delete for good</button>"].map((s) => page.body.indexOf(s));
     expect(order.every((at, i) => at > (order[i - 1] ?? 0)), String(order)).toBe(true);
     // The page is a read: it is recorded before it is sent (REQ-SEC-070 item 5).
     expect((await pool().query("select version_id from readlog.entries where person_handle = $1", [w().carol])).rows).toEqual([{ version_id: v }]);
