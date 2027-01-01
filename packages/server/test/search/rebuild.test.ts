@@ -71,6 +71,15 @@ describe("projection rebuild", () => {
     }
   });
 
+  it("gives every version its own words and its own vector, as they were when it was written", async () => {
+    await seed();
+    const rows = async () => (await e.k.db.pool.query("select version_id, tsv::text as words, embedding::text as vector from search.entries order by 1")).rows as { words: string; vector: string }[];
+    const written = await rows();
+    for (const what of ["words", "vector"] as const) expect(new Set(written.map((r) => r[what])).size, `control: each has its own ${what}`).toBe(3);
+    await e.projection.rebuild();
+    expect(await rows()).toEqual(written);
+  });
+
   it("a rebuild that sees zero rows of an item store that has rows is not ready: the test breaks the indexer's policy, not just the table", async () => {
     await seed();
     await e.k.db.pool.query("alter policy item_versions_indexer_select on item_versions using (false)");

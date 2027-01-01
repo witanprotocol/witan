@@ -137,10 +137,10 @@ export function eraseCases(w: World): void {
         await withdraw(w, "alice", n2);
       });
 
-      it("TC-LEAK-116 run 5: a delete whose readings cannot be recorded changes nothing", { timeout: 180_000 }, async () => {
+      it("TC-LEAK-116 run 5: a delete whose copy of the sources cannot be stored changes nothing", { timeout: 180_000 }, async () => {
         // REQ-SEC-070 item 7, 035 to 037
         const n = await noteOnF1({ readAgain: true });
-        await a.fault({ target: "read_log_write", mode: "error" });
+        await a.fault({ target: "erased_sources_write", mode: "error" });
         expect(w.code(await erase(n.itemId))).toBe("unavailable");
         await a.clearFaults();
         expect(await stateOf(w, n), "N is unchanged").toBe("private");

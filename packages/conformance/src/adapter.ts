@@ -68,7 +68,7 @@ export interface InspectResult {
   sealed: { format: number; algorithm: number; dekId: string; wrapKind: "person" | "shared"; epochOrKeyVersion: number; keyPresent: boolean } | null;
 }
 
-export type FaultTarget = "decision_point" | "directory" | "key_provider" | "embedder" | "read_log_write" | "read_audit_write" | "projection" | "audit_append" | "action_write";
+export type FaultTarget = "decision_point" | "directory" | "key_provider" | "embedder" | "read_log_write" | "read_audit_write" | "erased_sources_write" | "projection" | "audit_append" | "action_write";
 export interface Fault {
   target: FaultTarget;
   /**
@@ -1056,10 +1056,11 @@ export class HttpAdapter implements ServerAdapter {
     // pg_dump 17.6 and later write a random `\restrict <key>` line at the top and a matching `\unrestrict` at the end: the key differs on every run, so two dumps of one state would differ.
     const dump = async (database: string, ...extra: string[]): Promise<Buffer> =>
       Buffer.from((await exec(["pg_dump", "-U", "witan", "-d", database, "--inserts", ...extra])).toString("latin1").replace(/^\\(?:un)?restrict \S+\n/gm, ""), "latin1");
+    const noCopies = "--exclude-table-data=public.erased_sources"; // as `witan backup` (REQ-SEC-070 item 7)
     const out: StoreDumps = {
       itemStore: opts.statistics
-        ? await dump("witan", "--statistics", "--exclude-table-data=search.*", "--exclude-schema=readlog")
-        : await dump("witan", "--exclude-schema=search", "--exclude-schema=readlog"),
+        ? await dump("witan", "--statistics", "--exclude-table-data=search.*", "--exclude-schema=readlog", noCopies)
+        : await dump("witan", "--exclude-schema=search", "--exclude-schema=readlog", noCopies),
       keyring: await dump("witan_keyring"),
       projection: await dump("witan", "--schema=search"),
       readLog: await dump("witan", "--schema=readlog"),

@@ -4,7 +4,7 @@ import { readdirSync } from "node:fs";
 import { runner } from "node-pg-migrate";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { loadConfig } from "../../src/config.js";
-import { readLogStartup, writesPausedUntil } from "../../src/items/read-log.js";
+import { readLogStartup, startPause, writesPausedUntil } from "../../src/items/read-log.js";
 import { runItemMigrations } from "../../src/db/migrate.js";
 import { runtimeConfig } from "../../src/db/roles.js";
 import { makeWorld, type World } from "../helpers/authz.js";
@@ -98,9 +98,11 @@ describe("read log markers, the write pause and the observation window", () => {
         await q("update read_log_state set resume_at = null");
         await setup();
         await q("update read_log_state set resume_at = null");
+        await q("insert into erased_sources (version_id, source_version_id, recorded_scope_id, kind) values ('iv_deleted', 'iv_source', 'sc_x', 'observed')");
         logs.length = 0;
         const before = (await state()).marker;
         await start();
+        expect(await q("select 1 from erased_sources"), "no copy is left for a read log that is gone").toMatchObject({ rowCount: 0 });
         const s = await state();
         expect(s.resume_at?.toISOString()).toBe(new Date(k.clock.now().getTime() + s.window_seconds * 1000).toISOString());
         expect(s.marker).not.toBe(before);
@@ -113,6 +115,22 @@ describe("read log markers, the write pause and the observation window", () => {
         expect(await writesPausedUntil(k.db.app, k.clock)).toEqual(s.resume_at);
       });
     }
+
+    it("starts in a store of an earlier release, which has no such copies", async () => {
+      await q("alter table erased_sources rename to erased_sources_later");
+      try {
+        await q("update read_log_state set resume_at = null");
+        const c = await k.db.pool.connect();
+        try {
+          expect(await startPause(c as never, k.clock, () => undefined, {})).toBeInstanceOf(Date);
+        } finally {
+          c.release();
+        }
+        expect((await state()).resume_at).not.toBeNull();
+      } finally {
+        await q("alter table erased_sources_later rename to erased_sources");
+      }
+    });
 
     it("a pause that starts while another is in force never sets an earlier resume time, and a longer window sets a later one", async () => {
       const far = new Date(k.clock.now().getTime() + 20 * 3600 * 1000);

@@ -211,7 +211,7 @@ docker compose exec -T witan witan read-audit --from 2026-12-01T00:00:00Z --to 2
 
 - Someone who can change the database can delete rows, and nothing shows it.
 - "Not when on that day" holds for a dump. A copy of the database files with the write-ahead log also holds commit times, so it can show the time.
-- The running database also holds the read log of the last observation window, which is not sealed.
+- The running database also holds the read log of the last observation window, which is not sealed, and for a day after a note is deleted which notes and groups it was written from (IDs only).
 
 **A damaged key.** When the key of the current week does not open, the server makes a second one for that week, so reads go on, and the admins get an alert. The records under the damaged key show as `bad_key`. The damaged key is left in place: if you restore it from a keyring backup, they open again.
 
@@ -227,7 +227,7 @@ docker compose exec -T witan witan read-audit --from 2026-12-01T00:00:00Z --to 2
 
 ## Backups
 
-`witan backup` is the backup of a Witan deployment. It writes two files, first the item store and then the keyring, and seals each one to a public key while it is being written, so nothing is on disk in the open. It leaves out the search index and the read log; the server makes both again. **A copy of the whole database volume is not a backup**: it holds the words of every live item and the read log in plain form, both stores in one file, and nothing deletes it in time. Such a copy has one use, as the way back during an upgrade (see "Upgrading from one alpha to the next"). The same goes for a snapshot of the disk or the virtual machine that holds the volume.
+`witan backup` is the backup of a Witan deployment. It writes two files, first the item store and then the keyring, and seals each one to a public key while it is being written, so nothing is on disk in the open. It leaves out the search index and the read log; the server makes both again. It also leaves out what the server keeps for a day about the sources of a deleted note. **A copy of the whole database volume is not a backup**: it holds the words of every live item and the read log in plain form, both stores in one file, and nothing deletes it in time. Such a copy has one use, as the way back during an upgrade (see "Upgrading from one alpha to the next"). The same goes for a snapshot of the disk or the virtual machine that holds the volume.
 
 It runs in its own compose service, `backup`, which is not part of `up`: each run starts a container, does one thing and ends. Only that service can write to the backup folder. The server cannot, so whoever takes over the server cannot delete or replace the backups in it.
 
