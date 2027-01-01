@@ -398,15 +398,24 @@ export function nextPageHref(page: Pg): string | undefined {
   return onward[onward.length - 1]?.href;
 }
 
-/** The visible text of every `<tr>` that has a data cell (the header row is left out). */
-/** The cards of a page (`<div class="block">`), each as its visible text: the alerts page shows one per alert, unseen first (REQ-ADM-051). */
+/** What `html` holds up to the end of the `<div>` it starts inside of. */
+function insideDiv(html: string): string {
+  let depth = 1;
+  for (const m of html.matchAll(/<(\/?)div\b/gi)) {
+    depth += m[1] ? -1 : 1;
+    if (depth === 0) return html.slice(0, m.index);
+  }
+  return html;
+}
+/** The inside of every card of a page (`<div class="block">`), without the text that follows the last one. */
 const cardParts = (page: Pg): string[] =>
   page.html
     .split(/<div class="block">/i)
     .slice(1)
-    .map((part) => part.split(/<h2\b|<\/main>/i)[0] ?? "");
+    .map(insideDiv);
 const cardText = (html: string): string => html.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
 
+/** The cards of a page, each as its visible text: the alerts page shows one per alert, unseen first (REQ-ADM-051). */
 export function cardsOf(page: Pg): string[] {
   return cardParts(page).map(cardText);
 }
@@ -420,6 +429,7 @@ export function alertCardsOf(page: Pg): AlertCard[] {
   return cardParts(page).map((part) => ({ unseenId: hiddenFields(part)["alert"], text: cardText(part.replace(/<form\b[\s\S]*?<\/form>/gi, " ")) }));
 }
 
+/** The visible text of every `<tr>` that has a data cell (the header row is left out). */
 export function rowsOf(page: Pg): string[] {
   const rows: string[] = [];
   for (const m of page.html.matchAll(/<tr\b[^>]*>([\s\S]*?)<\/tr>/gi)) {
