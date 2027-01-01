@@ -187,9 +187,10 @@ check_phase() { # phase name
   total="$(printf '%s\n' "$all" | grep -c . || true)"
   new="$(printf '%s\n' "$all" | tail -n +"$((SEEN + 1))")"
   SEEN="$total"
-  bad="$(printf '%s\n' "$new" | violations "$phase")"
+  # No pipe into a reader that may end before the writer: the writer then dies of SIGPIPE, and pipefail ends the check with 141, without its verdict.
+  bad="$(violations "$phase" <<<"$new")"
   if [ -n "$bad" ]; then
-    echo "$bad" | head -20 >&2
+    head -20 <<<"$bad" >&2
     fail "phase '$phase': traffic other than Postgres, port 3000 and DNS for the database name left the server"
   fi
   # Every allowed DNS question needs its allowed answer, and no answer may be without a question.
@@ -200,7 +201,7 @@ check_phase() { # phase name
   # pipefail the match counts as not found. An assignment of its own also ends the check when the log cannot be read.
   heard="$(docker logs "$PROXY" 2>&1)"
   if [ -n "$heard" ]; then
-    printf '%s\n' "$heard" | head -5 >&2
+    head -5 <<<"$heard" >&2
     fail "phase '$phase': the server contacted the proxy listener"
   fi
   echo "ok: phase '$phase' ($(printf '%s\n' "$new" | grep -c . || true) packets, all allowed)"

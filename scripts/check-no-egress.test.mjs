@@ -100,13 +100,24 @@ const logs = (...lines) => `docker() { ${lines.map((l) => `echo '${l}'; sleep 0.
 
 test("whatever the listener heard fails a phase, and the canary in it fails the run", () => {
   const fn = /^check_phase\(\) \{[\s\S]*?^\}/m.exec(script)?.[0];
-  const stubs = "SEEN=0; CAP=cap; sleep() { command sleep 0.0; }; cap_lines() { :; }; need_capture() { :; }; violations() { :; }; question_re() { echo x; }; answer_re() { echo x; }";
-  const phase = (docker) => bash(`${stubs}\n${docker.replaceAll("sleep", "command sleep")}\n${fn}\ncheck_phase p`);
+  // Every writer is slow here, so a reader that ends early (the stub of `violations`, a `head`) is always gone before its text comes: a pipe between the two
+  // ends the script with 141, which chance decides when both are quick.
+  const slow = 'printf() { command sleep 0.05; builtin printf "$@"; }';
+  const stubs = `SEEN=0; CAP=cap; sleep() { command sleep 0.0; }; cap_lines() { :; }; need_capture() { :; }; violations() { :; }; question_re() { echo x; }; answer_re() { echo x; }; ${slow}`;
+  const phase = (docker, more = "") => bash(`${stubs}; ${more}\n${docker.replaceAll("sleep", "command sleep")}\n${fn}\ncheck_phase p`);
   assert.equal(phase(logs()).status, 0);
   const heard = phase(logs("PROXYCONN", "PROXYLINE CONNECT a:443 HTTP/1.1", "PROXYCONN"));
   assert.equal(heard.status, 1);
   assert.match(heard.stdout, /contacted the proxy listener/);
   assert.notEqual(phase("docker() { return 1; }").status, 0);
+  // A list longer than a pipe holds: the first lines are shown, and the verdict still names the phase.
+  const long = "seq -f 'line %06.0f of a long list' 1 20000";
+  const found = phase(logs(), `violations() { ${long}; }`);
+  assert.deepEqual([found.status, found.stderr.trim().split("\n").length], [1, 20]);
+  assert.match(found.stdout, /^FAIL: phase 'p': traffic other than/);
+  const loud = phase(`docker() { ${long}; }`);
+  assert.deepEqual([loud.status, loud.stderr.trim().split("\n").length], [1, 5]);
+  assert.match(loud.stdout, /^FAIL: phase 'p': the server contacted the proxy listener/);
 
   const canary = /^heard=.*\n.*CANARY.*$/m.exec(script)?.[0];
   assert.equal(bash(`${logs("PROXYCONN")}\n${canary}`).status, 0);
