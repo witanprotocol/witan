@@ -8,7 +8,7 @@ import { randomBytes } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { ADMIN_FORM, nextPageHref, rowsOf } from "../admin-driver.js";
 import { Pg, type Browser } from "../pages.js";
-import { drainQueue, propose, queueOf, shape as wholeAnswer, stepUpAccepted, uniq, versionPage, withdraw } from "./approval-support.js";
+import { drainQueue, propose, queueOf, shape as wholeAnswer, stateOf, stepUpAccepted, uniq, versionPage, withdraw } from "./approval-support.js";
 import { adminSupport } from "./admin-support.js";
 import { fixtureSanity, getItem, randomId } from "./leak.js";
 import { newPageAlerts, notBuilt } from "./support.js";
@@ -272,12 +272,13 @@ export function adminLeakCases(w: World): void {
         const frank = (await acc.pageSession("frank")).browser;
         const c = cursorHref(pages[0] as Pg);
         expect(shape(await frank.get(c)), "frank's use of carol's cursor behaves as an invalid cursor").toBe(shape(await frank.get(garbageCursor(c))));
+        // alice can still withdraw U, while it does not open: it is taken back, and the answer is not_found (REQ-TOOL-121).
+        expect(await stateOf(w, u), "control: U is pending").toBe("pending");
+        expect(w.code(await w.call("alice", "claude", "brain_withdraw", { item_id: u.itemId })), "the withdraw answers not_found").toBe("not_found");
+        expect(await stateOf(w, u), "and U is private again").toBe("private");
       } finally {
         await flip();
       }
-      // alice can still delete U.
-      const del = await w.call("alice", "claude", "brain_delete", { item_id: u.itemId });
-      expect(del.isError, `alice deletes U (${del.text.slice(0, 120)})`).toBe(false);
       await drainQueue(carol);
     });
   });
