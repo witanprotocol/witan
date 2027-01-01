@@ -172,7 +172,7 @@ async function load(args: { items: string; keyring: string | null }, deps: LoadD
 
   await refuseOrdinaryOwner(ownerUrls(cfg));
   const lock = await takeRestoreLock(cfg.databaseUrl);
-  if (!lock) throw new BackupError("a server, a backup or a restore is running on this database; stop it first");
+  if (!lock) throw new BackupError("a server, a backup, `witan maintain` or a restore is running on this database; stop it first, or wait for it");
   try {
     if (!(await isEmpty(cfg.databaseUrl))) {
       throw new BackupError("the item store database is not empty; load a backup only into a new, empty volume. This is also what a load that was stopped half way can leave");
