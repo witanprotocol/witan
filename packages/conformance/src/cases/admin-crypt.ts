@@ -7,14 +7,14 @@
 // upper case, lower case and skeleton of a name are the forms `nameForms` computes (Cass N2). TC-CRYPT-037 (a)'s out-of-band notice is declared not built (REQ-SEC-062 item 4).
 import { randomBytes } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { ADMIN_PATH, outcomeOf } from "../admin-driver.js";
+import { ADMIN_PATH, type AlertCard, outcomeOf } from "../admin-driver.js";
 import { ADMIN_FIXTURE } from "../fixture.js";
 import { grep, nameCanary, nameForms, setupCodeStrings } from "../grep.js";
 import type { Browser, Pg } from "../pages.js";
 import { uniq } from "./approval-support.js";
 import { adminSupport } from "./admin-support.js";
 import { fixtureSanity } from "./leak.js";
-import { lateAlerts, newAlerts, newPageAlerts, notBuilt } from "./support.js";
+import { newAlerts, newPageAlerts, notBuilt } from "./support.js";
 import { canaryBody, type World } from "./world.js";
 
 const CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
@@ -311,15 +311,23 @@ export function adminCryptCases(w: World): void {
       const erin = await D.totpAccount("e37f");
       await S.makeAdmin(await S.fresh("dave"), erin.user);
       try {
-        await damagedF1(async () => {
+        await damagedF1(async ({ version, dek }) => {
           await hanaSearches();
-          const dave0 = await lateAlerts(async () => adm.alertRows(await S.fresh("dave")));
-          expect(dave0.length, "control: dave sees an alert").toBeGreaterThan(0);
+          // F1's own alert, by its ID: the page lists every alert of the run, and their counts, times and order change when the server writes what it counted
+          // in an hour (REQ-CRYPT-130 item 8). Both people sign in first: a sign-in moves the clock, and an occurrence written after the mark is not covered by it.
+          const id = await newAlerts(async () => (await a.sql("item", `select id from integrity_alerts where subject_type = 'item' and operator_ref in (${lit(version)}, ${lit(dek)}) order by last_at desc, id desc limit 1`)).trim(), (got) => got !== "");
+          const db = await S.fresh("dave");
           const eb = await S.fresh(erin.user);
-          const erin0 = await adm.alertRows(eb);
-          await adm.markSeen(eb, 0);
-          expect((await adm.alertRows(await S.fresh(erin.user))).join("|"), "erin's page changed").not.toBe(erin0.join("|"));
-          expect((await adm.alertRows(await S.fresh("dave"))).join("|"), "dave's page did not").toBe(dave0.join("|"));
+          const unseen = async (b: Browser): Promise<AlertCard | undefined> => (await adm.alertCards(b)).find((c) => c.unseenId === id);
+          const seenTexts = async (b: Browser): Promise<string[]> => (await adm.alertCards(b)).filter((c) => c.unseenId === undefined).map((c) => c.text);
+          expect(await unseen(db), "control: dave sees F1's alert, not marked").toBeDefined();
+          const card = await unseen(eb);
+          expect(card, "control: erin sees F1's alert, not marked").toBeDefined();
+          expect(await seenTexts(eb), "control: erin has marked no alert").toEqual([]);
+          await adm.markSeen(eb, id);
+          expect(await unseen(eb), "erin no longer sees it as not seen").toBeUndefined();
+          expect(await seenTexts(eb), "erin sees it as seen, and no other alert").toEqual([card?.text]);
+          expect(await unseen(db), "dave still sees it, not marked").toBeDefined();
         });
       } finally {
         await S.unmakeAdmin("dave", [erin.handle]);
@@ -380,8 +388,10 @@ export function adminCryptCases(w: World): void {
       await D.stopped();
       await setName(flipped);
       await D.started();
+      let twin: string | undefined;
       try {
         const made = await adm.createGroup(await S.fresh("dave"), "G-sales");
+        twin = made.id;
         expect(made.id, `a group named G-sales is created (${made.out.text.slice(0, 160)})`).toBeDefined();
         const page = await (await S.fresh("dave")).get(ADMIN_PATH.groups);
         expect(page.html, "the page lists the damaged group").toContain(gSales);
@@ -393,6 +403,12 @@ export function adminCryptCases(w: World): void {
         await D.stopped();
         await setName(original);
         await D.started();
+        // With both names readable again two groups are called G-sales, and the harness finds a group by its name: cases after this one would change the members of either.
+        if (twin !== undefined) {
+          const d = await S.fresh("dave");
+          await d.submit(await d.get(`${ADMIN_PATH.group(twin)}/delete`), { action: /\/delete$/ });
+          expect(await adm.groupIds(d), "cleanup: the second G-sales is deleted").not.toContain(twin);
+        }
       }
     });
   });

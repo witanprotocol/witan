@@ -170,21 +170,24 @@ export function scriptSafetyCases(w: World, harness: () => HarnessListener | und
     });
   /** The link to the next page of a paged list, as `nextPageHref` finds it for a page of the harness's own browser. */
   const nextOf = (links: { href: string; text: string }[]): string | undefined => links.filter((l) => /[?&]cursor=/.test(l.href) && /older|next/i.test(l.text)).pop()?.href;
+  /** A paged list as the browser renders it, page after page ("Next page") until `done` or there is no next page. */
+  const openPages = async (ctx: BrowserContext, path: string, csps: { csp: string; consent?: boolean }[], done: (read: Shown[]) => boolean): Promise<Shown[]> => {
+    const read = [await open(ctx, path, csps)];
+    for (let i = 0; i < 40; i++) {
+      const next = nextOf((read[read.length - 1] as Shown).links);
+      if (next === undefined || done(read)) break;
+      read.push(await open(ctx, next, csps));
+    }
+    return read;
+  };
   /**
    * The steward's approval queue as the browser renders it, page after page ("Next page") until every marker is listed or there is no next page. The server orders the queue
    * by the time its clock gave each version, and the cases move that clock, so a fresh version is not always on the first page. The text, links, markers and schemes are those
    * of every page read; the counts are the first page's.
    */
   const openQueue = async (ctx: BrowserContext, csps: { csp: string; consent?: boolean }[], markers: string[] = []) => {
-    const first = await open(ctx, QUEUE_NEWEST, csps);
-    const read = [first];
-    for (let i = 0; i < 40; i++) {
-      const last = read[read.length - 1] as typeof first;
-      const next = nextOf(last.links);
-      if (next === undefined || markers.length > 0 && markers.every((m) => read.some((p) => p.text.includes(m)))) break;
-      read.push(await open(ctx, next, csps));
-    }
-    return { ...first, text: read.map((p) => p.text).join("\n"), links: read.flatMap((p) => p.links), ran: read.flatMap((p) => p.ran), schemes: read.flatMap((p) => p.schemes) };
+    const read = await openPages(ctx, QUEUE_NEWEST, csps, (r) => markers.length > 0 && markers.every((m) => r.some((p) => p.text.includes(m))));
+    return { ...(read[0] as Shown), text: read.map((p) => p.text).join("\n"), links: read.flatMap((p) => p.links), ran: read.flatMap((p) => p.ran), schemes: read.flatMap((p) => p.schemes) };
   };
   /** What each context has read of the declassification pages: a lookup opens each of them once. */
   const readOnce = new WeakMap<BrowserContext, Map<string, Promise<Shown>>>();
@@ -570,11 +573,14 @@ export function scriptSafetyCases(w: World, harness: () => HarnessListener | und
       // The search runs in the harness's own browser, whose page session the real browser shares: its address shows the results to both.
       const found = await b.submit(await b.get("/brain"), { action: "/brain/search", field: "q" }, { q: word });
       expect(found.status).toBe(200);
-      const [front, mine, place, results] = (await Promise.all([...lists, found.url.pathname + found.url.search].map((p) => open(ctx, p, csps)))) as [Shown, Shown, Shown, Shown];
+      // Cases before this one leave notes with a later time (they move the clock), so the new notes may stand on a further page of a list.
+      const listed = (path: string, where: Made["where"]): Promise<Shown[]> =>
+        openPages(ctx, path, csps, (read) => made.filter((m) => m.where === where).every((m) => read.some((p) => p.links.some((l) => l.href === `/brain/notes/${m.id}`))));
+      const [front, mine, place, results] = await Promise.all([open(ctx, "/brain", csps), listed("/brain/mine", "private"), listed(`/brain/scopes/${fin}`, "S-fin"), open(ctx, found.url.pathname + found.url.search, csps)]);
       const pages = await Promise.all(made.map((m) => open(ctx, `/brain/notes/${m.id}`, csps)));
-      const linked = (p: Shown, m: Made): string => p.links.find((l) => l.href === `/brain/notes/${m.id}`)?.text ?? "";
+      const linked = (read: readonly Shown[], m: Made): string => read.flatMap((p) => p.links).find((l) => l.href === `/brain/notes/${m.id}`)?.text ?? "";
       for (const m of made) {
-        for (const [label, p] of [["the list", m.where === "private" ? mine : place], ["the search", results]] as const) {
+        for (const [label, p] of [["the list", m.where === "private" ? mine : place], ["the search", [results]]] as const) {
           if (m.name === "invisible") expect(marksIn(linked(p, m)), `${label}: the code point of the ${m.where} title is marked`).toEqual(["U+200B"]);
           else expect(linked(p, m), `${label} shows the ${m.name} title of ${m.where} as text`).toContain(m.title);
         }
@@ -593,12 +599,12 @@ export function scriptSafetyCases(w: World, harness: () => HarnessListener | und
           expect(Number(/holds (\d+) invisible/.exec(one.text)?.[1]), "the page states their number").toBe(marks.length);
         } else expect(one.text.split(LITERAL[m.name]).length - 1, `the literal ${m.name} payload stands in title and content`).toBeGreaterThanOrEqual(2);
       }
-      for (const [i, p] of [front, mine, place].entries()) {
+      for (const [i, read] of [[front], mine, place].entries()) {
         const was = before[i] as Shown;
-        for (const k of ["script", "img", "form", "decision"] as const) expect(p.counts[k], `${lists[i]}: as many ${k} elements as before the notes`).toBe(was.counts[k]);
+        for (const p of read) for (const k of ["script", "img", "form", "decision"] as const) expect(p.counts[k], `${lists[i]}: as many ${k} elements as before the notes`).toBe(was.counts[k]);
       }
       expect([results.counts.img, results.counts.decision], "the results hold no element of a payload").toEqual([0, 0]);
-      for (const p of [front, mine, place, results, ...pages]) expect(p.schemes.every((x) => x === "https:" || x === "http:"), "no link with another scheme").toBe(true);
+      for (const p of [front, ...mine, ...place, results, ...pages]) expect(p.schemes.every((x) => x === "https:" || x === "http:"), "no link with another scheme").toBe(true);
       nothingRan();
       for (const { csp } of csps) expect(cspViolations(csp, {}), `the Content-Security-Policy "${csp}" meets REQ-SEC-078 item 3`).toEqual([]);
       await ctx.close();
