@@ -18,6 +18,7 @@ import type { Browser } from "../pages.js";
 import { confirmOnPage, cspViolations, QUEUE_NEWEST, stepUpAccepted, uniq } from "./approval-support.js";
 import { signedInContext } from "./playwright-support.js";
 import { fixtureSanity, getItem } from "./leak.js";
+import { notBuilt } from "./support.js";
 import type { World } from "./world.js";
 
 const REDIRECT = "https://client.example.test/cb";
@@ -602,6 +603,8 @@ export function scriptSafetyCases(w: World, harness: () => HarnessListener | und
       for (const { csp } of csps) expect(cspViolations(csp, {}), `the Content-Security-Policy "${csp}" meets REQ-SEC-078 item 3`).toEqual([]);
       await ctx.close();
     });
+
+    notBuilt("TC-POIS-056 ask page and set-aside page", "the Brain pages that ask to share a note and set titles aside are not built (REQ-BRAIN-020)");
 
     it("TC-POIS-063 a link shows text and fetches nothing", { timeout: 600_000 }, async () => {
       // REQ-SEC-078; REQ-PROV-006; REQ-BRAIN-017

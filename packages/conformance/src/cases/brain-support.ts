@@ -185,6 +185,8 @@ export function brainSupport(w: World) {
     const of = (k: keyof typeof sources): string[] => sources[k].map((s) => `${s.versionId} ${s.recordedScopeId}`).sort();
     return { observed: of("observed"), all: [...of("declared"), ...of("observed"), ...of("chain"), ...of("request")] };
   };
+  /** How many requests a queue lists. Home leaves the row with their number out for a person who has nothing to decide on. */
+  const waitingIn = (queue: { links: () => Link[] }): number => new Set(queue.links().map((l) => l.href).filter((h) => /^\/(approvals|declassifications)\/[^/?#]+$/.test(h))).size;
   /** The tools, the queue and Home of this person say nothing of the version. */
   const hiddenFrom = async (user: string, p: Proposed, label: string): Promise<void> => {
     expectNxEq(await getItem(w, user, "claude", p.itemId), await getItem(w, user, "claude", randomId()), `${label}: brain_get is NX-EQ`);
@@ -192,10 +194,8 @@ export function brainSupport(w: World) {
     const b = await session(user);
     const queue = await readQueue(b);
     expect(queue.text, `${label}: absent from the queue`).not.toContain(p.marker);
-    const listed = new Set(queue.links().map((l) => l.href).filter((h) => /^\/(approvals|declassifications)\/[^/?#]+$/.test(h)));
-    // Home leaves the row out for a person who has nothing to decide on.
-    expect(numberAt(await home(b), "/approvals") ?? 0, `${label}: and not in the number on Home`).toBe(listed.size);
+    expect(numberAt(await home(b), "/approvals") ?? 0, `${label}: and not in the number on Home`).toBe(waitingIn(queue));
   };
 
-  return { a, acc, sql, rows, session, person, quiet, seed, write, live, home, follow, openPlace, further, seeTitle, note, searchFor, same, nothingAt, numberAt, entries, listedOf, asks, requestsOf, requestPage, sourcesOf, hiddenFrom };
+  return { a, acc, sql, rows, session, person, quiet, seed, write, live, home, follow, openPlace, further, seeTitle, note, searchFor, same, nothingAt, numberAt, waitingIn, entries, listedOf, asks, requestsOf, requestPage, sourcesOf, hiddenFrom };
 }

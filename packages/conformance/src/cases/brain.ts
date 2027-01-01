@@ -12,8 +12,8 @@ import { FIXTURE_DIRECTORY, FIXTURE_SCOPES, canary } from "../fixture.js";
 import { grep } from "../grep.js";
 import type { HarnessListener } from "../harness.js";
 import { Browser, type Pg } from "../pages.js";
-import { confirmDeclass, confirmOnPage, historyOf, queueLists, rejectDeclass, rejectOnPage, stateOf, uniq, versionPage, withdraw, type Proposed } from "./approval-support.js";
-import { between, brainSupport, lit, madeUpWord, mainOf, noteIds, noteLinks, notePath, placePath, whereOf, whole } from "./brain-support.js";
+import { confirmDeclass, confirmOnPage, historyOf, queueLists, readQueue, rejectDeclass, rejectOnPage, stateOf, uniq, versionPage, withdraw, type Proposed } from "./approval-support.js";
+import { between, brainSupport, lit, madeUpWord, mainOf, noteIds, noteLinks, notePath, placePath, randomScopeId, randomVersionId, whereOf, whole } from "./brain-support.js";
 import { fixtureSanity, getItem } from "./leak.js";
 import { signedInContext } from "./playwright-support.js";
 import { notBuilt } from "./support.js";
@@ -21,7 +21,7 @@ import { canaryBody, expectNoCanary, type World } from "./world.js";
 
 export function brainCases(w: World, harness: () => HarnessListener | undefined): void {
   const S = brainSupport(w);
-  const { a, acc, sql, session, quiet, seed, write, home, openPlace, further, seeTitle, note, searchFor, same, nothingAt, numberAt, entries, listedOf, asks, requestPage, sourcesOf, hiddenFrom } = S;
+  const { a, acc, sql, session, quiet, seed, write, home, openPlace, further, seeTitle, note, searchFor, same, nothingAt, numberAt, waitingIn, entries, listedOf, asks, requestPage, sourcesOf, hiddenFrom } = S;
   const extension = { extensions: { "dev.witanprotocol/witan": { revision: "0.1" } } };
   const UNAVAILABLE = /^.{0,40}unavailable/i;
   /** Runs `body` with this person in the group, and takes them out again. */
@@ -66,7 +66,7 @@ export function brainCases(w: World, harness: () => HarnessListener | undefined)
         }
         expect(Object.keys(shown), `${user}: control: Home shows the number of ${user}'s own notes`).toContain("/brain/mine");
         for (const [href, n] of Object.entries(shown)) {
-          if (href === "/approvals") continue; // the count of hiddenFrom
+          if (href === "/approvals") continue; // compared with the queue below
           const scope = /^\/brain\/scopes\/(.+)$/.exec(href)?.[1];
           expect(scope !== undefined || href === "/brain/mine", `${user}: a number for ${href} is of a list`).toBe(true);
           const where = scope !== undefined ? `status = 'published' and scope_id = ${lit(scope)}` : `status in ('private', 'pending') and writer_handle = ${handle}`;
@@ -79,6 +79,7 @@ export function brainCases(w: World, harness: () => HarnessListener | undefined)
         const b = await session(user);
         const front = await home(b);
         before[user] = await numbers(user, front);
+        expect(numberAt(front, "/approvals") ?? 0, `COUNT(${user}) of what waits`).toBe(waitingIn(await readQueue(b)));
         const lists = [...new Set(front.links().map((l) => l.href).filter((h) => h.startsWith("/brain/") && !h.startsWith("/brain/notes/")))];
         expect(lists.sort(), `${user}: Home links to the lists of ${user}'s own places alone`).toEqual(["/brain/mine", ...places.map((s) => placePath(w.scope(s)))].sort());
         const seen = [front];
@@ -96,6 +97,21 @@ export function brainCases(w: World, harness: () => HarnessListener | undefined)
       }
       await write("alice");
       for (const user of ["bob", "dave", "carol"]) expect(await numbers(user, await home(await session(user))), `${user}: no number changes with a private note of alice`).toEqual(before[user]);
+
+      // A colleague's waiting note, for a member who may not review it and for the steward. PF's part is played by a new note: cases before this one may decide on PF.
+      const pf = await write("alice", { target: "S-fin" });
+      const hana = await session("hana");
+      for (const [user, b] of [["hana", hana], ["carol", await session("carol")]] as const) {
+        const found = await further(b, await searchFor(b, pf.title));
+        for (const p of [...(await further(b, await openPlace(b, "S-fin"))), ...found]) {
+          const text = withoutText(p, pf.title);
+          for (const s of [pf.marker, pf.versionId, pf.itemId]) expect(text, `${user}: nothing of a colleague's waiting note at ${p.url.pathname}`).not.toContain(s);
+        }
+      }
+      expect(whole(await nothingAt(hana, notePath(pf.versionId), "hana: the address of a colleague's waiting note"))).not.toContain(pf.marker);
+      expect(await queueLists(await session("carol"), pf.marker), "control: it waits for carol").toBe(true);
+      expect((await note(await session("alice"), pf.versionId)).text, "control: alice opens it").toContain(`Body ${pf.marker}`);
+      await withdraw(w, "alice", pf);
 
       // alice's Home holds no title of any version, and she finds PA on the other pages.
       const alice = await session("alice");
@@ -130,6 +146,26 @@ export function brainCases(w: World, harness: () => HarnessListener | undefined)
       expect(seen[0]?.html, "Home does not link to the list").not.toContain(w.scope("S-fin"));
       const hana = await session("hana");
       expect(noteIds(await searchFor(hana, word)), "control: hana finds it").toEqual([f.id]);
+
+      // A place named in the request, and a further page of the links of a hidden note.
+      const inPlace = async (b: Browser, scope: string): Promise<Pg> => b.submit(await b.get("/brain/search"), { action: "/brain/search", field: "q" }, { q: word, scope });
+      const fin = w.scope("S-fin");
+      expect(noteIds(await inPlace(hana, fin)), "control: hana's search in S-fin finds it").toEqual([f.id]);
+      const unknown = randomScopeId();
+      const [there, nowhere] = [await inPlace(bob, fin), await inPlace(bob, unknown)];
+      same(there, nowhere, [fin, unknown, kept(there), kept(nowhere)], "a search in S-fin and in a place that does not exist");
+      for (let i = 0; i < 26; i++) await seed("S-fin", { sources: [f.id] });
+      const more = (await note(hana, f.id)).links().find((l) => l.href.startsWith(`${notePath(f.id)}/used?`))?.href as string;
+      expect(noteLinks(await hana.get(more)).length, "control: hana's page has a further page of links").toBeGreaterThan(0);
+      const other2 = randomVersionId();
+      const [links, none2] = [await bob.get(more), await bob.get(more.replace(f.id, other2))];
+      same(links, none2, [f.id, other2], "the further page of links of an S-fin note and of a random one");
+      for (const p of [there, links]) {
+        expect(p.status, `${p.url.pathname}: not found`).toBe(404);
+        for (const s of ["S-fin", "CANARY-", word]) expect(p.html, `${p.url.pathname}: no name and no title`).not.toContain(s);
+        expect(noteIds(p), p.url.pathname).toEqual([]);
+        expect(mainOf(p), `${p.url.pathname}: no number`).not.toMatch(/\d+ (?:notes?|links?|results?)\b/);
+      }
       expect((await openPlace(hana, "S-fin")).text, "control: and sees the name").toContain("S-fin");
     });
 
@@ -650,6 +686,7 @@ export function brainCases(w: World, harness: () => HarnessListener | undefined)
       for (const p of [b1, b2]) {
         const shown = await page(p, "hana");
         expect([line(shown), sentence(shown)], "B1 and B2: the same line and the same sentence").toEqual([line(first), sentence(first)]);
+        expect(whereOf(shown), "B1 and B2: the waiting text").toContain("Waiting for approval");
       }
       for (const [p, as] of [[b1, "hana"], [b2, "hana"], [p1, "carol"], [p2, "carol"], [p3, "bob"]] as const) {
         const b = people[as];
@@ -699,13 +736,17 @@ export function brainCases(w: World, harness: () => HarnessListener | undefined)
         const holds = (p: Pg, names: string[]): string[] => grep(Buffer.from(whole(p) + whole(p).toLowerCase()), names);
         const hana = await session("hana");
         const [about1, about2] = [await note(hana, n1.versionId), await note(hana, n2.versionId)];
-        for (const p of [await home(hana), ...(await seeTitle(hana, "S-fin", n1.versionId)), await searchFor(hana, n1.marker), await searchFor(hana, n2.marker), about1, about2]) expect(holds(p, [w1, s1]), `${p.url.pathname}: no account name for hana`).toEqual([]);
+        const found = [await searchFor(hana, n1.marker), await searchFor(hana, n2.marker)];
+        expect(found.map(noteIds), "control: the search finds N1 and N2").toEqual([expect.arrayContaining([n1.versionId]), expect.arrayContaining([n2.versionId])]);
+        for (const p of [await home(hana), ...(await seeTitle(hana, "S-fin", n1.versionId)), ...found, about1, about2]) expect(holds(p, [w1, s1]), `${p.url.pathname}: no account name for hana`).toEqual([]);
         expect(between(about1.text, "Written by", "Review")).toMatch(/Written by A colleague Approved by Another colleague/);
         expect(between(about2.text, "Written by", "Review")).toMatch(/Written by A colleague Approved by The same colleague.*No second person reviewed it/);
         for (const p of [about1, about2]) expect(between(p.text, "Review", "History"), "the words for the trust level promise nothing").not.toMatch(/\b(?:true|correct|checked|verified)\b/i);
         const b = await session(w1);
         const written = await note(b, n1.versionId);
-        for (const p of [await home(b), await S.follow(b, "/brain/mine"), S.live(await b.get(`/brain/wrote/${fin}`), "the shared notes of w1"), written]) {
+        const shared = S.live(await b.get(`/brain/wrote/${fin}`), "the shared notes of w1");
+        expect(noteIds(shared), "control: w1's shared notes list N1").toEqual([n1.versionId]);
+        for (const p of [await home(b), await S.follow(b, "/brain/mine"), shared, written]) {
           expect(holds(p, [s1]), `${p.url.pathname}: not the name of s1 for w1`).toEqual([]);
           expect(mainOf(p).toLowerCase(), `${p.url.pathname}: w1's own name only as the sign of who is signed in`).not.toContain(w1);
         }
@@ -797,6 +838,7 @@ export function brainCases(w: World, harness: () => HarnessListener | undefined)
         const other = new URL(address);
         other.searchParams.set("s", madeUpWord(key(address).length));
         const [p, q] = [await b.get(address), await b.get(other)];
+        expect(p.hasForm({ field: "password" }), `${label}: control: the session is live`).toBe(false);
         for (const s of [word, n.title, n.id]) expect(whole(p), `${label}: neither the word nor a title`).not.toContain(s);
         same(p, q, [key(address), key(other)], label);
       };

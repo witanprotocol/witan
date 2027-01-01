@@ -191,7 +191,8 @@ export function brainLinkCases(w: World): void {
       const o1 = await write("alice", { target: "S-fin" });
       await confirmOnPage(await session("carol"), o1.marker);
       expect((await sourcesOf(o1)).observed, "F1 is an observed source of O1").toContain(`${f.id} ${w.scope("S-fin")}`);
-      // The result names what was read in the field for it, `observed_sources`, and nowhere else.
+      // The result names F1 in the field for it, `observed_sources`, and nowhere else (REQ-TOOL-103).
+      expect(o1.text, "the result names F1 in `observed_sources`").toMatch(new RegExp(`observed_sources\\\\?":\\s*\\[[^\\]]*${f.id}`));
       const rest = o1.text.replace(/\\?"observed_sources\\?":\s*\[[^\]]*\]/g, "");
       for (const s of [f.id, f.title]) expect(rest, "the result of the write suggests no source").not.toContain(s);
       expect(rest, "and does not say that one is missing").not.toMatch(/missing|no sources?|without sources?|undeclared|did you|not (?:named|declared|listed)/i);

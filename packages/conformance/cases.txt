@@ -687,6 +687,7 @@ TC-LEAK-086 audit view pages count entries, never records TC-LEAK-086 rollback [
 TC-LEAK-087 the approval list pages over the reviewable set only TC-LEAK-087 every reviewable S-fin proposal appears once across the pages; bob's and U appear on none, U raises the alert, the filters and a foreign cursor behave (REQ-WRT-029, 024, REQ-AUTHZ-022, 031)
 TC-LEAK-087 the approval list pages over the reviewable set only TC-LEAK-087 opened on purpose: another site's link, a prefetch, a request that does not say its site and HEAD show and record nothing (REQ-WRT-029 item 7)
 TC-POIS Brain pages in a real browser TC-POIS-056 agent-written script does not run on the Brain pages
+TC-POIS Brain pages in a real browser TC-POIS-056 ask page and set-aside page [not built yet: the Brain pages that ask to share a note and set titles aside are not built (REQ-BRAIN-020)]
 TC-POIS Brain pages in a real browser TC-POIS-063 a link shows text and fetches nothing
 TC-POIS Brain pages in a real browser TC-POIS-066 the number of invisible characters covers every field and comes first
 TC-POIS TC-POIS-001 writes are private
