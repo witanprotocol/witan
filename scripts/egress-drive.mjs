@@ -57,8 +57,7 @@ if (mode === "seed") {
 
 // After Postgres was away, the server can answer 503 for some seconds more, until it has read its token signing keys again. So in the mode `rebuild` only, and
 // on status 503 only, the whole sign-in is tried again (a 503 from /token has used up the code), for at most 20 seconds, with one line of output for each try.
-// The driver runs outside the captured container, so this hides no traffic. Remove the retry when the server ticket "After a short database outage, sign-in
-// fails and good tokens get 401 while /healthz says ok" is fixed.
+// The driver runs outside the captured container, so this hides no traffic. Remove the retry when #248 is fixed.
 class Unavailable extends Error {}
 const up = (res, what) => {
   if (mode === "rebuild" && res.status === 503) throw new Unavailable(`${what} answered 503`);
