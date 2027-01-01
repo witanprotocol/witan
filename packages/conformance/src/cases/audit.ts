@@ -623,7 +623,6 @@ export function auditCases(a: ServerAdapter, w: World): void {
 
     notBuilt("TC-AUD-009", "not written yet: the server has the local operator command that registers a client, and its server tests (packages/server/test/setup-client.test.ts) run the case");
     notBuilt("TC-AUD-006 admin page", "its setup erases a user with three private versions and restores a withheld version (erasure and restore, slice 5), and repeats everything in a second deployment; the admin audit view itself exists (slice 3)");
-    notBuilt("TC-AUD-006 third run", "dave deletes the shared note ORG1 on the approval page: the delete of shared notes and withholding are not built (REQ-TOOL-902, REQ-SEC-038)");
     notBuilt("TC-AUD-006 fourth run", "dave erases alice: personal-data erasure is not built (REQ-ERA-020, slice 5)");
     notBuilt("TC-AUD-006 pseudonymised", "the pseudonymised marking of an erased person needs personal-data erasure, which is not built (slice 5)");
     describe("TC-AUD-008 first-run setup resumes only before any account exists", () => {

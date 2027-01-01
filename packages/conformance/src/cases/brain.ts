@@ -12,7 +12,7 @@ import { FIXTURE_DIRECTORY, FIXTURE_SCOPES, canary } from "../fixture.js";
 import { grep } from "../grep.js";
 import type { HarnessListener } from "../harness.js";
 import { Browser, type Pg } from "../pages.js";
-import { confirmDeclass, confirmOnPage, historyOf, queueLists, readQueue, rejectDeclass, rejectOnPage, stateOf, uniq, versionPage, withdraw, type Proposed } from "./approval-support.js";
+import { confirmDeclass, confirmOnPage, deleteOnPage, historyOf, queueLists, readQueue, rejectDeclass, rejectOnPage, stateOf, uniq, versionPage, withdraw, type Proposed } from "./approval-support.js";
 import { between, brainSupport, lit, madeUpWord, mainOf, noteIds, noteLinks, notePath, placePath, randomScopeId, randomVersionId, whereOf, whole } from "./brain-support.js";
 import { fixtureSanity, getItem } from "./leak.js";
 import { signedInContext } from "./playwright-support.js";
@@ -359,7 +359,34 @@ export function brainCases(w: World, harness: () => HarnessListener | undefined)
         }
       }
     });
-    notBuilt("TC-LEAK-093 (b), (c)", "carol deletes F1 and F2: the delete of shared notes is not built (REQ-ERA-011)");
+    it("TC-LEAK-093 (b), (c) deleting a note of which only the title was seen hides and sends back nothing", { timeout: 900_000 }, async () => {
+      // REQ-SEC-084, 038, 051; REQ-ERA-011. F1's part is played by a new note.
+      const [carol, dave] = [await session("carol"), await session("dave")];
+      const afterTitle = async (opened: boolean): Promise<{ f: { itemId: string; versionId: string }; b: Proposed }> => {
+        await quiet();
+        const f = await seed("S-fin");
+        if (opened) await note(await session("hana"), f.id);
+        else await seeTitle(await session("hana"), "S-fin", f.id);
+        const b = await write("hana", { target: "org" });
+        expect(await asks(b), "it waits for a steward of S-fin").toEqual([w.scope("S-fin")]);
+        return { f: { itemId: f.id, versionId: f.id }, b };
+      };
+      for (const opened of [false, true]) {
+        const { f, b } = await afterTitle(opened);
+        await confirmDeclass(carol, b.marker);
+        await confirmOnPage(dave, b.marker);
+        expect(await stateOf(w, b), "setup").toBe("published");
+        await deleteOnPage(w, "carol", carol, f);
+        expect(await stateOf(w, b), opened ? "control: with the note opened it is hidden" : "(b) it stays").toBe(opened ? "withheld" : "published");
+        expect((await getItem(w, "erin", "claude", b.itemId)).isError, opened ? "control: from erin too" : "(b) and erin reads it").toBe(opened);
+      }
+      const { f, b } = await afterTitle(false);
+      await deleteOnPage(w, "carol", carol, f);
+      expect(await stateOf(w, b), "(c) it stays pending").toBe("pending");
+      await confirmDeclass(carol, b.marker);
+      expect(await queueLists(dave, b.marker), "(c) and carol can still confirm").toBe(true);
+      await withdraw(w, "hana", b);
+    });
 
     it("TC-LEAK-093 (e), (f) a note opened before or after the list is a source, not a listed scope; an entry of an unknown kind counts as a read", { timeout: 900_000 }, async () => {
       // REQ-SEC-084; REQ-PROV-007
@@ -632,7 +659,33 @@ export function brainCases(w: World, harness: () => HarnessListener | undefined)
       for (const t of texts) expect(t, "(d) no tool result holds any of these texts").not.toMatch(/Waiting for approval|more people may have to agree|Returned to you|Not shared/);
     });
     notBuilt("TC-LEAK-098 (a), (d)", "the Brain page that asks to share a note is not built (REQ-BRAIN-020)");
-    notBuilt("TC-LEAK-098 (c) second run", "carol deletes F1: the delete of shared notes is not built (REQ-ERA-011)");
+    it("TC-LEAK-098 (c) second run: a note that came back because its source was deleted has the same returned text", { timeout: 600_000 }, async () => {
+      // REQ-SEC-037, 051, REQ-AUTHZ-033, REQ-WRT-040, 041; REQ-BRAIN-011, 030
+      await quiet();
+      const q1 = await write("bob");
+      const f = await seed("S-fin");
+      let q2: Proposed | undefined;
+      await inGroup("G-fin", "bob", async () => {
+        expect((await getItem(w, "bob", "claude", f.id)).isError).toBe(false);
+        q2 = await write("bob");
+      });
+      const second = q2 as Proposed;
+      for (const p of [q1, second]) {
+        const r = await w.call("bob", "claude", "brain_propose", { item_id: p.itemId, target_scope_id: w.scope("org") });
+        expect(r.isError, r.text).toBe(false);
+      }
+      expect([await asks(q1), await asks(second)], "control: Q1 is at its target, Q2 waits for carol").toEqual([[], [w.scope("S-fin")]]);
+      await rejectOnPage(await session("dave"), q1.marker);
+      await deleteOnPage(w, "carol", await session("carol"), { itemId: f.id, versionId: f.id });
+      expect(await stateOf(w, second), "the delete sends Q2 back").toBe("private");
+      const bob = await session("bob");
+      const [one, two] = [await note(bob, q1.versionId), await note(bob, second.versionId)];
+      expect(whereOf(two), "the same returned text with the same date").toBe(whereOf(one));
+      expect(two.text).toMatch(/Returned to you on .+?\. Not shared\./);
+      expect(between(two.text, "Written by", "Written with"), "no return and no cause in the history").not.toMatch(/reject|declin|refus|return|delet|remov/i);
+      for (const s of ["S-fin", f.id, f.title]) expect(whole(two), "no sign of what was deleted").not.toContain(s);
+      expect(((await historyOf(w, "bob", second.itemId)).events ?? []).map((e) => e.activity), "nor in the history a tool returns").not.toContain("reject");
+    });
 
     it("TC-LEAK-099 titles in Waiting for you are listed", { timeout: 600_000 }, async () => {
       // REQ-SEC-070 item 5, 084, 051, 052; REQ-WRT-029

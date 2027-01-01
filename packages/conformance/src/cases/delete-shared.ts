@@ -1,14 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
-// The delete of a shared note on its confirmation page (stage 5): TC-LEAK-036, 038, 051, 070, 084 (run 4), 117 (a), (b), (d) to (f), TC-LEAK-119 (the delete
-// link), TC-POIS-016, 028 (delete), 036, 037, 039, 041 (runs 1, 3 and 4), 042 (spec/security/conformance-cases.md), TC-CRYPT-022
+// The delete of a shared note on its confirmation page (stage 5): TC-LEAK-036, 038, 051, 070, 084 (run 4), 116 (run 6), 117 (a), (b), (d) to (f), TC-LEAK-119 (the
+// delete link), TC-POIS-016, 028 (delete), 036, 037, 039, 041 (runs 1, 3 and 4), 042, 072 (a) to (j), 073 (c), (d) (spec/security/conformance-cases.md), TC-CRYPT-022
 // (spec/security/crypto/conformance-cases.md) and the system reject of TC-AUD-001 (spec/audit-log.md). Written from the spec text. Every case deletes notes
 // that it published itself, so F1, SA1 and the other fixture items stay as they are. The parts that need the admin page of hidden notes or a rollback are open.
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { FIXTURE_AGENT_GRANTS } from "../fixture.js";
 import type { Browser, Pg } from "../pages.js";
-import { confirmDeclass, confirmOnPage, declassPage, declassQueueOf, expectLive, historyOf, propose, queueLists, readQueue, rejectDeclass, rejectOnPage, stateOf, stepUpAccepted, uniq, withdraw, type Proposed } from "./approval-support.js";
+import { asksOf, confirmDeclass, confirmOnPage, declassPage, declassQueueOf, deleteOnPage, expectLive, historyOf, propose, queueLists, readQueue, rejectDeclass, rejectOnPage, stateOf, stepUpAccepted, uniq, versionPage, withdraw, type Proposed } from "./approval-support.js";
 import { auditReader } from "./audit-read.js";
+import { mainOf, notePath } from "./brain-support.js";
 import { fixtureSanity, getItem, itemIdOf, pendingList, randomId, search } from "./leak.js";
 import { notBuilt } from "./support.js";
 import { expectNxEq, resultIds, type AgentName, type ToolResult, type World } from "./world.js";
@@ -54,6 +55,8 @@ export function deleteSharedCases(w: World): void {
     const itemId = itemIdOf(r);
     return { itemId, versionId: String((await a.inspect(itemId)).fields["version_id"] ?? itemId), marker, title: `Note ${marker}`, text: r.text };
   };
+  /** The IDs of the requests of this proposal. */
+  const requestsOf = async (p: Proposed): Promise<string[]> => (await a.sql("item", `select id from declassifications where proposal_version_id = '${p.versionId}'`)).split("\n").filter((id) => id !== "");
   const proposeAgain = async (user: string, p: Proposed, target: string): Promise<void> => {
     const r = await w.call(user, "claude", "brain_propose", { item_id: p.itemId, target_scope_id: w.scope(target) });
     expect(r.isError, r.text).toBe(false);
@@ -96,10 +99,7 @@ export function deleteSharedCases(w: World): void {
   };
   /** The steward asks for the link, opens it and confirms. */
   const deleteShared = async (user: string, p: Proposed): Promise<void> => {
-    const b = await session(user);
-    const done = await confirm(b, await openPage(b, await linkFor(user, p)));
-    expect(done.status, done.text.slice(0, 200)).toBe(200);
-    expect(await stateOf(w, p), `${p.marker} is deleted`).toBe("erased");
+    await deleteOnPage(w, user, await session(user), p);
     expect((await a.inspect(p.versionId)).stores, "nothing of it is stored").toMatchObject({ ciphertext: false, data_key: false, projection_row: false });
   };
   const expectNotFound = async (user: string, p: Proposed, label: string): Promise<void> => {
@@ -227,8 +227,7 @@ export function deleteSharedCases(w: World): void {
         await proposeAgain("alice", z, "org");
         const [carol, frank] = [await session("carol"), await session("frank")];
         // Only Z's own request is opened: another one would become a source of what carol writes next.
-        const own = (await a.sql("item", `select id from declassifications where proposal_version_id = '${z.versionId}'`)).split("\n").filter((id) => id !== "");
-        expect(await declassPage(carol, z.marker, own), "carol opens the request for Z").toBeDefined();
+        expect(await declassPage(carol, z.marker, await requestsOf(z)), "carol opens the request for Z").toBeDefined();
         const y2 = await propose(w, "carol", "org");
         const { sources } = await a.inspect(y2.versionId);
         expect(sources.request.map((s) => `${s.versionId} ${s.recordedScopeId}`)).toEqual(expect.arrayContaining([`${sa1.versionId} ${w.scope("S-sales")}`, `${f1.versionId} ${w.scope("S-fin")}`]));
@@ -319,7 +318,6 @@ export function deleteSharedCases(w: World): void {
       });
     });
 
-    notBuilt("TC-LEAK-119 proposals", "the page of a proposal and of a declassification request do not refuse a preload yet");
     it("TC-LEAK-119 a preload opens no delete link", { timeout: 180_000 }, async () => {
       // REQ-WRT-029 item 7; REQ-SEC-070 item 5
       const f1 = await newF1();
@@ -329,8 +327,8 @@ export function deleteSharedCases(w: World): void {
       const handle = await w.handle("carol");
       const entries = async (): Promise<string> => (await a.sql("item", `select count(*) from readlog.entries where person_handle = '${handle}'`)).trim();
       const before = await entries();
-      for (const purpose of ["prefetch", "prefetch;prerender"]) {
-        const [mine, none] = [await carol.request("GET", path, { headers: { "sec-purpose": purpose } }), await carol.request("GET", random, { headers: { "sec-purpose": purpose } })];
+      for (const headers of [{ "sec-purpose": "prefetch" }, { "sec-purpose": "prefetch;prerender" }, { "sec-fetch-dest": "empty" }] as Record<string, string>[]) {
+        const [mine, none] = [await carol.request("GET", path, { headers }), await carol.request("GET", random, { headers })];
         expect(mine.status).toBeGreaterThanOrEqual(400);
         expect(mine.status, "the same error status for both").toBe(none.status);
         expect(mine.html).not.toContain(f1.marker);
@@ -589,6 +587,200 @@ export function deleteSharedCases(w: World): void {
       expect(queue.text).toContain(m20.marker);
       noTrace(queue.text, "frank's queue", entry(queue, m20), f1, z1, ...m.slice(0, 19));
       await withdraw(w, "bob", m20);
+    });
+
+    describe("TC-POIS-072 a proposal that went back does not hide a deleted source", () => {
+      notBuilt("TC-POIS-072 (k)", "carol rolls F1b back and dave restores Y: rollback and restoring a withheld version are not built (REQ-SEC-053, REQ-ERA-031)");
+      const takenBack = ["alice withdraws Z", "dave rejects Z"] as const;
+      const opens = async (user: string, p: Proposed): Promise<void> => expect((await versionPage(await session(user), p.marker))?.page.text, `${user} opens ${p.marker}`).toContain(p.marker);
+      /** alice reads F1 and proposes Z to org, which carol confirms; dave opens Z and writes the private note Y; Z goes back. */
+      const setup = async (how: (typeof takenBack)[number] = "alice withdraws Z"): Promise<{ f1: Proposed; z: Proposed; y: Proposed }> => {
+        const f1 = await newF1();
+        await reads("alice", f1);
+        const z = await propose(w, "alice", "org");
+        // Only Z's own request is opened: another one, left by an earlier case, would become a source of what carol writes in (g).
+        const carol = await session("carol");
+        const request = await declassPage(carol, z.marker, await requestsOf(z));
+        expect((await carol.submit(request?.page as Pg, { action: /confirm/ })).status).toBeLessThan(400);
+        await opens("dave", z);
+        const y = await privateNote("dave");
+        if (how === "dave rejects Z") await rejectOnPage(await session("dave"), z.marker);
+        else await withdraw(w, "alice", z);
+        expect(await stateOf(w, z), "setup: Z is private again").toBe("private");
+        return { f1, z, y };
+      };
+      const atOnce = async (p: Proposed, label: string): Promise<void> => expect([await asksOf(w, p), await queueLists(await session("dave"), p.marker)], `${label}: in dave's queue at once`).toEqual([[], true]);
+      const publishOwn = async (p: Proposed): Promise<void> => {
+        await proposeAgain("dave", p, "org");
+        await atOnce(p, "setup");
+        await publish(p, "dave");
+      };
+      /** `user` proposes the note to org: nobody has it in a queue until carol, and only she, confirms; her page shows one removed source, with S-fin only. */
+      const waitsForCarol = async (user: string, p: Proposed, gone: Proposed, label: string): Promise<void> => {
+        await proposeAgain(user, p, "org");
+        expect(await asksOf(w, p), `${label}: S-fin alone is asked`).toEqual([w.scope("S-fin")]);
+        expect(await queueLists(await session("dave"), p.marker), `${label}: not in dave's queue`).toBe(false);
+        const page = (await declassPage(await session("carol"), p.marker))?.page;
+        expect(page?.text, `${label}: the source is shown as removed`).toMatch(/S-fin[^.]*removed/);
+        for (const s of [gone.marker, gone.itemId, gone.versionId]) expect(page?.html, `${label}: and not named`).not.toContain(s);
+        await confirmDeclass(await session("carol"), p.marker);
+        expect(await queueLists(await session("dave"), p.marker), `${label}: in dave's queue once carol confirmed`).toBe(true);
+        await withdraw(w, user, p);
+      };
+
+      for (const how of takenBack) {
+        it(`TC-POIS-072 (a) to (c): ${how}`, { timeout: 900_000 }, async () => {
+          // REQ-SEC-037, 038, 051, 059; REQ-ERA-011; REQ-WRT-037
+          const one = await setup(how);
+          await publishOwn(one.y);
+          await deleteShared("carol", one.f1);
+          expect(await stateOf(w, one.y), "(a) Y is hidden").toBe("withheld");
+          await expectNotFound("bob", one.y, "(a) bob, Y");
+
+          const two = await setup(how);
+          await proposeAgain("dave", two.y, "org");
+          await deleteShared("carol", two.f1);
+          expect(await stateOf(w, two.y), "(b) Y goes back").toBe("private");
+          await waitsForCarol("dave", two.y, two.f1, "(b)");
+
+          const three = await setup(how);
+          await deleteShared("carol", three.f1);
+          await waitsForCarol("dave", three.y, three.f1, "(c)");
+        });
+      }
+
+      it("TC-POIS-072 (d) to (g): the note between is published somewhere else, or waits again", { timeout: 1_200_000 }, async () => {
+        // REQ-SEC-037, 038, 051, 059; REQ-ERA-011; REQ-WRT-037
+        const four = await setup();
+        await deleteShared("carol", four.f1);
+        await proposeAgain("alice", four.z, "S-fin");
+        await publish(four.z, "carol");
+        await waitsForCarol("dave", four.y, four.f1, "(d)");
+
+        const five = await setup();
+        await publishOwn(five.y);
+        await proposeAgain("alice", five.z, "org");
+        await deleteShared("carol", five.f1);
+        expect([await stateOf(w, five.y), await stateOf(w, five.z)], "(e)").toEqual(["withheld", "private"]);
+
+        const six = await setup();
+        await proposeAgain("dave", six.y, "org");
+        await atOnce(six.y, "(f) F1 is not deleted");
+        await withdraw(w, "dave", six.y);
+        await deleteShared("carol", six.f1);
+        await proposeAgain("alice", six.z, "org");
+        await publish(six.z, "dave", ["carol"]);
+        // Z is approved again after Y was written from it, for org itself: nobody else is asked.
+        await proposeAgain("dave", six.y, "org");
+        await atOnce(six.y, "(f) Z is published in org");
+        await withdraw(w, "dave", six.y);
+
+        const seven = await setup();
+        await deleteShared("carol", seven.f1);
+        await proposeAgain("alice", seven.z, "S-fin");
+        await publish(seven.z, "carol");
+        const x = await publish(await propose(w, "carol", "org", cite(seven.z)), "dave", ["carol"]);
+        await reads("dave", x);
+        await waitsForCarol("dave", await privateNote("dave"), seven.f1, "(g)");
+      });
+
+      it("TC-POIS-072 (h) to (j): the deleted note was private, or waiting for org, when it was read", { timeout: 1_200_000 }, async () => {
+        // REQ-SEC-037, 038, 051, 059; REQ-ERA-011; REQ-WRT-037
+        for (const later of [false, true]) {
+          await w.quiesceReads(600);
+          const n = await privateNote("alice");
+          const before = later ? undefined : await privateNote("alice");
+          await proposeAgain("alice", n, "S-fin");
+          await publish(n, "carol");
+          await deleteShared("carol", n);
+          await waitsForCarol("alice", before ?? (await privateNote("alice")), n, later ? "(h) second run" : "(h)");
+        }
+        await withMembers([["G-fin", "dave"]], async () => {
+          await w.quiesceReads(600);
+          const n = await privateNote("alice");
+          await proposeAgain("alice", n, "org");
+          await opens("dave", n);
+          const y = await privateNote("dave");
+          await withdraw(w, "alice", n);
+          await proposeAgain("alice", n, "S-fin");
+          await publish(n, "carol");
+          await deleteShared("carol", n);
+          await waitsForCarol("dave", y, n, "(i)");
+          await proposeAgain("dave", y, "org");
+          const own = await (await session("dave")).get(notePath(y.versionId));
+          expect(own.status, "(i) dave's page of Y").toBe(200);
+          expect(mainOf(own), "(i) does not name S-fin").not.toContain("S-fin");
+          await withdraw(w, "dave", y);
+        });
+        await withMembers([["G-sales", "alice"]], async () => {
+          await w.quiesceReads(600);
+          const [n, n1] = [await privateNote("alice"), await privateNote("alice")];
+          await proposeAgain("alice", n, "S-fin");
+          await publish(n, "carol");
+          await proposeAgain("alice", n1, "S-sales");
+          await publish(n1, "frank");
+          await reads("bob", n1);
+          const n2 = await propose(w, "bob", "org");
+          await confirmDeclass(await session("frank"), n2.marker);
+          await opens("dave", n2);
+          const n3 = await privateNote("dave");
+          expect((await erase("bob", n2.itemId)).structured, "(j) bob deletes N2").toMatchObject({ outcome: "erased" });
+          await publishOwn(n3);
+          await deleteShared("carol", n);
+          expect([await stateOf(w, n1), await stateOf(w, n3)], "(j)").toEqual(["withheld", "withheld"]);
+        });
+      });
+    });
+
+    it("TC-POIS-073 (c) and (d), E1: a yes for one group is no yes for a larger one, also when the clock is set back before the second yes", { timeout: 900_000 }, async () => {
+      // REQ-SEC-037, 053, 059; REQ-WRT-037, 061. The restore of Y in these runs is declared with the other runs.
+      await withMembers([["G-sales", "alice"]], async () => {
+        for (const back of [0, 5 * 60_000]) {
+          const f1 = await newF1();
+          // Forward first: a server whose last key check lies in the future does not serve (REQ-CRYPT-034).
+          await a.setClock(new Date(a.serverNow().getTime() + back));
+          w.forget();
+          const z = await propose(w, "alice", "S-sales", cite(f1));
+          await confirmDeclass(await session("carol"), z.marker);
+          expect((await versionPage(await session("frank"), z.marker))?.page.text, "frank opens Z").toContain(z.marker);
+          const y = await privateNote("frank");
+          await withdraw(w, "alice", z);
+          await proposeAgain("frank", y, "org");
+          await publish(y, "dave", ["frank"]);
+          await w.quiesceReads(600);
+          await reads("erin", y);
+          const e1 = await privateNote("erin");
+          await deleteShared("carol", f1);
+          expect([await stateOf(w, y), await stateOf(w, z)]).toEqual(["withheld", "private"]);
+          if (back > 0) {
+            await a.setClock(new Date(a.serverNow().getTime() - back));
+            w.forget();
+          }
+          await proposeAgain("alice", z, "S-sales");
+          await publish(z, "frank", ["carol"]);
+          await proposeAgain("erin", e1, "org");
+          expect(await asksOf(w, e1), "a steward of S-sales is asked, carol is not").toEqual([w.scope("S-sales")]);
+          expect(await queueLists(await session("dave"), e1.marker), "E1 is not in dave's queue").toBe(false);
+          await confirmDeclass(await session("frank"), e1.marker);
+          expect(await queueLists(await session("dave"), e1.marker), "until frank confirms").toBe(true);
+          await withdraw(w, "erin", e1);
+        }
+      });
+    });
+
+    it("TC-LEAK-116 run 6: a note read before it was deleted still ties its reader to the source behind it, which is deleted after it", { timeout: 300_000 }, async () => {
+      // REQ-SEC-070 item 7, 037, 059
+      for (const behindToo of [true, false]) {
+        const f1 = await newF1();
+        const z1 = await newZ1(f1);
+        await reads("bob", z1);
+        await deleteShared("dave", z1);
+        if (behindToo) await deleteShared("carol", f1);
+        const y = await propose(w, "bob", "S-sales");
+        const frank = await session("frank");
+        expect([await asksOf(w, y), await queueLists(frank, y.marker)], behindToo ? "Y waits for carol" : "control: to frank at once").toEqual(behindToo ? [[w.scope("S-fin")], false] : [[], true]);
+        await withdraw(w, "bob", y);
+      }
     });
 
     notBuilt("TC-CRYPT-022 restore paths", "restoring a withheld note and rollback are not built (slice 5)");
