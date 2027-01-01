@@ -2,7 +2,7 @@
 <!-- Copyright 2026 The Witan Authors -->
 # The Brain pages: see what is in the brain
 
-The Brain pages let you look at the notes yourself, in your web browser, without an AI app. Open your Witan address, sign in, and you are there. "Brain" in the bar at the top brings you back.
+The Brain pages let you look at the notes yourself, in your web browser, without an AI app. Open your Witan address, sign in, and you are there. "Brain" in the bar at the top brings you back (on the Administration pages, choose "Home").
 
 You see only the notes you may read. Being an admin does not show you more. The pages are for reading: you cannot write, change, share or delete a note on them.
 
