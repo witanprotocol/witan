@@ -92,3 +92,33 @@ test("a capture that has stopped or is gone fails the check, in every phase and 
   assert.match(script, /^ {2}all="\$\(cap_lines "\$CAP"\)"\n {2}need_capture "\$CAP" /m);
   assert.match(script, /^control_bad="\$\(cap_lines "\$CTLCAP" \| violations control\)"\nneed_capture "\$CTLCAP" /m);
 });
+
+// A listener that writes its lines one by one. `docker logs | grep -q` stops at the first match, the writer then fails on the closed pipe, and under pipefail
+// the match counts as not found. The script must read everything first.
+const bash = (body) => spawnSync("bash", ["-c", `set -euo pipefail\nfail() { echo "FAIL: $*"; exit 1; }\nPROXY=proxy; CTLCAP=ctlcap; CANARY=canary123\n${body}`], { encoding: "utf8" });
+const logs = (...lines) => `docker() { ${lines.map((l) => `echo '${l}'; sleep 0.05`).join("; ") || ":"}; }`;
+
+test("whatever the listener heard fails a phase, and the canary in it fails the run", () => {
+  const fn = /^check_phase\(\) \{[\s\S]*?^\}/m.exec(script)?.[0];
+  const stubs = "SEEN=0; CAP=cap; sleep() { command sleep 0.0; }; cap_lines() { :; }; need_capture() { :; }; violations() { :; }; question_re() { echo x; }; answer_re() { echo x; }";
+  const phase = (docker) => bash(`${stubs}\n${docker.replaceAll("sleep", "command sleep")}\n${fn}\ncheck_phase p`);
+  assert.equal(phase(logs()).status, 0);
+  const heard = phase(logs("PROXYCONN", "PROXYLINE CONNECT a:443 HTTP/1.1", "PROXYCONN"));
+  assert.equal(heard.status, 1);
+  assert.match(heard.stdout, /contacted the proxy listener/);
+  assert.notEqual(phase("docker() { return 1; }").status, 0);
+
+  const canary = /^heard=.*\n.*CANARY.*$/m.exec(script)?.[0];
+  assert.equal(bash(`${logs("PROXYCONN")}\n${canary}`).status, 0);
+  assert.match(bash(`${logs("PROXYLINE canary123", "PROXYCONN")}\n${canary}`).stdout, /the canary reached/);
+  assert.ok(!script.split("\n").some((line) => !/^ *#/.test(line) && /\| *grep -[a-zA-Z]*q/.test(line)), "no grep -q behind a pipe");
+});
+
+test("the control needs both the capture filter and the proxy listener", () => {
+  const verdict = /^need_capture "\$CTLCAP".*\n([\s\S]*?)^echo "PASS/m.exec(script)?.[1];
+  const control = (bad, ...lines) => bash(`control_bad='${bad}'\n${logs(...lines)}\n${verdict}`);
+  const telemetry = ["PROXYCONN", "PROXYLINE CONNECT mobile.events.data.microsoft.com:443 HTTP/1.1", "PROXYCONN"];
+  assert.equal(control("a packet", ...telemetry).status, 0);
+  assert.match(control("", ...telemetry).stdout, /FAIL: control did not fire: the capture filter/);
+  assert.match(control("a packet", "PROXYCONN").stdout, /FAIL: control did not fire: the proxy listener/);
+});

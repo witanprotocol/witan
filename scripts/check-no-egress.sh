@@ -20,8 +20,8 @@
 # Not seen: a connection to an address outside the network. The network has no route out, so the kernel refuses it and no packet exists to capture. What is
 # seen of such an attempt is the DNS question before it, or the connection to the proxy listener. Also let through, because the patterns look at addresses and
 # ports only: UDP from the server's own port 3000 to another host in the network, and UDP to port 5432 of the database.
-# Positive control, in the same run: the release image's runtime started directly, without the switch, under the same settings. The detector must see it;
-# if it does not, the check fails ("control did not fire"), because then a silent pass would mean nothing.
+# Positive control, in the same run: the release image's runtime started directly, without the switch, under the same settings. The capture filter and the
+# listener must both see it; if one does not, the check fails ("control did not fire"), because then a silent pass would mean nothing.
 # The sign-in runs on the test build (the seam); the release image has none. The check requires the runtime, the search code and the model to be
 # byte-identical in both, so the result carries over to the release image.
 # Environment: CHECK_PREFIX (names, default witan-egress-check), CHECK_NO_BUILD=1 (reuse images already built under those names), CHECK_IDLE_SECONDS
@@ -135,7 +135,7 @@ start_captured() { # name capname run-args...
   docker run -d --name "$name" --dns-search . "$@" >/dev/null
   docker run -d --name "$capname" --network "container:$name" --cap-add NET_RAW --cap-add NET_ADMIN "$CAPTURE_IMAGE" tcpdump -i any -nn -l -tt -T domain >/dev/null
   for _ in $(seq 1 30); do
-    if docker logs "$capname" 2>&1 | grep -q "listening on any"; then return 0; fi
+    if [[ "$(docker logs "$capname" 2>&1)" == *"listening on any"* ]]; then return 0; fi
     sleep 0.5
   done
   fail "the capture sidecar did not start"
@@ -180,7 +180,7 @@ need_capture() { # capname what
   [ "$(docker inspect -f '{{.State.Running}}' "$1" 2>/dev/null)" = true ] || fail "$2: the packet capture has stopped, so its silence proves nothing"
 }
 check_phase() { # phase name
-  local phase="$1" all total new bad q r
+  local phase="$1" all total new bad q r heard
   sleep 3
   all="$(cap_lines "$CAP")"
   need_capture "$CAP" "phase '$phase'"
@@ -196,8 +196,11 @@ check_phase() { # phase name
   q="$(printf '%s\n' "$new" | grep -cE "$(question_re)" || true)"
   r="$(printf '%s\n' "$new" | grep -cE "$(answer_re "$phase")" || true)"
   [ "$q" = "$r" ] || fail "phase '$phase': $q DNS questions but $r allowed answers"
-  if docker logs "$PROXY" 2>&1 | grep -q .; then
-    docker logs "$PROXY" 2>&1 | head -5 >&2
+  # Read into a variable first, here and below: with `docker logs | grep -q`, grep stops at the first match, docker then fails on the closed pipe, and under
+  # pipefail the match counts as not found. An assignment of its own also ends the check when the log cannot be read.
+  heard="$(docker logs "$PROXY" 2>&1)"
+  if [ -n "$heard" ]; then
+    printf '%s\n' "$heard" | head -5 >&2
     fail "phase '$phase': the server contacted the proxy listener"
   fi
   echo "ok: phase '$phase' ($(printf '%s\n' "$new" | grep -c . || true) packets, all allowed)"
@@ -243,11 +246,12 @@ if [ -n "$changed" ]; then
   echo "$changed" >&2
   fail "the server added or changed files in its own filesystem"
 fi
-if docker logs "$PROXY" 2>&1 | grep -q "$CANARY"; then fail "the canary reached the proxy listener"; fi
+heard="$(docker logs "$PROXY" 2>&1)"
+if [[ "$heard" == *"$CANARY"* ]]; then fail "the canary reached the proxy listener"; fi
 echo "ok: no file added or changed, nothing reached the listener"
 
 # --- Positive control -----------------------------------------------------------------------------------------------------------------------------------
-# The runtime started directly, without the switch, under the same proxy and CA settings. The detector must see it.
+# The runtime started directly, without the switch, under the same proxy and CA settings. The capture filter and the listener must both see it.
 start_captured "$CTL" "$CTLCAP" --network "$NET" --user node "${PROXY_ENV[@]}" -v "$CAV:/certs:ro" \
   -v "$PWD/scripts/egress-control.mjs:/app/egress-control.mjs:ro" \
   --entrypoint sh "$REL" -c "while [ ! -e /tmp/go ]; do sleep 0.2; done; exec env -u ORT_DISABLE_TELEMETRY node /app/egress-control.mjs $CONTROL_WAIT"
@@ -255,12 +259,8 @@ release_gate "$CTL"
 sleep "$((CONTROL_WAIT + 10))"
 control_bad="$(cap_lines "$CTLCAP" | violations control)"
 need_capture "$CTLCAP" "positive control"
-if [ -z "$control_bad" ] && ! docker logs "$PROXY" 2>&1 | grep -q 'events\.data\.microsoft\.com'; then
-  fail "control did not fire: the detector is broken or the runtime's telemetry changed; review before passing"
-fi
-if docker logs "$PROXY" 2>&1 | grep -q 'events\.data\.microsoft\.com'; then
-  echo "ok: the control fired (the runtime without its switch asked the proxy for $(docker logs "$PROXY" 2>&1 | grep -m1 -o '[a-z.]*events\.data\.microsoft\.com:[0-9]*'))"
-else
-  echo "ok: the control fired (the detector saw the runtime without its switch reach out)"
-fi
+heard="$(docker logs "$PROXY" 2>&1)"
+[ -n "$control_bad" ] || fail "control did not fire: the capture filter saw nothing of the runtime; review before passing"
+[[ "$heard" == *events.data.microsoft.com* ]] || fail "control did not fire: the proxy listener did not hear the runtime; review before passing"
+echo "ok: the control fired (the capture filter and the proxy listener both saw the runtime without its switch)"
 echo "PASS: no outbound traffic from the server in any phase, and the detector is live"
