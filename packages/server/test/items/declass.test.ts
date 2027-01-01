@@ -3,46 +3,51 @@
 import { readFileSync } from "node:fs";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { applyRlsSettings } from "../../src/authz/context.js";
-import { openProposal, qualifyingStewards, removedSourceWalk, requirementScopes } from "../../src/items/declass.js";
+import { openProposal, qualifyingStewards, removedSourceWalk, requirementScopes, type SourceFact } from "../../src/items/declass.js";
 import type { SnapshotRow } from "../../src/items/provenance.js";
 import { startToolEnv, type ToolEnv } from "../helpers/tools.js";
 
 const row = (versionId: string, recordedScopeId: string, kind: SnapshotRow["kind"] = "declared", viaVersionId: string | null = null): SnapshotRow => ({ versionId, recordedScopeId, kind, viaVersionId });
-const ids = (r: Array<{ versionId: string }>) => r.map((x) => x.versionId).sort();
 
-// The removed-source walk (REQ-SEC-059): a pure function of the stored snapshot and the set of removed versions.
+// The removed-source walk (REQ-SEC-059): a pure function of the stored snapshot and the facts of its sources.
 describe("removedSourceWalk", () => {
-  it("every direct member is checked, published or not; a chain entry is not reached while its via version is still there", () => {
+  /** A source that can be read: let through by event `letThrough`, and written by event `written`. */
+  const passing = (letThrough: bigint | null, written: bigint | null = null): SourceFact => ({ passes: true, goneFrom: null, letThrough, written });
+  const gone = (goneFrom: string | null = null, written: bigint | null = null): SourceFact => ({ passes: false, goneFrom, letThrough: null, written });
+  const walk = (rows: SnapshotRow[], facts: Record<string, SourceFact>) => removedSourceWalk(rows, new Map(Object.entries(facts))).map((r) => `${r.versionId} ${r.recordedScopeId}`).sort();
+
+  it("every direct source is checked, and what is behind one that can be read is not met", () => {
     const rows = [row("a", "s1"), row("b", "s2", "observed"), row("c", "s3", "chain", "a")];
-    expect(ids(removedSourceWalk(rows, new Set()))).toEqual(["a", "b"]);
+    expect(walk(rows, { a: passing(1n), b: passing(1n), c: gone() })).toEqual(["a s1", "b s2"]);
   });
-  it("a source behind a removed one is asked for only when it is removed too", () => {
+  it("behind a source that does not pass: one that does not pass either is checked and walked behind, one that passes ends the walk", () => {
     const rows = [row("a", "s1"), row("c", "s3", "chain", "a"), row("d", "s4", "chain", "c"), row("e", "s5", "chain", "d")];
-    expect(ids(removedSourceWalk(rows, new Set(["a"])))).toEqual(["a"]);
-    expect(ids(removedSourceWalk(rows, new Set(["a", "c"])))).toEqual(["a", "c"]);
-    expect(ids(removedSourceWalk(rows, new Set(["a", "d"])))).toEqual(["a"]); // d is behind c, which is still there
-    expect(ids(removedSourceWalk(rows, new Set(["a", "c", "d", "e"])))).toEqual(["a", "c", "d", "e"]);
+    expect(walk(rows, { a: gone(null, 9n), c: passing(1n), d: gone(), e: gone() })).toEqual(["a s1"]);
+    expect(walk(rows, { a: gone(null, 9n), c: gone(null, 8n), d: passing(1n), e: gone() })).toEqual(["a s1", "c s3"]);
+    expect(walk(rows, { a: gone(), c: gone(), d: gone(), e: gone() })).toEqual(["a s1", "c s3", "d s4", "e s5"]);
   });
-  it("a version that is still published or superseded stops the walk (it is checked, not looked through)", () => {
-    const rows = [row("a", "s1"), row("c", "s3", "chain", "a"), row("d", "s4", "chain", "c")];
-    expect(ids(removedSourceWalk(rows, new Set(["c"])))).toEqual(["a"]); // a is not removed: c and d are not reached
+  it.each([
+    ["before the version it was met through was written", 4n, 5n, false],
+    ["after it", 6n, 5n, true],
+    ["never, as far as is known", null, 5n, true],
+    ["when the other was written is not known", 4n, null, true],
+  ] as const)("a source that passes, let through %s", (_when, letThrough, written, asked) => {
+    const rows = [row("a", "s1"), row("c", "s3", "chain", "a")];
+    expect(walk(rows, { a: gone(null, written), c: passing(letThrough) })).toEqual(asked ? ["a s1", "c s3"] : ["a s1"]);
   });
-  it("cycles end: each version is expanded once", () => {
-    const rows = [row("a", "s1"), row("b", "s2", "chain", "a"), row("a", "s1", "chain", "b")];
-    expect(ids(removedSourceWalk(rows, new Set(["a", "b"])))).toEqual(["a", "b"]);
+  it("one that the walk met through two versions is checked when it was let through after one of them", () => {
+    const rows = [row("a", "s1"), row("b", "s1"), row("c", "s3", "chain", "a"), row("c", "s3", "chain", "b")];
+    for (const [a, b] of [[7n, 5n], [5n, 7n]] as const) expect(walk(rows, { a: gone(null, a), b: gone(null, b), c: passing(6n) })).toEqual(["a s1", "b s1", "c s3"]);
   });
-  it("the same version recorded in two scopes is judged in each", () => {
-    const rows = [row("a", "s1"), row("a", "s2", "observed")];
-    expect(removedSourceWalk(rows, new Set()).map((r) => r.recordedScopeId).sort()).toEqual(["s1", "s2"]);
+  it("a source is checked under every place recorded for it, and under the place it went from", () => {
+    const rows = [row("a", "s1"), row("a", "s2", "observed"), row("b", "mine"), row("c", "s4", "chain", "b"), row("c", "s5", "chain", "x")];
+    expect(walk(rows, { a: passing(1n), b: gone("s3"), c: gone("s4") })).toEqual(["a s1", "a s2", "b mine", "b s3", "c s4", "c s5"]);
   });
-  it("a long chain through removed versions is walked to its end", () => {
+  it("cycles end, and a long chain is walked to its end", () => {
+    expect(walk([row("a", "s1"), row("b", "s2", "chain", "a"), row("a", "s1", "chain", "b")], {})).toEqual(["a s1", "b s2"]);
     const rows = [row("v0", "s0")];
-    const removed = new Set(["v0"]);
-    for (let i = 1; i <= 500; i++) {
-      rows.push(row(`v${i}`, `s${i}`, "chain", `v${i - 1}`));
-      removed.add(`v${i}`);
-    }
-    expect(removedSourceWalk(rows, removed)).toHaveLength(501);
+    for (let i = 1; i <= 500; i++) rows.push(row(`v${i}`, `s${i}`, "chain", `v${i - 1}`));
+    expect(walk(rows, {})).toHaveLength(501);
   });
 });
 
@@ -97,8 +102,11 @@ describe("the requirement over the stored snapshot, stewards and readiness", () 
       const rows = [row(published, e.w.scopes.org), row(withheld, e.w.scopes.org), row("x1", e.w.scopes.other, "chain", withheld), row("x2", e.w.scopes.priv.bob, "chain", published)];
       const got = await requirementScopes(db(), { rows, listed: [], targetScopeId: e.w.scopes.org, ownPrivateScopeId: e.w.scopes.priv.alice });
       expect(got).toEqual([e.w.scopes.other]);
+      // Also the place where a source was hidden or deleted, which the snapshot does not name when its writer read it before it was shared.
+      const fromFinance = await e.put({ scope: e.w.scopes.fin, kind: "group", status: "withheld", writer: e.w.alice, title: "Mine once", content: "x" });
+      expect(await requirementScopes(db(), { rows: [row(fromFinance, e.w.scopes.priv.alice)], listed: [], targetScopeId: e.w.scopes.org, ownPrivateScopeId: e.w.scopes.priv.alice })).toEqual([e.w.scopes.fin]);
     });
-    it("a source that is private, waiting, or published in another place is looked through", async () => {
+    it("a source that is private, waiting, or published in another place, or in only one of two places recorded for it, is looked through", async () => {
       const { org, fin, other, priv } = e.w.scopes;
       const put = (scope: string, kind: "private" | "group" | "org", status: "private" | "pending" | "published" | "superseded") =>
         e.put({ scope, kind, status, writer: e.w.bob, title: "Between", content: "x", ...(status === "pending" ? { target: { id: org, kind: "org" as const } } : {}) });
@@ -107,7 +115,11 @@ describe("the requirement over the stored snapshot, stewards and readiness", () 
       for (const between of [await put(priv.bob, "private", "private"), await put(priv.bob, "private", "pending"), await put(priv.bob, "private", "superseded"), await put(fin, "group", "published")]) {
         expect(await asked(between)).toEqual([other]);
       }
-      for (const between of [await put(org, "org", "published"), await put(org, "org", "superseded")]) expect(await asked(between)).toEqual([]);
+      for (const between of [await put(org, "org", "published"), await put(org, "org", "superseded")]) {
+        expect(await asked(between)).toEqual([]);
+        const rows = [row(between, org, "observed"), row(between, fin, "request"), row("iv_gone", other, "chain", between)];
+        expect(await requirementScopes(db(), { rows, listed: [], targetScopeId: org, ownPrivateScopeId: priv.alice })).toEqual([fin, other].sort());
+      }
     });
   });
 

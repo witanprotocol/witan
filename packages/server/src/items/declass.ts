@@ -16,30 +16,53 @@ export interface Reached {
   recordedScopeId: string;
 }
 
+/** What the walk has to know of a recorded source (migration 0090). The two numbers are in the order in which the server recorded the events. */
+export interface SourceFact {
+  /** `published` or `superseded` in every place recorded for it. */
+  passes: boolean;
+  /** The group or org scope that it was hidden in or deleted from. */
+  goneFrom: string | null;
+  /** Its last approval or restore. */
+  letThrough: bigint | null;
+  written: bigint | null;
+}
+
 /**
- * The versions the check covers (REQ-SEC-059): every member of the effective source set, and, through every version that does not pass removals on, those among
- * the entries the snapshot recorded as reached through it that do not either, recursively. A source behind one that passes removals on is not checked: it counts
- * only as a member of the effective source set. `notPassing` holds the versions that do not (see the function of that name). Cycles end (each
- * version once), and the depth is bounded by the number of rows, which are finite. Pure: the rows are the snapshot of one version.
+ * The removed-source walk of a version that is proposed (REQ-SEC-059): the sources to check, each under every place recorded for it (REQ-SEC-036). It starts at the
+ * effective source set and goes on behind every source that does not pass, which also counts for the place that it went from. It ends at one that passes. That one is
+ * checked when it is in the effective source set, and when a steward let it through after the version was written through which the walk met it: that version's own
+ * steward could not know of it. An order that is not known counts as after. Each version is looked behind once, so a cycle ends. Pure: the rows are the snapshot of one version.
  */
-export function removedSourceWalk(rows: readonly SnapshotRow[], notPassing: ReadonlySet<string>): Reached[] {
-  const out = new Map<string, Reached>();
-  const queue: string[] = [];
-  const expanded = new Set<string>();
-  const add = (versionId: string, recordedScopeId: string): void => {
-    const key = `${versionId}\u0000${recordedScopeId}`;
-    if (out.has(key)) return;
-    out.set(key, { versionId, recordedScopeId });
-    queue.push(versionId);
-  };
-  for (const r of rows) if (r.kind !== "chain") add(r.versionId, r.recordedScopeId);
-  while (queue.length > 0) {
-    const node = queue.shift() as string;
-    if (expanded.has(node) || !notPassing.has(node)) continue;
-    expanded.add(node);
-    for (const r of rows) if (r.kind === "chain" && r.viaVersionId === node && notPassing.has(r.versionId)) add(r.versionId, r.recordedScopeId);
+export function removedSourceWalk(rows: readonly SnapshotRow[], facts: ReadonlyMap<string, SourceFact>): Reached[] {
+  const recorded = new Map<string, Set<string>>();
+  const behind = new Map<string, string[]>();
+  for (const r of rows) {
+    recorded.set(r.versionId, (recorded.get(r.versionId) ?? new Set()).add(r.recordedScopeId));
+    if (r.kind !== "chain" || r.viaVersionId === null) continue;
+    const list = behind.get(r.viaVersionId);
+    if (list) list.push(r.versionId);
+    else behind.set(r.viaVersionId, [r.versionId]);
   }
-  return [...out.values()];
+  const check = new Set<string>();
+  const expanded = new Set<string>();
+  const met: Array<{ id: string; through: string | null }> = rows.filter((r) => r.kind !== "chain").map((r) => ({ id: r.versionId, through: null }));
+  for (let m = met.pop(); m; m = met.pop()) {
+    const { id, through } = m;
+    const fact = facts.get(id);
+    if (fact?.passes) {
+      const written = through === null ? null : facts.get(through)?.written;
+      if (written == null || fact.letThrough === null || fact.letThrough > written) check.add(id);
+      continue;
+    }
+    check.add(id);
+    if (expanded.has(id)) continue;
+    expanded.add(id);
+    for (const next of behind.get(id) ?? []) met.push({ id: next, through: id });
+  }
+  return [...check].flatMap((versionId) => {
+    const goneFrom = facts.get(versionId)?.goneFrom;
+    return [...new Set([...(recorded.get(versionId) ?? []), ...(goneFrom ? [goneFrom] : [])])].map((recordedScopeId) => ({ versionId, recordedScopeId }));
+  });
 }
 
 /** The versions among these that are removed now (gone, withheld or erased). Through a function, because a removed source may be one the caller cannot read. */
@@ -49,24 +72,25 @@ export async function removedAmong(db: Db, ids: readonly string[]): Promise<Set<
   return new Set(rows.map((r) => r.witan_removed_versions));
 }
 
-/**
- * The versions of this snapshot that do not pass removals on (REQ-SEC-059): all but those that are `published` or `superseded` in the shared place the snapshot
- * recorded for them. So also a proposal that went back or still waits, and one that was published in another place.
- */
-export async function notPassing(db: Db, rows: readonly SnapshotRow[]): Promise<Set<string>> {
-  if (rows.length === 0) return new Set();
-  const found = await db.query<{ id: string }>("select witan_sources_not_passing($1::text[], $2::text[]) as id", [rows.map((r) => r.versionId), rows.map((r) => r.recordedScopeId)]);
-  return new Set(found.rows.map((r) => r.id));
+/** The facts of the recorded sources of this snapshot. Through a function, because the caller may not read them all. */
+export async function sourceFacts(db: Db, rows: readonly SnapshotRow[]): Promise<Map<string, SourceFact>> {
+  if (rows.length === 0) return new Map();
+  const found = await db.query<{ id: string; passes: boolean; gone_from: string | null; let_through: string | null; written: string | null }>(
+    "select id, passes, gone_from, let_through, written from witan_source_facts($1::text[], $2::text[])",
+    [rows.map((r) => r.versionId), rows.map((r) => r.recordedScopeId)],
+  );
+  const number = (n: string | null): bigint | null => (n === null ? null : BigInt(n));
+  return new Map(found.rows.map((r) => [r.id, { passes: r.passes, goneFrom: r.gone_from, letThrough: number(r.let_through), written: number(r.written) }]));
 }
 
 /**
  * The recorded scopes that need a declassification for this snapshot, proposed to `targetScopeId` by the owner of `ownPrivateScopeId`: the distinct
- * recorded scopes of every incompatible version the walk reaches. A scope that no longer exists, or a private scope that is not the writer's, is
+ * scopes of every incompatible version the walk checks. A scope that no longer exists, or a private scope that is not the writer's, is
  * incompatible (fail closed). `listed` holds the listed scopes of the version, which count as recorded scopes of a source here (REQ-SEC-084 item 5). Sorted, so
  * the same snapshot always gives the same list.
  */
 export async function requirementScopes(db: Db, a: { rows: readonly SnapshotRow[]; listed: readonly string[]; targetScopeId: string; ownPrivateScopeId: string }): Promise<string[]> {
-  const reached = removedSourceWalk(a.rows, await notPassing(db, a.rows));
+  const reached = removedSourceWalk(a.rows, await sourceFacts(db, a.rows));
   const scopeIds = [...new Set([...reached.map((r) => r.recordedScopeId), ...a.listed])];
   if (scopeIds.length === 0) return [];
   const { rows } = await db.query<{ id: string; kind: string }>("select id, kind from scopes where id = any($1::text[])", [scopeIds]);

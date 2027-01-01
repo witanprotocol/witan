@@ -424,6 +424,8 @@ describe("the declassification page", () => {
     const behind = await a.e.put({ scope: fin(), kind: "group", status: "published", writer: a.e.w.carol, title: "Source behind", content: "Behind text" });
     await a.e.source(id, behind, "chain", fin(), removed);
     await a.e.source(id, "iv_gone_behind", "chain", fin(), removed);
+    // The source behind was approved before the removed one was written (REQ-SEC-059).
+    for (const [v, e] of [[behind, "approve"], [removed, "write"]]) await pool().query("insert into version_events (version_id, event) values ($1, $2)", [v, e]);
     const body = (await carol.req("GET", `/declassifications/${(await requirement(id, fin())).id}`)).body;
     expect(body).toContain("Salary bands");
     for (const text of ["Source behind", "Behind text"]) expect(body).not.toContain(text);

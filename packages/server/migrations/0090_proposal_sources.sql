@@ -3,7 +3,7 @@
 -- A write or proposal with a target and the delete of one of its sources take turns (REQ-SEC-038, REQ-SEC-051), and a correction of a version that is gone is told so.
 
 -- As in migration 0056, for every source but the writer's own private ones: also a shared version that the writer wrote themselves, and also one of the chain, which
--- a delete reaches when the version between them does not pass it on (REQ-SEC-059). The cascade of a delete holds the rows of what it hides or returns until it
+-- a delete reaches too (REQ-SEC-059). The cascade of a delete holds the rows of what it hides or returns until it
 -- commits, and it looks again after its locks. So a proposal either waits for it and sees its sources as they are then, or commits first and is found.
 create or replace function witan_lock_proposal_sources(vid text) returns void language plpgsql volatile security definer set search_path = pg_catalog, pg_temp as $$
 declare
@@ -32,19 +32,24 @@ $$;
 revoke all on function witan_predecessor_scope(text) from public;
 grant execute on function witan_predecessor_scope(text) to witan_app;
 
--- Which of these recorded sources no longer pass a removal on (REQ-SEC-059): a version passes it on only while it is `published` or `superseded` in the place that was
--- recorded for it. It answers only for the pairs that it is given, which come from the caller's own source snapshot.
-create function witan_sources_not_passing(ids text[], scopes text[]) returns setof text language sql stable security definer set search_path = pg_catalog, pg_temp as $$
-  select i from unnest(ids) as t(i)
-  except
-  select v.id from unnest(ids, scopes) as q(i, s) join public.item_versions v on v.id = q.i and v.scope_id = q.s
-   where v.status in ('published', 'superseded') and v.scope_kind <> 'private'
+-- What the removed-source walk has to know of each recorded source (REQ-SEC-059): whether it passes, which is `published` or `superseded` in every place recorded for it;
+-- the group or org scope that it was hidden in or deleted from; and the numbers of two events, its last approval or restore and its write. The numbers are in the order in
+-- which the server recorded the events, so no clock is compared. That holds as long as the counter of `version_events` caches none.
+create index version_events_version on version_events (version_id);
+create function witan_source_facts(ids text[], scopes text[]) returns table (id text, passes boolean, gone_from text, let_through bigint, written bigint)
+  language sql stable security definer set search_path = pg_catalog, pg_temp as $$
+  select q.i, coalesce(bool_and(v.scope_id = q.s and v.status in ('published', 'superseded') and v.scope_kind <> 'private'), false),
+         max(v.scope_id) filter (where v.status in ('withheld', 'erased') and v.scope_kind <> 'private'),
+         (select max(e.id) from public.version_events e where e.version_id = q.i and e.event in ('approve', 'restore')),
+         (select max(e.id) from public.version_events e where e.version_id = q.i and e.event = 'write')
+    from unnest(ids, scopes) as q(i, s) left join public.item_versions v on v.id = q.i group by q.i
 $$;
-revoke all on function witan_sources_not_passing(text[], text[]) from public;
-grant execute on function witan_sources_not_passing(text[], text[]) to witan_app;
+revoke all on function witan_source_facts(text[], text[]) from public;
+grant execute on function witan_source_facts(text[], text[]) to witan_app;
 
 -- Down Migration
-drop function witan_sources_not_passing(text[], text[]);
+drop function witan_source_facts(text[], text[]);
+drop index version_events_version;
 drop function witan_predecessor_scope(text);
 create function witan_predecessor_scope(vid text) returns table (scope_id text, scope_kind text) language sql stable security definer set search_path = pg_catalog, pg_temp as $$
   select p.scope_id, p.scope_kind

@@ -70,49 +70,54 @@ $$;
 revoke all on function witan_drop_delete_links() from public;
 grant execute on function witan_drop_delete_links() to witan_app;
 
--- What goes with a shared version `root` when it is deleted (REQ-SEC-038, REQ-ERA-011): the published and the replaced shared versions that were built on it, to the end
--- of the chain, are hidden. A waiting version (`waiting`) goes back to its writer when it was built on `root` or on one that is hidden, whoever wrote it, or on one
--- that goes back and that another person wrote (REQ-SEC-051). A private one stays, and one that is hidden already is passed over. Direct source rows of every kind
--- count. A `chain` row counts when the version it goes through does not pass a removal on (REQ-SEC-059): it is gone, hidden, private or waiting. One that is
--- published in another place than the row recorded was itself built on what goes, so it is hidden and hides the rest. A `chain` row never counts with `only_seen`, because nobody can see that link any more. With `only_seen` just those that the caller may read, reached through versions that
--- the caller may read (REQ-SEC-040): the versions of their scopes, and the ready proposals that are on their list or their own. Step by step and not as one
--- recursive query, whose plan is a bad guess for thousands.
+-- What is built on `root`, whatever state the versions between are in (REQ-SEC-038, REQ-ERA-011): every version whose snapshot names it, by a direct row or by one of the
+-- chain, and so on from each of those. The chain of a version names all that its sources name, except what was recorded in a private place (REQ-SEC-059 item 2). So behind
+-- the root and behind a version that had its source from such a place (`own`) every row is followed, and elsewhere the direct ones alone find the same versions: in a long
+-- chain they are few, and the others grow with its square.
+create index version_sources_direct on version_sources (source_version_id) where kind <> 'chain';
+create function witan_names(root text) returns setof text language sql stable security definer set search_path = pg_catalog, pg_temp as $$
+  with recursive r(i, own) as (
+    select root, true
+    union
+    select s.version_id, exists (select 1 from public.scopes c where c.id = s.recorded_scope_id and c.kind = 'private')
+      from r cross join lateral (
+        select d.version_id, d.recorded_scope_id from public.version_sources d where d.source_version_id = r.i and d.kind <> 'chain'
+        union all
+        select c.version_id, c.recorded_scope_id from public.version_sources c where r.own and c.source_version_id = r.i and c.kind = 'chain') s
+  )
+  select distinct i from r where i <> root
+$$;
+revoke all on function witan_names(text) from public;
+
+-- What a delete of the shared version `root` changes: of those versions the published and the replaced shared ones are hidden, and the waiting ones (`waiting`) go back to
+-- their writers (REQ-SEC-051). A private one stays, and so does one that is hidden already. With `only_seen` just what the page may count (REQ-SEC-040): those that the
+-- caller may read, reached over direct sources that the caller may read: the versions of their scopes, and the ready proposals that are on their list or their own.
 create function witan_built_on(root text, only_seen boolean) returns table (id text, waiting boolean) language plpgsql stable security definer set search_path = pg_catalog, pg_temp as $$
 #variable_conflict use_column
 declare
   readable text[] := string_to_array(current_setting('witan.read_scopes', true), ',');
   stewards text[] := string_to_array(current_setting('witan.steward_scopes', true), ',');
   person text := current_setting('witan.person', true);
-  hide text[] := array[root];
-  send_back text[] := '{}';
-  done text[] := array[root];
 begin
-  while cardinality(hide) + cardinality(send_back) > 0 loop
-    select coalesce(array_agg(n.i) filter (where not n.w), '{}'), coalesce(array_agg(n.i) filter (where n.w), '{}') into hide, send_back
-      from (
-        select d.id as i, d.status = 'pending' as w
-          from public.item_versions d
-         where d.id in (select s.version_id from public.version_sources s
-                         where s.source_version_id = any (hide)
-                           and (s.kind <> 'chain'
-                             or (not only_seen and not exists (select 1 from public.item_versions x where x.id = s.via_version_id and x.status in ('published', 'superseded') and x.scope_kind <> 'private'))))
-           and d.id <> all (done)
-           and ((d.status in ('published', 'superseded') and d.scope_kind <> 'private' and (not only_seen or d.scope_id = any (readable)))
-             or (d.status = 'pending' and (not only_seen or ((d.target_scope_id = any (stewards) or d.writer_handle = person) and public.witan_proposal_ready(d.id, d.target_scope_id)))))
-        union
-        select d.id, true
-          from public.version_sources s
-          join public.item_versions x on x.id = s.source_version_id
-          join public.item_versions d on d.id = s.version_id
-         where s.source_version_id = any (send_back) and d.status = 'pending' and d.writer_handle <> x.writer_handle
-           and (s.kind <> 'chain'
-             or (not only_seen and not exists (select 1 from public.item_versions b where b.id = s.via_version_id and b.status in ('published', 'superseded') and b.scope_kind <> 'private')))
-           and d.id <> all (done)
-           and (not only_seen or ((d.target_scope_id = any (stewards) or d.writer_handle = person) and public.witan_proposal_ready(d.id, d.target_scope_id)))
-      ) n;
-    done := done || hide || send_back;
-    return query select u, false from unnest(hide) u union all select u, true from unnest(send_back) u;
-  end loop;
+  if not only_seen then
+    return query
+      select d.id, d.status = 'pending' from public.witan_names(root) n(i) join public.item_versions d on d.id = n.i
+       where d.status = 'pending' or (d.status in ('published', 'superseded') and d.scope_kind <> 'private');
+    return;
+  end if;
+  return query
+  with recursive seen as materialized (
+    select d.id, d.status = 'pending' as w from public.witan_names(root) n(i) join public.item_versions d on d.id = n.i
+     where (d.status in ('published', 'superseded') and d.scope_kind <> 'private' and d.scope_id = any (readable))
+        or (d.status = 'pending' and (d.target_scope_id = any (stewards) or d.writer_handle = person) and public.witan_proposal_ready(d.id, d.target_scope_id))
+  ), edges as materialized (
+    select s.source_version_id as a, c.id as b, c.w from seen c join public.version_sources s on s.version_id = c.id and s.kind <> 'chain'
+  ), hit(i, w) as (
+    select e.b, e.w from edges e where e.a = root
+    union
+    select e.b, e.w from hit h join edges e on e.a = h.i where not h.w
+  )
+  select i, w from hit;
 end
 $$;
 revoke all on function witan_built_on(text, boolean) from public;
@@ -298,6 +303,8 @@ $$;
 drop function witan_erase_rows(text[], timestamptz, text, text, text, text);
 drop function witan_delete_affects(text);
 drop function witan_built_on(text, boolean);
+drop function witan_names(text);
+drop index version_sources_direct;
 drop function witan_drop_delete_links();
 drop function witan_delete_link(bytea, timestamptz);
 drop function witan_add_delete_link(text, bytea, text, timestamptz, timestamptz);

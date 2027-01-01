@@ -55,6 +55,7 @@ describe("witan backup and witan load", () => {
     const body = { title: `${CANARY} title`, content: `${CANARY} body` };
     note = await seedVersion(env, { orgId: w.orgId, scopeId: w.scopes.priv.alice, scopeKind: "private", status: "private", writer: w.alice, body });
     shared = await seedVersion(env, { orgId: w.orgId, scopeId: w.scopes.fin, scopeKind: "group", status: "published", writer: w.alice, versionNumber: 1, body });
+    for (const e of ["write", "approve"]) await k.db.pool.query("insert into version_events (version_id, event) values ($1, $2)", [shared.id, e]);
     await k.db.pool.query("select readlog.ensure_partitions()");
     await k.db.pool.query("insert into readlog.entries (person_handle, version_id, recorded_scope_id) values ($1, 'readlog-canary', $2)", [w.bob, w.scopes.fin]);
     await k.db.pool.query("insert into erased_sources (version_id, source_version_id, recorded_scope_id, kind) values ('iv_deleted_canary', 'iv_source', $1, 'observed')", [w.scopes.fin]);
@@ -196,6 +197,14 @@ describe("witan backup and witan load", () => {
         const opened = await openVersions([permitFor(note.ref, w.alice), permitFor(shared.ref, w.bob)], ctx);
         expect(opened.opened.get(note.id)?.content).toBe(`${CANARY} body`);
         expect(opened.opened.get(shared.id)?.content).toBe(`${CANARY} body`);
+        // The order of the events decides who is asked about a source (REQ-SEC-059): their numbers came along, the next ones are higher, and the counter sets none aside.
+        const events = async (p: typeof pool) => (await p.query<{ id: string; event: string }>("select id, event from version_events order by id")).rows;
+        const before = await events(k.db.pool);
+        expect(before.map((e) => e.event)).toEqual(["write", "approve"]);
+        expect(await events(pool)).toEqual(before);
+        await pool.query("insert into version_events (version_id, event) values ($1, 'restore')", [shared.id]);
+        expect(BigInt((await events(pool)).find((e) => e.event === "restore")?.id ?? 0)).toBeGreaterThan(BigInt(before[1]?.id ?? 0));
+        expect((await pool.query("select cache_size::int as n from pg_sequences where sequencename = 'version_events_id_seq'")).rows).toEqual([{ n: 1 }]);
         const rec = (await pool.query("select attrs from audit_records where action = 'deployment.restore'")).rows;
         expect(rec, "the restore record names the start of the item store dump").toEqual([{ attrs: { backup_time: (await content(file("items"))).header.items_started_at } }]);
         expect(await writesPausedUntil(srv.pool, k.clock)).not.toBeNull();
