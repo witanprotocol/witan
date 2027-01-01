@@ -9,7 +9,7 @@ import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { DEFAULT_CLIENT, type AuditHead, type AuditRecordOut, type AuditVerify, type ServerAdapter } from "../adapter.js";
 import { canary, FIXTURE_DIRECTORY } from "../fixture.js";
 import { grep } from "../grep.js";
-import { notBuilt } from "./support.js";
+import { newAlerts, notBuilt } from "./support.js";
 import type { World } from "./world.js";
 
 const ADMIN = "dave";
@@ -297,7 +297,7 @@ export function auditCases(a: ServerAdapter, w: World): void {
           expect(await floorSeq()).toBe(o.floor);
         };
         const alertAndRestoreHint = async (since: string): Promise<void> => {
-          const alerts = Number((await sqlItem("select coalesce(sum(occurrences), 0) from integrity_alerts")).trim());
+          const alerts = await newAlerts(async () => Number((await sqlItem("select coalesce(sum(occurrences), 0) from integrity_alerts")).trim()), (n) => n > 0);
           expect(alerts, "the integrity alert is raised").toBeGreaterThan(0);
           const logs = (await a.logs(since)).server;
           expect(logs, "the log line names a restore as the way back").toMatch(/restore/i);

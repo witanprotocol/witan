@@ -21,7 +21,7 @@ import { totpAt } from "../totp.js";
 import { ADMIN_PATH, outcomeOf } from "../admin-driver.js";
 import { UNREADABLE_WORDS } from "./admin-support.js";
 import { fixtureSanity } from "./leak.js";
-import { alertRowLines, alertRowsText, notBuilt } from "./support.js";
+import { alertRowLines, alertRowsText, newAlerts, newPageAlerts, notBuilt } from "./support.js";
 import type { World } from "./world.js";
 
 /** A shipped blocklist entry the server documents (REQ-SEC-064); set WITAN_CONFORMANCE_BLOCKLIST_ENTRY to the one its documentation names. */
@@ -933,7 +933,7 @@ export function account2cCases(w: World): void {
           const m = await acc.signIn(mallory, { password: q, factor: "none" });
           expect(await acc.signedIn(m.browser), "Q signs no one in as mallory").toBe(false);
           D.expectSameResponse(m.page, await D.unknownName(mallory, q), "the response for an unknown name");
-          expect((await alerts()) - before, "the integrity alert is raised for the unreadable row").toBeGreaterThanOrEqual(1);
+          expect((await newAlerts(alerts, (n) => n > before)) - before, "the integrity alert is raised for the unreadable row").toBeGreaterThanOrEqual(1);
           expect(grep(Buffer.from(await alertRows(), "utf8"), [mallory, ghost, hash]), "the alert is content-free").toEqual([]);
           // The admin page (TC-AUTH-049 (b) admin page): the row is listed as unreadable with its admin role, never as an account that can sign in; dave sees the alert.
           const d = await a.admin.fresh("dave");
@@ -944,7 +944,7 @@ export function account2cCases(w: World): void {
           expect(row, `the row says the account cannot be read (${row.slice(0, 200)})`).toMatch(UNREADABLE_WORDS);
           expect(row, "with its admin role").toMatch(/admin/i);
           expect(row, "never with its name or as an account that signs in").not.toMatch(new RegExp(`${mallory}|enabled|authenticator app|passkey`, "i"));
-          expect((await a.admin.alertRows(await a.admin.fresh("dave"))).join("\n"), "dave sees the integrity alert on the alerts page").not.toBe(pageAlertsBefore);
+          expect(await newPageAlerts(a, pageAlertsBefore), "dave sees the integrity alert on the alerts page").not.toBe(pageAlertsBefore);
         },
       );
     });
@@ -963,9 +963,9 @@ export function account2cCases(w: World): void {
         await D.flipByte(e.handle);
         await D.started();
         flipped = (await acc.signIn(e.user, { password: e.p0 })).page;
-        expect((await alerts()) - alertsBefore, "the integrity alert is raised for erin's record").toBeGreaterThanOrEqual(1);
+        expect((await newAlerts(alerts, (n) => n > alertsBefore)) - alertsBefore, "the integrity alert is raised for erin's record").toBeGreaterThanOrEqual(1);
         expect(grep(await alertRowsText(a, [e.handle]), [e.user, e.handle]), "and is content-free: no name, and her handle only as the subject of her record's alert (REQ-CRYPT-130 items 1 and 2)").toEqual([]);
-        const shown = await pageAlerts();
+        const shown = await newPageAlerts(a, pageBefore);
         expect(shown, "dave sees the alert for erin's record on the admin page").not.toBe(pageBefore);
         expect(shown.includes(e.user), "the page's alert names no account").toBe(false);
       } finally {
@@ -998,9 +998,9 @@ export function account2cCases(w: World): void {
         const own = await acc.signIn("carol", { password: D.pwOf("carol"), factor: "none" });
         expect(await acc.signedIn(own.browser), "carol's own password reaches frank's record, whose name differs: no session").toBe(false);
         D.expectSameResponse(own.page, unknown, `and the response is the one for an unknown name (the entry points at ${pointedTo === frank ? "frank" : pointedTo === carol ? "carol" : "another"} before the start; carol has ${carolRows} entries left; the page: ${own.page.text.replace(/\s+/g, " ").slice(0, 300)})`);
-        expect((await alerts()) - entryAlerts, "the integrity alert is raised for carol's entry").toBeGreaterThanOrEqual(1);
+        expect((await newAlerts(alerts, (n) => n > entryAlerts)) - entryAlerts, "the integrity alert is raised for carol's entry").toBeGreaterThanOrEqual(1);
         expect(grep(await alertRowsText(a, [await w.handle("frank")], entryRowsBefore), ["carol", await w.handle("carol"), await w.handle("frank")]), "the alert is content-free: no name, not carol's handle, and frank's only as the subject of the record the entry reached (REQ-CRYPT-130 items 1 and 2)").toEqual([]);
-        expect(await pageAlerts(), "dave sees the alert for carol's entry on the admin page").not.toBe(entryPageBefore);
+        expect(await newPageAlerts(a, entryPageBefore), "dave sees the alert for carol's entry on the admin page").not.toBe(entryPageBefore);
       } finally {
         await D.stopped();
         await D.pointEntry(entry, carol);
