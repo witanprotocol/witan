@@ -6,6 +6,7 @@
 import pg from "pg";
 import { establishContext, type ContextDeps, type RequestCtx } from "../../src/authz/context.js";
 import type { Pdp } from "../../src/authz/pdp.js";
+import { surviveLostConnections } from "../../src/db/lost-connection.js";
 import { runtimeConfig } from "../../src/db/roles.js";
 import type { PersonHandle } from "../../src/directory/types.js";
 import { ID_PREFIXES, mintId } from "../../src/ids.js";
@@ -99,7 +100,7 @@ export async function startSearchEnv(dbOpts: { hostPort?: number } = {}): Promis
   const w = await makeWorld(k.db.pool, { pool: k.db.pool, ring: k.ring, keys: k.keys, clock: k.clock });
   const idxRing = createKeyringStore(k.db.indexerCfg);
   const kr = new pg.Pool({ connectionString: k.db.cfg.keyringDatabaseUrl, max: 2 });
-  kr.on("error", () => undefined);
+  surviveLostConnections(kr);
   const alarms: SearchAlarm[] = [];
   const projection = createProjection({ indexer: k.db.indexer, app: k.db.app, keys: k.keys, ring: idxRing, embedder, clock: k.clock });
 
