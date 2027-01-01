@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { settleAllAlerts } from "../../src/alerts/raise.js";
 import type { PersonHandle } from "../../src/directory/types.js";
 import { ReadAudit } from "../../src/items/read-audit.js";
 import { createProjection } from "../../src/search/projection.js";
@@ -708,6 +709,162 @@ describe("the Brain pages", () => {
       const hidden = await shared(w().scopes.other, "People one");
       await a.e.put({ scope: w().scopes.fin, kind: "group", status: "withheld", writer: w().carol, title: "Withheld", content: "x" }).then(async (id) => expect((await get(alice, note(id))).body).toBe(random.body));
       for (const id of [hidden, "x"]) expect((await get(alice, note(id))).body).toBe(random.body);
+    });
+  });
+
+  describe("a note that was replaced (REQ-BRAIN-011, 014)", () => {
+    /** A correction by alice, as the tools and the approval leave it: published in the place of the note, or still waiting. */
+    const correction = async (of: string, title: string, o: { waits?: boolean; draft?: boolean } = {}) => {
+      const shared = !o.waits && !o.draft;
+      const scope = shared ? w().scopes.fin : w().scopes.priv.alice;
+      const id = await younger(await a.e.put({ scope, kind: shared ? "group" : "private", status: shared ? "published" : o.waits ? "pending" : "private", writer: w().alice, title, content: `${title} text`, supersedes: of, ...(o.waits ? { target: { id: w().scopes.fin, kind: "group" as const } } : {}) }));
+      if (!o.waits) await replace(of);
+      return id;
+    };
+    const replace = async (id: string) => {
+      await pool().query("update item_versions set status = 'superseded', superseded_at = '2026-12-03T10:00:00Z' where id = $1", [id]);
+      await pool().query("insert into version_events (version_id, event, actor_handle, at) values ($1, 'supersede', $2, '2026-12-03T10:00:00Z')", [id, w().carol]);
+    };
+    const SIGNS = /older|replaced/i;
+
+    it("opens for whoever may read it, says that it is an older version and leads to the next one, and back; neither title is shown or recorded", async () => {
+      const old = await shared(w().scopes.fin, "First text");
+      const waiting = [await correction(old, "Waiting text", { waits: true })];
+      // A correction that only waits is no sign on the note, for its writer neither.
+      const before = await get(alice, note(old));
+      expect(text(before.body)).not.toMatch(SIGNS);
+      expect(before.body).not.toContain(waiting[0]);
+      const next = await correction(old, "Second text");
+      // One that waits has an ID before the one that replaced it, and one an ID after it: the order of the IDs decides nothing.
+      while (!waiting.some((x) => x < next) || !waiting.some((x) => x > next)) waiting.push(await correction(old, "Waiting text", { waits: true }));
+      await pool().query("delete from readlog.entries");
+      const res = await get(alice, note(old));
+      expect(text(res.body)).toMatch(/In Finance Everyone in Finance can read it\. This is an older version\. It was replaced on 3 December(?: \d{4})?\. Open the version that replaced it/);
+      expect(res.body).toContain(`<a href="${note(next)}">Open the version that replaced it</a>`);
+      expect(text(res.body)).toContain("First text text");
+      for (const hidden of ["Second text", ...waiting, "Waiting text"]) expect(res.body).not.toContain(hidden);
+      expect(await logged()).toEqual([`${old} ${w().scopes.fin} read`]);
+      const now = await get(alice, note(next));
+      expect(now.body).toContain(`This version replaced an older one. <a href="${note(old)}">Open the older version</a>`);
+      expect(now.body).not.toContain("First text");
+      // The history says that it was replaced, to every reader and without who did it; that of the new version does not.
+      expect(text(res.body)).toMatch(/Replaced 3 December/);
+      expect(text(res.body)).not.toMatch(/Replaced 3 December[^.]*(?:carol|colleague)/i);
+      expect(text(now.body)).not.toMatch(/Replaced \d/);
+      // Someone outside the place gets the one "not found".
+      const bob = await a.browserFor(w().bob);
+      expect((await get(bob, note(old))).statusCode).toBe(404);
+    });
+
+    it("is not linked when its row does not match its key, and an admin is told (REQ-CRYPT-122)", async () => {
+      const old = await shared(w().scopes.fin, "First text");
+      // A note of People that storage access moved into Finance, as the one that replaced it.
+      const moved = await a.e.put({ scope: w().scopes.other, kind: "group", status: "published", writer: w().bob, title: "Moved", content: "x", supersedes: old });
+      await pool().query("update item_versions set scope_id = $2 where id = $1", [moved, w().scopes.fin]);
+      await replace(old);
+      const res = await get(alice, note(old));
+      expect(text(res.body)).toContain("This is an older version.");
+      expect(res.body).not.toContain(moved);
+      expect(text((await get(alice, note(await correction(moved, "Of the moved one", { waits: true })))).body)).not.toContain("This is a correction");
+      await settleAllAlerts();
+      expect((await pool().query("select kind from integrity_alerts")).rows).toEqual([{ kind: "item_missing_data_key" }]);
+    });
+
+    it("the writer's page of a correction says so, in words that follow the corrected note alone, and says nothing when the writer may not read it (REQ-BRAIN-030 item 8)", async () => {
+      const old = await shared(w().scopes.fin, "First text");
+      const plain = async (id: string) => (await get(alice, note(id))).body.replace(/<h1[^]*?<\/h1>/, "").replace(/Alice (?:asks|got back) text/, "").replaceAll(id, "ID");
+      const waits = await correction(old, "Alice asks", { waits: true });
+      const back = await younger(await a.e.put({ scope: w().scopes.priv.alice, kind: "private", status: "private", writer: w().alice, title: "Alice got back", content: "Alice got back text", supersedes: old }));
+      await returned(back);
+      const none = [await younger(await a.e.put({ scope: w().scopes.priv.alice, kind: "private", status: "pending", writer: w().alice, title: "Alice asks", content: "Alice asks text", target: { id: w().scopes.fin, kind: "group" } })), await mine("Alice got back")] as const;
+      await returned(none[1]);
+      await pool().query("update item_versions set created_at = '2026-12-01T00:00:00Z' where id = any($1::text[])", [[waits, back, ...none]]);
+      const link = `<a href="${note(old)}">Open the note it corrects</a>`;
+      const IF_APPROVED = "If it is approved, everyone in Finance can read it.";
+      const says = async (id: string) => text((await get(alice, note(id))).body);
+
+      expect(await says(waits)).toMatch(/may not see it\. This is a correction\. If it is approved, it replaces a note in Finance ?\. Open the note it corrects Alice asks text/);
+      expect(await says(waits)).toContain(IF_APPROVED);
+      expect(await says(back)).toMatch(/Returned to you on 2 December\. Not shared\. This is a correction of a note in Finance ?\. Open the note it corrects Alice got back text/);
+      const bodies = async () => Promise.all([waits, back].map(async (id) => (await get(alice, note(id))).body));
+      for (const body of await bodies()) expect(body).toContain(link);
+
+      await replace(old);
+      await pool().query("delete from readlog.entries");
+      expect(await says(waits)).toMatch(/This is a correction of a note in Finance that has been replaced since\. It can no longer be published\. To change the note, ask your AI app to correct the newest version\. Open the note it corrects/);
+      expect(await says(waits)).not.toContain("If it is approved");
+      expect(await says(waits)).toContain("You see the answer here.");
+      expect(await says(back)).toMatch(/This is a correction of a note in Finance that has been replaced since\. It can no longer replace that note\. To change the note, ask your AI app to correct the newest version\. Open the note it corrects/);
+      for (const body of await bodies()) {
+        expect(body).toContain(link);
+        // No title, no date of the replacement, and nothing in the history of the correction.
+        expect(text(body)).not.toMatch(/First text|3 December|Replaced \d/);
+      }
+      expect([...new Set((await logged()).map((x) => x.split(" ")[0]))].sort()).toEqual([waits, back].sort());
+
+      // Withheld, gone from its place or not readable: the page of a note that corrects none.
+      const same = async (label: string) => {
+        for (const [i, id] of [waits, back].entries()) expect(await plain(id), label).toBe(await plain(none[i] as string));
+      };
+      await pool().query("update item_versions set status = 'withheld' where id = $1", [old]);
+      await same("withheld");
+      await unmember(w().alice, "G-fin");
+      try {
+        for (const status of ["withheld", "superseded", "published"]) {
+          await pool().query("update item_versions set status = $2, superseded_at = case when $2 = 'superseded' then now() end where id = $1", [old, status]);
+          await same(`left, ${status}`);
+        }
+      } finally {
+        await member(w().alice, "G-fin");
+      }
+    });
+
+    it("is in no list, no search and no number, and is marked where another note is based on it (TC-LEAK-105)", async () => {
+      const old = await shared(w().scopes.fin, "First text", w().alice);
+      const next = await correction(old, "Second text");
+      const [based, org] = [await shared(w().scopes.fin, "Summary"), await shared(w().scopes.org, "Org summary")];
+      for (const x of [based, org]) await a.e.cite(x, [old]);
+      await a.e.cite(old, [org]);
+      for (const url of [place(w().scopes.fin), `/brain/wrote/${w().scopes.fin}`]) {
+        const body = (await get(alice, url)).body;
+        expect(body, url).toContain(next);
+        expect(body, url).not.toContain(old);
+      }
+      expect(text((await get(alice, "/brain")).body)).toContain("Finance 2 notes");
+      const found = (await search(alice, { q: "First Second text" })).body;
+      expect(found).toContain(next);
+      expect(found).not.toContain(old);
+      expect(text((await get(alice, note(based))).body)).toContain("First text In Finance , older version");
+      expect(text((await get(alice, note(org))).body)).toContain("A note in Finance Older version. Open it to see its title");
+      // And it is no longer named as a note that uses another one.
+      expect((await get(alice, note(org))).body.split("Used in")[1] ?? "").not.toContain(old);
+    });
+
+    it("a draft its writer replaced opens for the writer alone, and a published note tells its readers nothing of the draft before it", async () => {
+      const first = await mine("Draft one");
+      const second = await correction(first, "Draft two", { draft: true });
+      const body = (await get(alice, note(first))).body;
+      expect(text(body)).toMatch(/Only you can see this This is an older version\. It was replaced on 3 December/);
+      expect(body).toContain(note(second));
+      expect((await get(alice, "/brain/mine")).body).not.toContain(first);
+      const carol = await a.browserFor(w().carol);
+      expect((await get(carol, note(first))).statusCode).toBe(404);
+      // A correction of an own draft is no correction of a shared note.
+      expect(text((await get(alice, note(second))).body)).not.toContain("This is a correction");
+      const shared = await correction(second, "Shared");
+      const hers = (await get(carol, note(shared))).body;
+      expect(text(hers)).not.toMatch(SIGNS);
+      for (const d of [first, second]) expect(hers).not.toContain(d);
+      expect((await get(alice, note(shared))).body).toContain(note(second));
+      // Who left the place still has the draft, and no link to what replaced it.
+      await unmember(w().alice, "G-fin");
+      try {
+        const left = (await get(alice, note(second))).body;
+        expect(text(left)).toContain("This is an older version.");
+        expect(left).not.toContain(shared);
+      } finally {
+        await member(w().alice, "G-fin");
+      }
     });
   });
 

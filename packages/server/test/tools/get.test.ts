@@ -180,15 +180,39 @@ describe("brain_get (REQ-TOOL-301, 007, 008, 009; REQ-ITEM-013, 021; REQ-RET-007
     });
   });
 
-  describe("REQ-ITEM-021: successors and predecessors (slice 2a: a superseded version is read by nobody)", () => {
-    it("a superseded version is NOT_FOUND, and its successor omits `supersedes` without a marker", async () => {
-      const oldId = await e.put({ scope: e.w.scopes.org, kind: "org", status: "superseded", writer: e.w.carol, title: "v1", content: "old" });
-      const newId = await e.put({ scope: e.w.scopes.org, kind: "org", writer: e.w.carol, title: "v2", content: "new", supersedes: oldId });
-      expect(await get(oldId)).toBe(NOT_FOUND);
-      const w = item(await get(newId));
-      expect(w.status).toBe("published");
-      expect("supersedes" in w).toBe(false);
-      expect(JSON.stringify(w)).not.toContain(oldId);
+  describe("REQ-ITEM-021: successors and predecessors", () => {
+    const replacedAt = (id: string) => e.k.db.pool.query("update item_versions set superseded_at = '2026-12-02T08:00:00Z' where id = $1", [id]);
+
+    it("a member reads a superseded version with its links and the time it was replaced; a non-member gets the answer for a random id", async () => {
+      const old = await e.put({ scope: e.w.scopes.fin, kind: "group", status: "superseded", writer: e.w.carol, title: "v1", content: "old" });
+      const cur = await e.put({ scope: e.w.scopes.fin, kind: "group", writer: e.w.carol, title: "v2", content: "new", supersedes: old });
+      await replacedAt(old);
+      const was = item(await get(old, e.w.alice));
+      expect(was).toMatchObject({ status: "superseded", superseded_by: cur, provenance: { superseded_at: "2026-12-02T08:00:00.000Z" } });
+      expect(item(await get(cur, e.w.alice))).toMatchObject({ status: "published", supersedes: old });
+      expect(await get(old, e.w.bob)).toBe(NOT_FOUND);
+      expect(await get(old, e.w.alice, "ag-nopriv")).not.toBe(NOT_FOUND); // the grant on the group is enough
+    });
+
+    it("the owner reads their own superseded draft, through an agent that may read private; nobody else does", async () => {
+      const old = await e.put({ scope: e.w.scopes.priv.alice, kind: "private", status: "superseded", writer: e.w.alice, title: "draft 1", content: "old" });
+      const cur = await e.put({ scope: e.w.scopes.priv.alice, kind: "private", status: "pending", writer: e.w.alice, title: "draft 2", content: "new", supersedes: old, target: { id: e.w.scopes.fin, kind: "group" } });
+      // T6 replaced the draft when its successor was written, so the link stays while the successor waits.
+      expect(item(await get(old, e.w.alice))).toMatchObject({ status: "superseded", scope: { type: "private" }, superseded_by: cur });
+      expect(await get(old, e.w.alice, "ag-nopriv")).toBe(NOT_FOUND);
+      for (const other of [e.w.bob, e.w.carol]) expect(await get(old, other)).toBe(NOT_FOUND);
+    });
+
+    it.each(["pending", "private"] as const)("a %s correction of a shared version gives no superseded_by, to its writer either (TC-LEAK-024, 112)", async (status) => {
+      const cur = await e.put({ scope: e.w.scopes.fin, kind: "group", writer: e.w.carol, title: "v1", content: "current" });
+      const before = JSON.stringify(item(await get(cur, e.w.alice)));
+      const c = await e.put({ scope: e.w.scopes.priv.alice, kind: "private", status, writer: e.w.alice, title: "v2", content: "better", supersedes: cur, ...(status === "pending" ? { target: { id: e.w.scopes.fin, kind: "group" as const } } : {}) });
+      expect(JSON.stringify(item(await get(cur, e.w.alice)))).toBe(before);
+      expect(item(await get(c, e.w.alice))).toMatchObject({ supersedes: cur });
+      // Nor once another correction has replaced it: the link names that one alone.
+      await e.k.db.pool.query("update item_versions set status = 'superseded' where id = $1", [cur]);
+      const won = await e.put({ scope: e.w.scopes.fin, kind: "group", writer: e.w.carol, title: "v2 of carol", content: "published", supersedes: cur });
+      expect(item(await get(cur, e.w.alice)).superseded_by).toBe(won);
     });
 
     it("a successor the caller may not see is omitted without a marker", async () => {

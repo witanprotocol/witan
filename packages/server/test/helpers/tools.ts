@@ -26,6 +26,7 @@ import { brainReject } from "../../src/tools/reject.js";
 import { brainRemember } from "../../src/tools/remember.js";
 import type { ToolOutcome } from "../../src/tools/result.js";
 import { brainSearch } from "../../src/tools/search.js";
+import { brainSupersede } from "../../src/tools/supersede.js";
 import { brainWithdraw } from "../../src/tools/withdraw.js";
 import type { ToolName } from "../../src/tools/schemas.js";
 import type { ToolDeps } from "../../src/tools/shared.js";
@@ -50,6 +51,7 @@ const RUN: Record<ToolName, (d: ToolDeps, t: TokenContext, args: unknown) => Pro
   brain_list_scopes: brainListScopes,
   brain_list_pending: brainListPending,
   brain_reject: brainReject,
+  brain_supersede: brainSupersede,
 };
 
 export interface Who {

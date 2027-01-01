@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
-// Helpers of the Brain page cases (spec/brain-page.md; TC-LEAK-088 to 115, TC-POIS-056, 063, 066, TC-CRYPT-041). The harness assumes the addresses `/brain`,
+// Helpers of the Brain page cases (spec/brain-page.md; TC-LEAK-088 to 115 and 123, TC-POIS-056, 063, 066, TC-CRYPT-041). The harness assumes the addresses `/brain`,
 // `/brain/mine`, `/brain/wrote`, `/brain/scopes/<scope ID>` and `/brain/notes/<version ID>`; everything else is found by following the links and the one search
 // form of a page, as a person does.
 import { randomBytes } from "node:crypto";
@@ -107,13 +107,13 @@ export function brainSupport(w: World) {
     const made = await a.seedItems([{ key, scope, status: "published", writer: o.writer ?? people.writer, approver: o.approver ?? people.approver, title, content, ...(o.sources ? { sources: Object.keys(prior) } : {}) }], { [scope]: w.scope(scope) }, prior);
     return { id: (made[key] as { versionId: string }).versionId, title, content };
   };
-  /** A note written with `brain_remember` through claude: private, or pending to `target` (a scope's label, or its ID). */
-  const write = async (user: string, o: { target?: string; sources?: string[]; title?: string; content?: string; external?: { uri: string; title?: string }[] } = {}): Promise<Proposed> => {
+  /** A note written with `brain_remember` through claude: private, or pending to `target` (a scope's label, or its ID). With `corrects`, a correction of that note. */
+  const write = async (user: string, o: { target?: string; sources?: string[]; title?: string; content?: string; external?: { uri: string; title?: string }[]; corrects?: string } = {}): Promise<Proposed> => {
     const marker = uniq("pg");
     const title = o.title ?? `Written ${marker}`;
     const sources = [...(o.sources ?? []).map((item_id) => ({ type: "item", item_id })), ...(o.external ?? []).map((x) => ({ type: "external", ...x }))];
     const target = o.target === undefined ? undefined : o.target.startsWith("sc_") ? o.target : w.scope(o.target);
-    const r = await w.call(user, "claude", "brain_remember", { title, content: o.content ?? `Body ${marker}.`, ...(target === undefined ? {} : { target_scope_id: target }), ...(sources.length > 0 ? { sources } : {}) });
+    const r = await w.call(user, "claude", o.corrects === undefined ? "brain_remember" : "brain_supersede", { title, content: o.content ?? `Body ${marker}.`, ...(o.corrects === undefined ? {} : { item_id: o.corrects }), ...(target === undefined ? {} : { target_scope_id: target }), ...(sources.length > 0 ? { sources } : {}) });
     expect(r.isError, `${user} writes ${marker}: ${r.text.slice(0, 300)}`).toBe(false);
     const itemId = itemIdOf(r);
     return { itemId, versionId: String((await a.inspect(itemId)).fields["version_id"] ?? itemId), marker, title, text: r.text };

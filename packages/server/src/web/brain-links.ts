@@ -9,11 +9,11 @@ import type { VersionRef } from "../authz/permit.js";
 import { directRows } from "../items/provenance.js";
 import { openScopeNames, type IntegrityReason, type ItemBody } from "../items/sealing.js";
 import { authentic } from "../tools/shared.js";
-import { backTo, ICONS, nameOf, notePath, type BrainPages, type BrainRequest } from "./brain-page.js";
+import { backTo, ICONS, nameOf, type BrainPages, type BrainRequest } from "./brain-page.js";
 import { bindingOf, cursorOf, openTitles, PAGE, pager, staleView } from "./brain-rows.js";
 import { externalHref, html, isOwnAddress, markerNote, OWN_ADDRESS, showText, titleHtml, written, type Html } from "./html.js";
 import { fillPage, sealPageCursor, type PageCursor } from "./page-cursor.js";
-import { isVersionId } from "./refs.js";
+import { isVersionId, notePath } from "./refs.js";
 
 /** At most this many links of a side are drawn (REQ-BRAIN-016). */
 const DRAWN = 6;
@@ -25,9 +25,10 @@ const aboutSide = (side: LinkSide): Html => html`<p class="about-side">${ABOUT[s
 const linksPath = (id: string, side: LinkSide): string => `${notePath(id)}/${side}`;
 
 type Row = { id: string; pos: string[]; ref: VersionRef | null; external?: { uri: string; title?: string } };
-/** One link of a page: a note with its title, or null for one whose title is not shown; or an address outside the brain. */
+/** One link of a page: a note with its title, or null for one whose title is not shown; or an address outside the brain. `own`: in the person's own private scope. */
 interface Link {
   ref: VersionRef | null;
+  own: boolean;
   title: string | null;
   external?: { uri: string; title?: string };
 }
@@ -85,6 +86,18 @@ async function usedIn({ ctx }: BrainRequest, shown: VersionRef, dir: PageCursor[
   return rows.map((r) => ({ id: r.id, pos: [r.t, r.id], ref: refOf(r) }));
 }
 
+/**
+ * The notes among these that the person may read, opening none: that the wrap of each matches its row is still checked, as for a link in a tool result
+ * (REQ-CRYPT-122).
+ */
+export async function readableUnopened(b: BrainPages, r: BrainRequest, refs: readonly VersionRef[]): Promise<Set<string>> {
+  const failures: Array<[IntegrityReason, string]> = [];
+  const permitted = (await checkVersionsForBrain(r.ctx, refs)).map((p) => p.id);
+  const sound = await authentic(b.deps.tools, r.ctx.client, permitted, async (reason, keyId) => void failures.push([reason, keyId]));
+  r.laters.push(async () => void (await Promise.all(failures.map(([reason, keyId]) => b.report(reason, keyId)))));
+  return sound;
+}
+
 /** One page of the links of a side. `body` is the shown note's own, for what it cites outside the brain. */
 export async function loadLinks(b: BrainPages, r: BrainRequest, shown: VersionRef, side: LinkSide, body: ItemBody | null, from: PageCursor | null): Promise<Links> {
   const mayTitle = await titleRule(r, shown);
@@ -102,16 +115,12 @@ export async function loadLinks(b: BrainPages, r: BrainRequest, shown: VersionRe
     open: async (rows) => {
       const refs = rows.flatMap((x) => x.ref ?? []);
       for (const [id, x] of await openTitles(b, r, refs.filter(mayTitle))) titles.set(id, x.title);
-      // A link without a title is not decrypted; that its wrap matches its row is still checked, as for a link in a tool result.
-      const failures: Array<[IntegrityReason, string]> = [];
-      const others = (await checkVersionsForBrain(r.ctx, refs.filter((v) => !mayTitle(v)))).map((p) => p.id);
-      const sound = await authentic(b.deps.tools, r.ctx.client, others, async (reason, keyId) => void failures.push([reason, keyId]));
-      r.laters.push(async () => void (await Promise.all(failures.map(([reason, keyId]) => b.report(reason, keyId)))));
+      const sound = await readableUnopened(b, r, refs.filter((v) => !mayTitle(v)));
       return new Set([...rows.filter((x) => x.ref === null).map((x) => x.id), ...refs.filter((v) => titles.has(v.id) || sound.has(v.id)).map((v) => v.id)]);
     },
   });
-  const links = page.shown.map((x): Link => ({ ref: x.ref, title: titles.get(x.id) ?? null, ...(x.external ? { external: x.external } : {}) }));
-  const scopes = links.flatMap((l) => (l.ref?.status === "published" ? [l.ref.scopeId] : []));
+  const links = page.shown.map((x): Link => ({ ref: x.ref, own: x.ref?.scopeId === r.ctx.privateScopeId, title: titles.get(x.id) ?? null, ...(x.external ? { external: x.external } : {}) }));
+  const scopes = links.flatMap((l) => (l.ref !== null && !l.own ? [l.ref.scopeId] : []));
   const [first, last] = [page.shown[0]?.pos, page.shown[page.shown.length - 1]?.pos];
   return { side, links, earlier: page.earlier, later: page.later, ...(first ? { first } : {}), ...(last ? { last } : {}), places: await openScopeNames(b.deps.tools.keys, r.ctx.client, [...new Set(scopes)]) };
 }
@@ -122,7 +131,7 @@ export async function loadLinks(b: BrainPages, r: BrainRequest, shown: VersionRe
 function rowsOf(b: BrainPages, sides: readonly Links[], show: (s: string) => Html): Html[][] {
   const names = new Map(sides.flatMap((s) => [...s.places]));
   const place = (scopeId: string): Html => nameOf(names.get(scopeId) ?? "a place");
-  const keyOf = (l: Link): string | null => (l.ref === null || l.title !== null ? null : l.ref.status === "published" ? l.ref.scopeId : "own");
+  const keyOf = (l: Link): string | null => (l.ref === null || l.title !== null ? null : l.own ? "own" : l.ref.scopeId);
   const total = new Map<string, number>();
   for (const k of sides.flatMap((s) => s.links.map(keyOf))) if (k !== null) total.set(k, (total.get(k) ?? 0) + 1);
   const seen = new Map<string, number>();
@@ -141,14 +150,15 @@ function rowsOf(b: BrainPages, sides: readonly Links[], show: (s: string) => Htm
         return item(link, what, own ? html`${address}${OWN_ADDRESS}` : html`${link === null ? address : html`${showText(new URL(link).host).html}, `}outside Witan, not checked`, ICONS.external, true);
       }
       const ref = l.ref as VersionRef;
-      const own = ref.status !== "published";
-      const at = own ? html`Not shared` : html`In ${place(ref.scopeId)}`;
+      const { own } = l;
+      const older = ref.status === "superseded"; // REQ-BRAIN-014 item 2
+      const at = html`${own ? "Not shared" : html`In ${place(ref.scopeId)}`}${older ? ", older version" : ""}`;
       if (l.title !== null) return item(notePath(ref.id), titleHtml((x) => showText(x).html, l.title), at, own ? ICONS.only : "");
       const key = keyOf(l) as string;
       const n = (seen.get(key) ?? 0) + 1;
       seen.set(key, n);
       const number = (total.get(key) ?? 0) > 1 ? ` (${n})` : "";
-      return own ? item(notePath(ref.id), html`One of your own notes${number}`, at, ICONS.only) : item(notePath(ref.id), html`A note in ${place(ref.scopeId)}${number}`, html`Open it to see its title`);
+      return own ? item(notePath(ref.id), html`One of your own notes${number}`, at, ICONS.only) : item(notePath(ref.id), html`A note in ${place(ref.scopeId)}${number}`, html`${older ? "Older version. " : ""}Open it to see its title`);
     }),
   );
 }

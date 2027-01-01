@@ -4,9 +4,10 @@ import { settleAllAlerts } from "../../src/alerts/raise.js";
 import { randomBytes } from "node:crypto";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { retimeReadLog } from "../../src/test-seam/clock-jump.js";
-import { INVALID_STATE, NOT_FOUND, UNAVAILABLE, type ToolOutcome } from "../../src/tools/result.js";
+import { INVALID_STATE, NOT_FOUND, REPLACED_SINCE, UNAVAILABLE, type ToolOutcome } from "../../src/tools/result.js";
 import { validOutput } from "../../src/tools/schemas.js";
 import type { WireItem } from "../../src/tools/wire.js";
+import { addAgent, addGrant } from "../helpers/authz.js";
 import { startToolEnv, type ToolEnv } from "../helpers/tools.js";
 
 const ID_RE = /^[a-z]{2,4}_[0-9a-z]+$/;
@@ -208,6 +209,46 @@ describe("brain_propose", () => {
       expect((await propose({ item_id: fix, target_scope_id: e.w.scopes.other })).structured).toEqual(NOT_FOUND.structured);
       itemOf(await propose({ item_id: fix, target_scope_id: e.w.scopes.fin }));
       expect((await row(fix)).status).toBe("pending");
+      // A correction that was published is in no state to be proposed, wherever it is sent.
+      const done = await e.put({ scope: e.w.scopes.fin, kind: "group", writer: e.w.alice, title: "Published correction", content: "new", supersedes: pred });
+      for (const target of [e.w.scopes.fin, e.w.scopes.org]) expect((await propose({ item_id: done, target_scope_id: target })).structured).toEqual(INVALID_STATE.structured);
+    });
+
+    it("a returned correction whose predecessor was replaced since is refused, and only a caller who may read that one is told", async () => {
+      const returned = async (over: Partial<Parameters<typeof e.put>[0]>) => {
+        const pred = await e.put({ scope: e.w.scopes.fin, kind: "group", status: "superseded", writer: e.w.carol, title: "Predecessor", content: "old", ...over });
+        return e.put({ scope: e.w.scopes.priv.alice, kind: "private", writer: e.w.alice, title: "Correction", content: "new", supersedes: pred });
+      };
+      const fix = await returned({});
+      expect(await propose({ item_id: fix, target_scope_id: e.w.scopes.fin })).toEqual(REPLACED_SINCE);
+      expect((await row(fix)).status).toBe("private");
+      // Another target is the same mistake as before the replacement.
+      expect((await propose({ item_id: fix, target_scope_id: e.w.scopes.org })).structured).toMatchObject({ error: { code: "invalid_input" } });
+      // An agent that may not read the scope, and a version nobody may read: proposed as always, so the answer tells nothing.
+      await addAgent(e.k.db.pool, e.w.orgId, "ag-unread", "approved");
+      await addGrant(e.k.db.pool, "ag-unread", { selector: "groups", actions: ["propose"], effect: "allow" });
+      await addGrant(e.k.db.pool, "ag-unread", { selector: "private", actions: ["read", "write_private"], effect: "allow" });
+      itemOf(await e.call("brain_propose", { item_id: fix, target_scope_id: e.w.scopes.fin }, { person: e.w.alice, agent: "ag-unread" }));
+      itemOf(await propose({ item_id: await returned({ status: "withheld" }), target_scope_id: e.w.scopes.fin }));
+      // The correction of an own draft replaced it at once, and is proposed.
+      itemOf(await propose({ item_id: await returned({ scope: e.w.scopes.priv.alice, kind: "private", writer: e.w.alice }), target_scope_id: e.w.scopes.fin }));
+    });
+
+    it("a correction whose predecessor cannot be found goes nowhere (REQ-WRT-030)", async () => {
+      const gone = await e.put({ scope: e.w.scopes.fin, kind: "group", writer: e.w.carol, title: "Gone", content: "old" });
+      const fix = await e.put({ scope: e.w.scopes.priv.alice, kind: "private", writer: e.w.alice, title: "Correction", content: "new", supersedes: gone });
+      const c = await e.k.db.pool.connect();
+      try {
+        // The foreign key keeps the row today; an erased version must keep its scope for this rule.
+        await c.query("begin");
+        await c.query("set local session_replication_role = replica");
+        await c.query("delete from item_versions where id = $1", [gone]);
+        await c.query("commit");
+      } finally {
+        c.release();
+      }
+      for (const target of [e.w.scopes.fin, e.w.scopes.org]) expect((await propose({ item_id: fix, target_scope_id: target })).structured).toMatchObject({ error: { code: "invalid_input" } });
+      expect((await row(fix)).status).toBe("private");
     });
   });
 
