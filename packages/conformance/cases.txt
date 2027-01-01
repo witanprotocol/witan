@@ -9,7 +9,7 @@ TC-AUD and TC-CRYPT-013: the audit log (D8) TC-AUD-001 an action and its record 
 TC-AUD and TC-CRYPT-013: the audit log (D8) TC-AUD-001 an action and its record commit together TC-AUD-001 factor bind [not built yet: factor.bind and the second factor pages are not built (slice 2b)]
 TC-AUD and TC-CRYPT-013: the audit log (D8) TC-AUD-001 an action and its record commit together TC-AUD-001 person erase [not built yet: person.erase is not built (slice 5)]
 TC-AUD and TC-CRYPT-013: the audit log (D8) TC-AUD-001 an action and its record commit together TC-AUD-001 recovery codes issue [not built yet: recovery_codes.issue is not built (slice 2b)]
-TC-AUD and TC-CRYPT-013: the audit log (D8) TC-AUD-001 an action and its record commit together TC-AUD-001 version system reject [not built yet: not written yet: a rejection, a withdrawal and a delete write version.system_reject, and server tests (packages/server/test/items/reject.test.ts) make its append fail; the causes rollback and source_removed are not built (slice 5)]
+TC-AUD and TC-CRYPT-013: the audit log (D8) TC-AUD-001 an action and its record commit together TC-AUD-001 version system reject [not built yet: not written yet: a rejection, a withdrawal and a delete write version.system_reject, and server tests (packages/server/test/items/reject.test.ts) make its append fail; the cause rollback is not built (slice 5)]
 TC-AUD and TC-CRYPT-013: the audit log (D8) TC-AUD-001 an action and its record commit together TC-AUD-001 without a fault the action takes effect and the export shows exactly its record
 TC-AUD and TC-CRYPT-013: the audit log (D8) TC-AUD-002 independent actions [not built yet: the only audited action locks one shared row before it appends, so it cannot show a missing audit lock; slice 2b Task 17 builds it with factor.bind by carol2 and frank]
 TC-AUD and TC-CRYPT-013: the audit log (D8) TC-AUD-003 the serving credentials cannot change the log TC-AUD-003 update, delete, empty and definition changes are refused and leave the log unchanged; an appended record with a random MAC fails verification
@@ -22,6 +22,7 @@ TC-AUD and TC-CRYPT-013: the audit log (D8) TC-AUD-005 a restore is marked and t
 TC-AUD and TC-CRYPT-013: the audit log (D8) TC-AUD-005 a restore is marked and the restored chain verifies TC-AUD-005 (d) only the item store's read log marker changed and the newest record deleted: the write pause starts, no deployment.restore record, below_floor
 TC-AUD and TC-CRYPT-013: the audit log (D8) TC-AUD-005 a restore is marked and the restored chain verifies TC-AUD-005 admin notice [not built yet: every admin of the org has a notice of the restore: the notice is wired in slice 2b Task 4 and the notifier wiring, not here]
 TC-AUD and TC-CRYPT-013: the audit log (D8) TC-AUD-006 admin page [not built yet: its setup erases a user with three private versions and restores a withheld version (erasure and restore, slice 5), and repeats everything in a second deployment; the admin audit view itself exists (slice 3)]
+TC-AUD and TC-CRYPT-013: the audit log (D8) TC-AUD-006 fourth run [not built yet: dave erases alice: personal-data erasure is not built (REQ-ERA-020, slice 5)]
 TC-AUD and TC-CRYPT-013: the audit log (D8) TC-AUD-006 pseudonymised [not built yet: the pseudonymised marking of an erased person needs personal-data erasure, which is not built (slice 5)]
 TC-AUD and TC-CRYPT-013: the audit log (D8) TC-AUD-006 third run [not built yet: dave deletes the shared note ORG1 on the approval page: the delete of shared notes and withholding are not built (REQ-TOOL-902, REQ-SEC-038)]
 TC-AUD and TC-CRYPT-013: the audit log (D8) TC-AUD-007 keyring-only actions are recorded first TC-AUD-007 (a) the audit append fails: the key is not revoked, no record, the command reports failure
@@ -259,7 +260,7 @@ TC-AUTH second-factor account security TC-AUTH-039 (e) passkeys are never disabl
 TC-AUTH second-factor account security TC-AUTH-039 (g) the count survives a restart
 TC-AUTH second-factor account security TC-AUTH-039 (h) wrong passwords with wrong codes do not disable the factor
 TC-AUTH second-factor account security TC-AUTH-039 (h), (i) disable notice [not built yet: the check that no disable notice was sent needs the notice channel]
-TC-AUTH second-factor account security TC-AUTH-039 (j2), (j3) [not built yet: (j2) needs the out-of-band notice channel, which is not built (REQ-SEC-062 item 4); (j3), the notice shown at the next sign-in, is not written yet]
+TC-AUTH second-factor account security TC-AUTH-039 (j2), (j3) [not built yet: the server declares no number of wrong codes after which the holder is told, and gives no such notice: REQ-SEC-075 item 6 is not built]
 TC-AUTH second-factor account security TC-AUTH-041 (d) declassification and paul [not built yet: the declassification confirm and the org confirm by an admin without a factor need a declassification source set up for a factorless steward; written at the re-merge]
 TC-AUTH second-factor account security TC-AUTH-041 (d) no factor: a steward without a factor is sent to bind one and cannot confirm
 TC-AUTH second-factor account security TC-AUTH-043 (b) a recovery session cannot approve, and it may replace the factor without a step-up
@@ -642,8 +643,8 @@ TC-LEAK and TC-POIS corrections TC-POIS-015 supersede flows through approval; TC
 TC-LEAK and TC-POIS corrections TC-POIS-064 (a) deleted predecessor [not built yet: the run in which carol deletes N1 through the approval page needs deletion, which is not built (slice 5)]
 TC-LEAK and TC-POIS corrections TC-POIS-064 (a), (b) a returned correction is proposed again, not corrected
 TC-LEAK and TC-POIS corrections TC-POIS-064 (c), (d) a private chain is published as version 1, and a label is never carried over
-TC-LEAK and TC-POIS corrections TC-POIS-064 (e) [not built yet: brain_propose does not refuse a correction whose note was replaced since yet (REQ-TOOL-111)]
-TC-LEAK and TC-POIS corrections TC-POIS-064 (f) [not built yet: carol deletes N1 through the approval page: the delete of shared notes, and the refusal of brain_propose for such a correction, are not built (REQ-ERA-011, REQ-TOOL-111)]
+TC-LEAK and TC-POIS corrections TC-POIS-064 (e) a returned correction whose note was replaced since is refused, and only an agent that may read that note is told
+TC-LEAK and TC-POIS corrections TC-POIS-064 (f) [not built yet: carol deletes N1 through the approval page: the delete of shared notes, and the refusal of brain_propose where the corrected note is deleted or withheld, are not built (REQ-ERA-011, REQ-TOOL-111)]
 TC-LEAK and TC-POIS corrections TC-POIS-064 (g) [not built yet: the Brain page that asks to share a note is not built (REQ-BRAIN-020), so the run is not applicable]
 TC-LEAK and TC-POIS corrections TC-POIS-065 the approval page says what a correction replaces
 TC-LEAK and TC-POIS corrections TC-POIS-067 the approval page says that a correction replaces a note, also when that note does not open
@@ -691,7 +692,7 @@ TC-LEAK declassification and laundering TC-LEAK-119 a preload opens no page of a
 TC-LEAK declassification and laundering TC-LEAK-120 older drafts of a note leave its sources, and nothing they brought does TC-LEAK-120 run 1: every correction longer than W after the one before
 TC-LEAK declassification and laundering TC-LEAK-120 older drafts of a note leave its sources, and nothing they brought does TC-LEAK-120 run 2: every correction within W
 TC-LEAK declassification and laundering TC-LEAK-120 older drafts of a note leave its sources, and nothing they brought does TC-LEAK-120 run 3: what a request showed her stays, under its own kind
-TC-LEAK declassification and laundering TC-LEAK-120 older drafts of a note leave its sources, and nothing they brought does TC-LEAK-120 the older drafts left out [not built yet: the server keeps the replaced drafts among the sources of the next version: the rule that leaves them out is not built (REQ-SEC-050)]
+TC-LEAK declassification and laundering TC-LEAK-120 older drafts of a note leave its sources, and nothing they brought does TC-LEAK-120 the older drafts left out [not built yet: run 4, and in runs 1 and 2 that D6 has exactly D5 and F1: the server keeps the replaced drafts among the sources of the next version, and the rule that leaves them out is not built (REQ-SEC-050)]
 TC-LEAK declassification and laundering TC-POIS-012 (c) a steward removed from G-fin cannot confirm a declassification on the form she loaded
 TC-LEAK declassification and laundering TC-POIS-012 (c) a steward removed from G-fin cannot reject a declassification on the form she loaded
 TC-LEAK declassification and laundering TC-POIS-032 propose and withdraw keep the same version and its sources
@@ -732,6 +733,8 @@ TC-LEAK, TC-POIS, TC-CRYPT and TC-AUD: brain_delete TC-POIS-071 deleting a note 
 TC-LEAK, TC-POIS, TC-CRYPT and TC-AUD: brain_delete TC-POIS-071 deleting a note takes the writer's own earlier drafts with it, and nothing else TC-POIS-071 (d) nothing is said of a shared version that alice or her agent may not read now
 TC-LEAK, TC-POIS, TC-CRYPT and TC-AUD: brain_delete TC-POIS-071 deleting a note takes the writer's own earlier drafts with it, and nothing else TC-POIS-071 (e) one call counts once, however many drafts it takes along
 TC-LEAK, TC-POIS, TC-CRYPT and TC-AUD: brain_delete TC-POIS-071 deleting a note takes the writer's own earlier drafts with it, and nothing else TC-POIS-071 (f) an approval at the same moment: one wins, and the drafts go only with the version
+TC-LEAK, TC-POIS, TC-CRYPT and TC-AUD: brain_delete TC-POIS-072 [not built yet: in every run a shared note is deleted or withheld, or the run is the control of one where that happens: the delete of a shared note, withholding, rollback and restoring a version are not built (REQ-ERA-011, REQ-SEC-038, REQ-SEC-053)]
+TC-LEAK, TC-POIS, TC-CRYPT and TC-AUD: brain_delete TC-POIS-073 [not built yet: in every run the delete of a shared note withholds the notes built on it and a steward restores them, or the run is the control for that: the delete of a shared note, withholding and restoring a version are not built (REQ-ERA-011, REQ-SEC-038, REQ-SEC-053)]
 TC-LEAK-080 write pause (D7) TC-LEAK-025 IDs are not guessable (items)
 TC-LEAK-080 write pause (D7) TC-LEAK-080 (a) [not built yet: the documented restore procedure is not built (slice 5)]
 TC-LEAK-080 write pause (D7) TC-LEAK-080 (b) the read log store is removed and the server started

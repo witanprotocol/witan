@@ -463,7 +463,7 @@ export function auditCases(a: ServerAdapter, w: World): void {
         await actionsDone(1);
       });
       notBuilt("TC-AUD-001 (d)", "person erase is not built (slice 5); the version delete whose keyring step fails is in erase.ts");
-      notBuilt("TC-AUD-001 version system reject", "not written yet: a rejection, a withdrawal and a delete write version.system_reject, and server tests (packages/server/test/items/reject.test.ts) make its append fail; the causes rollback and source_removed are not built (slice 5)");
+      notBuilt("TC-AUD-001 version system reject", "not written yet: a rejection, a withdrawal and a delete write version.system_reject, and server tests (packages/server/test/items/reject.test.ts) make its append fail; the cause rollback is not built (slice 5)");
       notBuilt("TC-AUD-001 factor bind", "factor.bind and the second factor pages are not built (slice 2b)");
       notBuilt("TC-AUD-001 recovery codes issue", "recovery_codes.issue is not built (slice 2b)");
       notBuilt("TC-AUD-001 account recovery", "account.recovery is not built (slice 2b)");
@@ -625,6 +625,7 @@ export function auditCases(a: ServerAdapter, w: World): void {
     notBuilt("TC-AUD-009", "not written yet: the server has the local operator command that registers a client, and its server tests (packages/server/test/setup-client.test.ts) run the case");
     notBuilt("TC-AUD-006 admin page", "its setup erases a user with three private versions and restores a withheld version (erasure and restore, slice 5), and repeats everything in a second deployment; the admin audit view itself exists (slice 3)");
     notBuilt("TC-AUD-006 third run", "dave deletes the shared note ORG1 on the approval page: the delete of shared notes and withholding are not built (REQ-TOOL-902, REQ-SEC-038)");
+    notBuilt("TC-AUD-006 fourth run", "dave erases alice: personal-data erasure is not built (REQ-ERA-020, slice 5)");
     notBuilt("TC-AUD-006 pseudonymised", "the pseudonymised marking of an erased person needs personal-data erasure, which is not built (slice 5)");
     describe("TC-AUD-008 first-run setup resumes only before any account exists", () => {
       /** Every run starts from the deployment as first-run setup left it when stopped after replacing the marker with the floor and before creating the first admin. */

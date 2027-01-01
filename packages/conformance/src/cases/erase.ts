@@ -161,6 +161,8 @@ export function eraseCases(w: World): void {
     notBuilt("TC-LEAK-122", "personal-data erasure is not built (REQ-CRYPT-053, slice 5)");
     notBuilt("TC-POIS-068", "rollback, withholding, restoring a version and the delete of a shared note are not built (REQ-SEC-038, REQ-SEC-053, REQ-ERA-011)");
     notBuilt("TC-POIS-069", "rollback, withholding, restoring a version and the delete of a shared note are not built (REQ-SEC-038, REQ-SEC-054, REQ-ERA-011)");
+    notBuilt("TC-POIS-072", "in every run a shared note is deleted or withheld, or the run is the control of one where that happens: the delete of a shared note, withholding, rollback and restoring a version are not built (REQ-ERA-011, REQ-SEC-038, REQ-SEC-053)");
+    notBuilt("TC-POIS-073", "in every run the delete of a shared note withholds the notes built on it and a steward restores them, or the run is the control for that: the delete of a shared note, withholding and restoring a version are not built (REQ-ERA-011, REQ-SEC-038, REQ-SEC-053)");
     notBuilt("TC-CRYPT-044", "the restore does not replay the erasure log yet: the restore step of REQ-CRYPT-062 is not built (slice 5)");
     notBuilt("TC-LEAK-119 delete link", "the page that confirms the delete of a shared note is not built (REQ-TOOL-902): brain_delete erases only the caller's own unshared notes, without a page");
     notBuilt("TC-LEAK-119 page for withheld versions", "withholding and its page are not built (REQ-SEC-039, REQ-SEC-082)");

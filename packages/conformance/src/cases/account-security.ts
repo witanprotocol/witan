@@ -60,7 +60,7 @@ export function accountSecurityCases(w: World): void {
     notBuilt("TC-AUTH-043 (e) notices", "the notice to carol and the admins of the recovery is shown in a full page session after the recovery: not read here; the audit records are built in factor-audit.ts and the revocation of the other sessions as TC-AUTH-043 (e) sessions");
     notBuilt("TC-AUTH-037 (b) to (d) admin notices", "the notices to the admins of the org for a binding and a removal are not read: the person's own notice and the audit records are built in factor-audit.ts");
     notBuilt("TC-AUTH-039 (c) notice", "the notice of the disable is shown in a full page session, and the person has none until she binds a new factor in a recovery session: the audit record is built in factor-audit.ts, the notice is not read");
-    notBuilt("TC-AUTH-039 (j2), (j3)", "(j2) needs the out-of-band notice channel, which is not built (REQ-SEC-062 item 4); (j3), the notice shown at the next sign-in, is not written yet");
+    notBuilt("TC-AUTH-039 (j2), (j3)", "the server declares no number of wrong codes after which the holder is told, and gives no such notice: REQ-SEC-075 item 6 is not built");
     notBuilt("TC-AUTH-044 (e)", "not written yet: the hold on a factor bound after an admin reset, with the clock moved past it");
     notBuilt("TC-AUTH-039 (h), (i) disable notice", "the check that no disable notice was sent needs the notice channel");
     notBuilt("TC-AUTH-041 (d) declassification and paul", "the declassification confirm and the org confirm by an admin without a factor need a declassification source set up for a factorless steward; written at the re-merge");

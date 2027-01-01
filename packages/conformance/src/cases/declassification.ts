@@ -154,7 +154,7 @@ export function declassificationCases(w: World): void {
     });
 
     describe("TC-LEAK-120 older drafts of a note leave its sources, and nothing they brought does", () => {
-      notBuilt("TC-LEAK-120 the older drafts left out", "the server keeps the replaced drafts among the sources of the next version: the rule that leaves them out is not built (REQ-SEC-050)");
+      notBuilt("TC-LEAK-120 the older drafts left out", "run 4, and in runs 1 and 2 that D6 has exactly D5 and F1: the server keeps the replaced drafts among the sources of the next version, and the rule that leaves them out is not built (REQ-SEC-050)");
 
       // REQ-SEC-050, 035 to 037, 070 item 5; REQ-PROV-007
       const draft = async (corrects?: Proposed): Promise<Proposed> => {
