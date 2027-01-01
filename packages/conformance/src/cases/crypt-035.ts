@@ -204,6 +204,7 @@ export function crypt035Cases(a: ServerAdapter, w: World): void {
       expect(hanaSignedIn, hanaMessage).toBe(false);
     });
     notBuilt("TC-CRYPT-035 (a) alert", "the spec text of (a) names no integrity alert, so the clause this line was declared for is not identified; asked of Kai (BP-39 integration report) rather than guessed");
+    notBuilt("TC-CRYPT-035 (j) after a load", "a load that is not finished does not keep the server from starting: the mark for that is not built (REQ-CRYPT-062, slice 5)");
 
     it("TC-CRYPT-035 (b) no plaintext left: no directory string in the dumps and the physical copy after the upgrade, the planner statistics included", { timeout: 900_000 }, async () => {
       await a.resetTo("seeded");

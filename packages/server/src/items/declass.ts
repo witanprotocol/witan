@@ -16,7 +16,7 @@ export interface Reached {
   recordedScopeId: string;
 }
 
-/** What the walk has to know of a recorded source (migration 0090). The two numbers are in the order in which the server recorded the events. */
+/** What the walk has to know of a recorded source (migration 0091). The two numbers are in the order in which the server recorded the events. */
 export interface SourceFact {
   /** `published` or `superseded` in every place recorded for it. */
   passes: boolean;

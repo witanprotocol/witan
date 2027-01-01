@@ -287,7 +287,7 @@ export function createProjection(d: ProjectionDeps): Projection {
           const vectors = await d.embedder.embed(ok.map((o) => o.text));
           if (vectors.length !== ok.length) throw new Error("the embedder returned a different number of vectors");
           const params = ok.map((o) => tsvParams(o.text));
-          // Only what is still to be indexed: a version that was deleted or replaced while its batch was embedded is left out (migration 0089).
+          // Only what is still to be indexed: a version that was deleted or replaced while its batch was embedded is left out (migration 0090).
           await retryOnDeadlock(() =>
             d.indexer.query(
               `select search.add_entries($1::text[], (select array_agg(${tsvSql("x.w", "x.t", "x.f")} order by x.n) from unnest($2::text[], $3::text[], $4::text[]) with ordinality as x(w, t, f, n)), $5::text[])`,

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
 // The read log store (schema `readlog`), as startup recreates it when it is missing (REQ-SEC-071 item 4: the marker check comes first, then a missing
-// store is created, and a pause has already started if versions exist). This is the DDL of migrations 0010, 0011, 0014, 0082 and 0087 for that schema, in one place
+// store is created, and a pause has already started if versions exist). This is the DDL of migrations 0010, 0011, 0014, 0082, 0087 and 0089 for that schema, in one place
 // the startup can run; `test/items/restore-pause.test.ts` compares a recreated store with the migrated one, so the two cannot drift apart unseen.
 import type pg from "pg";
 
@@ -21,6 +21,8 @@ const STATEMENTS = [
     singleton boolean primary key default true check (singleton),
     marker bytea not null check (length(marker) >= 16)
   )`,
+  // As migration 0089: no planner statistics of a `bytea` column.
+  "alter table readlog.marker alter column marker set statistics 0",
   `create or replace function readlog.ensure_partitions() returns int language plpgsql security definer set search_path = pg_catalog, pg_temp as $$
 declare
   slot timestamptz := to_timestamp(floor(extract(epoch from now()) / 1800) * 1800);

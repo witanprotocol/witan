@@ -12,6 +12,8 @@ create table delete_links (
   created_at timestamptz not null,
   expires_at timestamptz not null check (expires_at > created_at)
 );
+-- No planner statistics of a `bytea` column (migration 0089).
+alter table delete_links alter column link_hash set statistics 0;
 create index delete_links_version on delete_links (version_id);
 create index delete_links_expiry on delete_links (expires_at);
 revoke all on delete_links from public;
@@ -159,7 +161,7 @@ $$;
 revoke all on function witan_shared_erase_lock(text, bytea, timestamptz) from public;
 grant execute on function witan_shared_erase_lock(text, bytea, timestamptz) to witan_app;
 
--- Makes these versions tombstones, as migration 0089 does for one's own. The caller has decided that they may go and holds their rows; only the functions that do so call this.
+-- Makes these versions tombstones, as migration 0090 does for one's own. The caller has decided that they may go and holds their rows; only the functions that do so call this.
 create function witan_erase_rows(ids text[], at timestamptz, action text, actor text, agent text, via text) returns void language plpgsql volatile security definer set search_path = pg_catalog, pg_temp as $$
 begin
   with gone as (

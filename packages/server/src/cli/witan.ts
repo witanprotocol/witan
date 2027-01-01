@@ -15,6 +15,7 @@ export const COMMANDS = {
   audit: { module: "audit.js", usage: "audit finish-setup | verify | head | export   the audit log: finish a stopped setup, verify the chain, print the head, write the records" },
   alerts: { module: "alerts.js", usage: "alerts   list the integrity alerts, for a note with its version ID and data key ID; it only reads" },
   backup: { module: "backup.js", usage: "backup [--every-hours <n>]   write a sealed backup of both stores, and delete keyring backups past the erasure bound" },
+  maintain: { module: "maintain.js", usage: "maintain   clear what deleted rows leave in the files of both databases, and prove it; search and notes wait while it runs" },
   load: { module: "load.js", usage: "load --items <file> (--keyring <file> | --keep-keyring)   put a sealed backup into an empty database, then run restore; the private key on standard input" },
   restore: { module: "restore.js", usage: "restore --backup-time <RFC 3339>   put a restored backup into service, with the server stopped" },
   reenable: { module: "reenable.js", usage: "reenable --user <name>   clear a disabled password sign-in (REQ-SEC-062 item 4); it does nothing else" },

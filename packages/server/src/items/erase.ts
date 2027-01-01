@@ -7,11 +7,11 @@
 //      go back to their writers (REQ-SEC-051); the action is marked in progress, and its audit records are the last statement (REQ-AUD-020);
 //   2. the keyring destroys each data key, every wrap of it, with an entry in the erasure log;
 //   3. the tombstone forgets the data key ID, and the action is complete when none is left.
-// Who may erase what is decided by the database on the locked rows (migration 0089), so an approval that wins the race leaves a published version, which this never
+// Who may erase what is decided by the database on the locked rows (migration 0090), so an approval that wins the race leaves a published version, which this never
 // touches. Nothing here opens a version: a damaged one can be erased as well.
 //
 // Which data key belongs to a version is never taken from the tombstone alone, which somebody with the item store can change: the version and its scope come from
-// audit records whose MAC is right, and the keyring checks the key against them (keyring migration 0013). When that fails no key is destroyed, an admin is told,
+// audit records whose MAC is right, and the keyring checks the key against them (keyring migration 0014). When that fails no key is destroyed, an admin is told,
 // and the action stays in progress and is tried again at every resume: the server cannot know which key is the right one (REQ-AUD-020 item 5).
 import type { Pool } from "pg";
 import { actions, advance, markInProgress, mcpActor, versionsDeletedBy, withAuditRetries, type AppendedHead, type Resumer } from "../audit/index.js";

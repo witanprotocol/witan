@@ -4,7 +4,7 @@
 // becomes a tombstone, the shared versions that were built on it are hidden to the end of the chain, the waiting ones go back to their writers, the link is used up
 // and the audit records are written. So nothing is ever half done; only the data key is left for the steps that `erase.ts` describes, which a resumer finishes.
 //
-// The database decides on the locked rows what is built on what (migration 0091), and nobody passes it a list to choose from. What the page showed is checked here:
+// The database decides on the locked rows what is built on what (migration 0092), and nobody passes it a list to choose from. What the page showed is checked here:
 // the steward agreed to a number of notes, and the delete stops when the notes that they may read are other ones now.
 import { createHash } from "node:crypto";
 import type { PoolClient } from "pg";

@@ -126,7 +126,7 @@ export async function brainPropose(d: ToolDeps, token: TokenContext, args: unkno
         why.refusal = "invalid_state";
         return null;
       }
-      // Serialised with the reject and the delete of a source (migration 0090): the shared sources and those of another writer are held for share before anything is
+      // Serialised with the reject and the delete of a source (migration 0091): the shared sources and those of another writer are held for share before anything is
       // read from them. One that commits first is seen by the requirements and by the check of the corrected version; one that has not is made to wait, and
       // then finds this proposal in its cascade (REQ-SEC-038, 051).
       await tx.query("select witan_lock_proposal_sources($1)", [itemId]);
