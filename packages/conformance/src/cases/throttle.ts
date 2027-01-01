@@ -16,7 +16,7 @@ import { dirSupport } from "./dir-support.js";
 import { fixtureSanity } from "./leak.js";
 import { grep } from "../grep.js";
 import type { World } from "./world.js";
-import { alertRowsText, notBuilt } from "./support.js";
+import { alertRowsText, newAlerts, notBuilt } from "./support.js";
 
 /** A client address no other part of the run has used. */
 const source = (): string => nextSource();
@@ -171,7 +171,7 @@ export function throttleCases(w: World): void {
           }
           const disabled = (await since(m)).filter((x) => x.action === "account.password_disable" && x.refs.some(([t, id]) => t === "person" && id === handle));
           expect(disabled, `after L such attempts password sign-in is disabled: one account.password_disable record (each attempt counted on her account); her handle is ${handle}; the records of the run: ${(await since(m)).map((x) => x.action).join(", ")}; per attempt: ${trail.join(" || ")}; ${await a.guardState()}`).toHaveLength(1);
-          expect((await alertCount()) - alertsBefore, "the integrity alert is raised").toBeGreaterThanOrEqual(1);
+          expect((await newAlerts(alertCount, (n) => n > alertsBefore)) - alertsBefore, "the integrity alert is raised").toBeGreaterThanOrEqual(1);
           expect(grep(await alertRowsText(a, [handle]), [user, handle]), "and is content-free: no name, and her handle only as the subject of her record's alert (REQ-CRYPT-130 items 1 and 2)").toEqual([]);
         } finally {
           await D.stopped();

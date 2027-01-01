@@ -26,6 +26,8 @@ export interface ReadabilityOracle {
   prepare(refs: ReadonlyArray<{ type: string; id: string }>): Promise<void>;
   /** A version or scope the viewer may read; false for anything not prepared (fail closed). */
   canRead(ref: { type: "version" | "scope"; id: string }): boolean;
+  /** A version the viewer may read now and wrote; false for anything not prepared. */
+  isOwn(id: string): boolean;
 }
 
 const asRecord = (v: unknown): Record<string, unknown> | null => (typeof v === "object" && v !== null && !Array.isArray(v) ? (v as Record<string, unknown>) : null);
@@ -40,6 +42,7 @@ const asRecord = (v: unknown): Record<string, unknown> | null => (typeof v === "
 export function createReadabilityOracle(deps: ReadabilityDeps, viewer: string): ReadabilityOracle {
   const scopes = new Set<string>();
   const versions = new Set<string>();
+  const written = new Set<string>();
 
   async function readableScopeIds(pdp: ReturnType<typeof createPdp>, context: RequestContext): Promise<string[]> {
     const out: string[] = [];
@@ -105,6 +108,7 @@ export function createReadabilityOracle(deps: ReadabilityDeps, viewer: string): 
         decided.set(key, ok);
       }
       if (ok) versions.add(r.id);
+      if (ok && r.writer_handle === viewer) written.add(r.id);
     }
   }
 
@@ -130,5 +134,6 @@ export function createReadabilityOracle(deps: ReadabilityDeps, viewer: string): 
     canRead(ref) {
       return ref.type === "scope" ? scopes.has(ref.id) : versions.has(ref.id);
     },
+    isOwn: (id) => written.has(id),
   };
 }

@@ -13,7 +13,7 @@ import { adminSupport } from "./admin-support.js";
 import { dirSupport } from "./dir-support.js";
 import { canaryBody, expectNxEq, resultIds, type World } from "./world.js";
 import { fixtureSanity, getItem, randomId, search } from "./leak.js";
-import { alertRowLines, alertRowsText, notBuilt } from "./support.js";
+import { alertRowLines, alertRowsText, newAlerts, newPageAlerts, notBuilt } from "./support.js";
 
 const lit = (v: string): string => `'${v.replace(/'/g, "''")}'`;
 
@@ -133,7 +133,7 @@ export function dirLeakCases(w: World): void {
       S.expectUnknownRows(label, rowsBefore, await S.listRows(await S.fresh("dave")), [`groups:${gFin}`], ["G-fin", "G-sales"]);
       expect(await membersOf(), `${label}: G-fin's page lists its members as before`).toEqual(membersBefore);
       expect(membersBefore.length, "control: G-fin's page lists members").toBeGreaterThan(0);
-      const shown = await S.pageAlerts();
+      const shown = await newPageAlerts(a, pageAlertsBefore);
       expect(shown, `${label}: dave sees the integrity alert on the admin page`).not.toBe(pageAlertsBefore);
       for (const n of ["G-fin", "G-sales"]) expect(shown.includes(n), `${label}: the page's alert names no group (${n})`).toBe(false);
       // No name, ciphertext (as bytes and as its hex) or hash of a group name appears in any tool result, log line, audit record or read log entry of the run.
@@ -199,7 +199,7 @@ export function dirLeakCases(w: World): void {
         const page = (second as NonNullable<typeof second>).page;
         expect(page.text, "(b) no part of alice's account name").not.toMatch(/\balice\b/i);
         expect(page.text, "(b) the writer field of the page shows unknown").toMatch(/Written by\b[^]{0,40}unknown/i);
-        expect((await alertCount()) - alertsBefore, "(b) the integrity alert is raised").toBeGreaterThanOrEqual(1);
+        expect((await newAlerts(alertCount, (n) => n > alertsBefore)) - alertsBefore, "(b) the integrity alert is raised").toBeGreaterThanOrEqual(1);
         expect(grep(await alertRowsText(a, [alice], rowsBefore), ["alice", alice, await w.handle("carol")]), "(b) and is content-free: no name, alice's handle only as the subject of her record's alert, and not the reader's (REQ-CRYPT-130 items 1 and 2)").toEqual([]);
         const rejected = await b2.submit(page, { action: /reject/ });
         expect(rejected.status, "(b) carol can still reject W2").toBeLessThan(400);

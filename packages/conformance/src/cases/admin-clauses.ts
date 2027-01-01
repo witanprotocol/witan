@@ -14,6 +14,7 @@ import { uniq } from "./approval-support.js";
 import { adminSupport } from "./admin-support.js";
 import { firstDifference, withoutTable } from "./dir-support.js";
 import { fixtureSanity, itemIdOf, randomId } from "./leak.js";
+import { newPageAlerts } from "./support.js";
 import { canaryBody, expectNxEq, resultIds, type World } from "./world.js";
 
 export function adminClauseCases(w: World): void {
@@ -439,8 +440,8 @@ export function adminClauseCases(w: World): void {
       try {
         w.forget();
         await w.call("carol", "claude", "brain_get", { item_id: w.id("PA") });
+        expect(await newPageAlerts(a, before), "dave sees a new alert").not.toBe(before);
         const page = await (await S.fresh("dave")).get(ADMIN_PATH.alerts);
-        expect((await adm.alertRows(await S.fresh("dave"))).join("\n"), "dave sees a new alert").not.toBe(before);
         const added = cardHtml(page.html).filter((c) => !beforeCards.has(textOf(c)));
         expect(added.length, "the tampering added an alert card").toBeGreaterThan(0);
         for (const s of [w.id("PA"), pa, "CANARY-PA", await w.handle("carol")]) expect(added.some((c) => c.includes(s)), `the alert names no ${s.slice(0, 12)}`).toBe(false);
