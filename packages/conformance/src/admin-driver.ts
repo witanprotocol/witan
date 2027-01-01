@@ -10,7 +10,7 @@
 // it there.
 import type { AccountDriver } from "./accounts.js";
 import type { Browser, FieldValue, FormPick, Pg } from "./pages.js";
-import type { Form } from "./forms.js";
+import { type Form, hiddenFields } from "./forms.js";
 
 export const ADMIN_PATH = {
   overview: "/admin",
@@ -332,10 +332,15 @@ export class AdminDriver {
     return cardsOf(await b.get(ADMIN_PATH.alerts));
   }
 
-  /** Marks the alert at `rowIndex` seen (a POST with the anti-CSRF token, no freshness, REQ-ADM-051). */
-  async markSeen(b: Browser, rowIndex = 0): Promise<Pg> {
+  /** The same cards, each with its alert's ID while this admin has not marked it seen. */
+  async alertCards(b: Browser): Promise<AlertCard[]> {
+    return alertCardsOf(await b.get(ADMIN_PATH.alerts));
+  }
+
+  /** Marks the alert with this ID seen (a POST with the anti-CSRF token, no freshness, REQ-ADM-051). */
+  async markSeen(b: Browser, alertId: string): Promise<Pg> {
     const from = await b.get(ADMIN_PATH.alerts);
-    return b.submit(from, { action: /seen/, nth: rowIndex });
+    return b.submit(from, { action: /seen/, field: "alert" }, { alert: alertId });
   }
 
   /** The audit page, with filters sent through its filter form (a GET of the action group, an exact account reference and days; never a name, REQ-ADM-004). */
@@ -395,11 +400,24 @@ export function nextPageHref(page: Pg): string | undefined {
 
 /** The visible text of every `<tr>` that has a data cell (the header row is left out). */
 /** The cards of a page (`<div class="block">`), each as its visible text: the alerts page shows one per alert, unseen first (REQ-ADM-051). */
-export function cardsOf(page: Pg): string[] {
-  return page.html
+const cardParts = (page: Pg): string[] =>
+  page.html
     .split(/<div class="block">/i)
     .slice(1)
-    .map((part) => (part.split(/<h2\b|<\/main>/i)[0] ?? "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim());
+    .map((part) => part.split(/<h2\b|<\/main>/i)[0] ?? "");
+const cardText = (html: string): string => html.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+
+export function cardsOf(page: Pg): string[] {
+  return cardParts(page).map(cardText);
+}
+
+/** One card of the alerts page. Only the "Mark as seen" form names the alert, so a card this admin has marked has no ID. `text` is without that form. */
+export interface AlertCard {
+  unseenId: string | undefined;
+  text: string;
+}
+export function alertCardsOf(page: Pg): AlertCard[] {
+  return cardParts(page).map((part) => ({ unseenId: hiddenFields(part)["alert"], text: cardText(part.replace(/<form\b[\s\S]*?<\/form>/gi, " ")) }));
 }
 
 export function rowsOf(page: Pg): string[] {
