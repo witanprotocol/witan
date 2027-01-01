@@ -319,6 +319,7 @@ export function adminAuthCases(w: World): void {
       }
     }, 900_000);
 
+    notBuilt("TC-AUTH-051 (e)", "personal-data erasure is not built (REQ-CRYPT-053, slice 5); the run applies to a server that offers it");
     it("TC-AUTH-051 (d) with the key service not serving, removing an admin role and disabling an account are refused and change nothing", async () => {
       const erin = await scratchAdmin("e51d");
       const bobHandle = await w.handle("bob");

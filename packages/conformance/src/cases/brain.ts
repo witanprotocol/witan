@@ -315,30 +315,48 @@ export function brainCases(w: World, harness: () => HarnessListener | undefined)
       expect(await asks(b3), "(d) B3 waits for a steward of S-fin").toContain(fin);
       await withdraw(w, "hana", b3);
     });
-    it("TC-LEAK-093 (d) with her own note deleted: what it kept of the titles still makes her next note wait", { timeout: 600_000 }, async () => {
-      // REQ-SEC-084 item 3, 070 item 7; REQ-ERA-001. She read the one note and saw the title of the other, both within W and neither more than that.
-      await quiet();
+    it("TC-LEAK-093 (g) a title seen before her own note is deleted still makes her next note wait, and one she did not see again does not", { timeout: 900_000 }, async () => {
+      // REQ-SEC-084 item 3, 070 item 7; REQ-ERA-001
       const [f1, fin] = [w.id("F1"), w.scope("S-fin")];
-      expect((await getItem(w, "hana", "claude", f1)).isError).toBe(false);
-      const draws = await write("hana");
-      await quiet();
-      await seeTitle(await session("hana"), "S-fin", f1);
-      const kept = await write("hana");
-      expect(await listedOf(kept), "control: the note keeps S-fin as a listed scope").toEqual([fin]);
-      for (const [label, n, sees] of [
-        ["opened, with a listed scope of its own", kept, async () => void (await note(await session("hana"), kept.versionId))],
-        ["its title seen, drawn from F1", draws, async () => void (await further(await session("hana"), await S.follow(await session("hana"), "/brain/mine"), draws.versionId))],
-      ] as const) {
+      const fromTitles = async (): Promise<Proposed> => {
         await quiet();
-        await sees();
+        await seeTitle(await session("hana"), "S-fin", f1);
+        const n = await write("hana");
+        expect(await listedOf(n), "control: N keeps S-fin as a listed scope").toEqual([fin]);
+        return n;
+      };
+      const fromF1 = async (): Promise<Proposed> => {
+        await quiet();
+        expect((await getItem(w, "hana", "claude", f1)).isError).toBe(false);
+        const n = await write("hana");
+        expect((await sourcesOf(n)).observed, "control: N draws on F1").toContain(`${f1} ${fin}`);
+        return n;
+      };
+      for (const { label, setup, sees, waits } of [
+        { label: "B5", setup: fromTitles, sees: async (n: Proposed) => void (await note(await session("hana"), n.versionId)), waits: true },
+        { label: "B6", setup: fromF1, sees: async (n: Proposed) => void (await further(await session("hana"), await S.follow(await session("hana"), "/brain/mine"), n.versionId)), waits: true },
+        { label: "control", setup: fromTitles, sees: () => Promise.resolve(), waits: false },
+      ]) {
+        const n = await setup();
+        await quiet();
+        await sees(n);
         const r = await w.call("hana", "claude", "brain_delete", { item_id: n.itemId });
         expect(r.isError, r.text).toBe(false);
-        expect(await listedOf(n), `${label}: the tombstone keeps no listed scope`).toEqual([]);
+        expect(await listedOf(n), `${label}: no listed scope is left with N`).toEqual([]);
         const next = await write("hana", { target: "org" });
-        expect(await listedOf(next), `${label}: S-fin is in the listed scopes of the next note`).toContain(fin);
-        expect((await sourcesOf(next)).all.filter((s) => s.startsWith(f1)), `${label}: and F1 is no source`).toEqual([]);
-        expect(await asks(next), `${label}: a steward of S-fin is asked`).toContain(fin);
-        await withdraw(w, "hana", next);
+        try {
+          expect((await sourcesOf(next)).all.filter((x) => x.startsWith(f1)), `${label}: F1 is in no source set`).toEqual([]);
+          if (waits) {
+            expect(await listedOf(next), `${label}: S-fin is in its listed scopes`).toContain(fin);
+            expect(await asks(next), `${label}: a steward of S-fin is asked`).toContain(fin);
+            await hiddenFrom("dave", next, label);
+            expect(await requestPage(await session("carol"), next), `${label}: carol is offered the request`).toBeDefined();
+          } else {
+            expect(await queueLists(await session("dave"), next.marker), `${label}: it is in dave's queue at once`).toBe(true);
+          }
+        } finally {
+          await withdraw(w, "hana", next);
+        }
       }
     });
     notBuilt("TC-LEAK-093 (b), (c)", "carol deletes F1 and F2: the delete of shared notes is not built (REQ-ERA-011)");

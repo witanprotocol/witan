@@ -89,6 +89,7 @@ export function eraseCases(w: World): void {
     });
 
     describe("TC-LEAK-116 deleting a note does not remove what its readers read", () => {
+      notBuilt("TC-LEAK-116 run 6", "dave deletes Z1 and carol deletes F1 on the approval page: the delete of shared notes is not built (REQ-ERA-011)");
       notBuilt("TC-LEAK-116 run 3", "carol deletes F1 on the page and dave deletes the withheld Z1 on the admin page: the delete of shared notes and withholding are not built (slice 5)");
 
       /** alice reads F1 and writes the private note N; after W she reads N, or does not. */
@@ -152,6 +153,14 @@ export function eraseCases(w: World): void {
       });
     });
 
+    notBuilt("TC-CRYPT-043", "the restore does not purge a row whose key is gone and counts no unexplained rows yet: the restore step of REQ-CRYPT-062 is not built (slice 5)");
+    notBuilt("TC-CRYPT-045", "not written yet: the server has the backup and the load step, and their server tests (packages/server/test/cli/backup.test.ts) refuse forged, altered and swapped files");
+    notBuilt("TC-LEAK-117", "the delete page of a shared note, withholding and the rollback preview are not built (REQ-TOOL-902, REQ-SEC-038, REQ-ERA-031)");
+    notBuilt("TC-LEAK-118", "personal-data erasure is not built (REQ-CRYPT-053, slice 5)");
+    notBuilt("TC-LEAK-121", "the delete link of a shared note is not built (REQ-TOOL-902), and the restore does not replay the erasure log yet (REQ-CRYPT-062); that no backup holds the copy and that a pause empties it are server tests");
+    notBuilt("TC-LEAK-122", "personal-data erasure is not built (REQ-CRYPT-053, slice 5)");
+    notBuilt("TC-POIS-068", "rollback, withholding, restoring a version and the delete of a shared note are not built (REQ-SEC-038, REQ-SEC-053, REQ-ERA-011)");
+    notBuilt("TC-POIS-069", "rollback, withholding, restoring a version and the delete of a shared note are not built (REQ-SEC-038, REQ-SEC-054, REQ-ERA-011)");
     notBuilt("TC-CRYPT-044", "the restore does not replay the erasure log yet: the restore step of REQ-CRYPT-062 is not built (slice 5)");
     notBuilt("TC-LEAK-119 delete link", "the page that confirms the delete of a shared note is not built (REQ-TOOL-902): brain_delete erases only the caller's own unshared notes, without a page");
     notBuilt("TC-LEAK-119 page for withheld versions", "withholding and its page are not built (REQ-SEC-039, REQ-SEC-082)");

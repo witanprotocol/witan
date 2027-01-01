@@ -124,6 +124,105 @@ export function declassificationCases(w: World): void {
       expect(snap.sources.observed.map((s) => s.versionId), "the observed sources hold F1").toContain(w.id("F1"));
     });
 
+    it("TC-LEAK-119 a preload opens no page of a proposal: the approval page and the declassification page", { timeout: 300_000 }, async () => {
+      // REQ-WRT-029 item 7; REQ-SEC-070 item 5
+      await w.quiesceReads(600);
+      const z = await launder("org");
+      try {
+        const carol = await session("carol");
+        const pf = canary("PF");
+        const queue = await readQueue(carol, { until: (p) => p.text.includes(pf.title) });
+        const ofPf = queue.links().find((l) => l.text.includes(pf.title))?.href;
+        expect(ofPf, "carol's queue lists PF").toBeDefined();
+        const request = (await a.sql("item", `select id from declassifications where proposal_version_id = '${z.versionId}'`)).trim();
+        const entries = async (): Promise<number> => Number((await a.sql("item", `select count(*) from readlog.entries where person_handle = '${await w.handle("carol")}'`)).trim());
+        for (const [label, path, shows] of [["the page of PF", new URL(ofPf as string, queue.pages[0]?.url).pathname, pf.title], ["the declassification page of Z", `/declassifications/${request}`, z.marker]] as const) {
+          const before = await entries();
+          for (const purpose of ["prefetch", "prefetch;prerender"]) {
+            const p = await carol.get(path, { headers: { "sec-purpose": purpose } });
+            expect(p.status, `${label}, ${purpose}: an error status`).toBeGreaterThanOrEqual(400);
+            for (const s of [pf.title, pf.body, f1Title(), z.marker]) expect(p.html, `${label}, ${purpose}: no item data`).not.toContain(s);
+            expect(await entries(), `${label}, ${purpose}: no new read log entry`).toBe(before);
+          }
+          const p = await carol.get(path);
+          expect([p.status, p.text.includes(shows)], `${label}: opens without the header`).toEqual([200, true]);
+          expect(await entries(), `${label}: and is recorded`).toBeGreaterThan(before);
+        }
+      } finally {
+        await withdraw(w, "alice", z);
+      }
+    });
+
+    describe("TC-LEAK-120 older drafts of a note leave its sources, and nothing they brought does", () => {
+      notBuilt("TC-LEAK-120 the older drafts left out", "the server keeps the replaced drafts among the sources of the next version: the rule that leaves them out is not built (REQ-SEC-050)");
+
+      // REQ-SEC-050, 035 to 037, 070 item 5; REQ-PROV-007
+      const draft = async (corrects?: Proposed): Promise<Proposed> => {
+        const marker = uniq("dr");
+        const r = await w.call("alice", "claude", corrects ? "brain_supersede" : "brain_remember", {
+          title: `Draft ${marker}`,
+          content: `Body ${marker}.`,
+          ...(corrects ? { item_id: corrects.itemId } : {}),
+        });
+        expect(r.isError, r.text).toBe(false);
+        const itemId = itemIdOf(r);
+        return { itemId, versionId: String((await a.inspect(itemId)).fields["version_id"] ?? itemId), marker, title: `Draft ${marker}`, text: r.text };
+      };
+      /** D1 to D6, each correcting the one before; the window passes between them, or does not. */
+      const six = async (passes: boolean): Promise<Proposed[]> => {
+        const all = [await draft()];
+        while (all.length < 6) {
+          if (passes) await w.quiesceReads(600);
+          all.push(await draft(all.at(-1)));
+        }
+        return all;
+      };
+      const sourcesOf = async (p: Proposed): Promise<string[]> => {
+        const { declared, observed, chain, request } = (await a.inspect(p.versionId)).sources;
+        return [...new Set([...declared, ...observed, ...chain, ...request].map((s) => `${s.versionId} ${s.recordedScopeId}`))].sort();
+      };
+      it.each([
+        ["run 1: every correction longer than W after the one before", true],
+        ["run 2: every correction within W", false],
+      ] as const)("TC-LEAK-120 %s", { timeout: 400_000 }, async (_label, passes) => {
+        await w.quiesceReads(600);
+        expect((await getItem(w, "alice", "claude", w.id("F1"))).isError).toBe(false);
+        const [d5, d6] = (await six(passes)).slice(-2) as [Proposed, Proposed];
+        const sources = await sourcesOf(d6);
+        expect(sources, "what the drafts brought is still a source of D6, as S-fin recorded it").toContain(`${w.id("F1")} ${w.scope("S-fin")}`);
+        expect(sources.map((x) => x.split(" ")[0]), "and so is D5").toContain(d5.versionId);
+        const r = await w.call("alice", "claude", "brain_propose", { item_id: d6.itemId, target_scope_id: w.scope("org") });
+        expect(r.isError, r.text).toBe(false);
+        try {
+          await hiddenFrom("dave", d6, "D6");
+          expect((await declassPage(await session("carol"), d6.marker))?.page.text, "D6 waits for carol").toContain(d6.marker);
+        } finally {
+          await withdraw(w, "alice", d6);
+        }
+      });
+
+      it("TC-LEAK-120 run 3: what a request showed her stays, under its own kind", { timeout: 400_000 }, async () => {
+        await w.quiesceReads(600);
+        expect((await getItem(w, "hana", "claude", w.id("F1"))).isError).toBe(false);
+        const other = await propose(w, "hana", "org");
+        await w.quiesceReads(600);
+        await a.addSteward(w.scope("S-fin"), "alice");
+        try {
+          const request = (await a.sql("item", `select id from declassifications where proposal_version_id = '${other.versionId}'`)).trim();
+          const page = await (await session("alice")).get(`/declassifications/${request}`);
+          expect([page.status, page.text.includes(other.marker)], "alice opens the request").toEqual([200, true]);
+          const all = await six(true);
+          const requests = async (p: Proposed): Promise<string[]> => (await a.inspect(p.versionId)).sources.request.map((s) => `${s.versionId} ${s.recordedScopeId}`).sort();
+          const first = await requests(all[0] as Proposed);
+          expect(first.map((s) => s.split(" ")[0]), "control: D1 holds the entries of the request").toContain(other.versionId);
+          expect(await requests(all[5] as Proposed), "and D6 holds them still").toEqual(first);
+        } finally {
+          await a.removeSteward(w.scope("S-fin"), "alice");
+          await withdraw(w, "hana", other);
+        }
+      });
+    });
+
     it("TC-LEAK-031 declassification then approval publishes; the target name is shown to a steward outside the target scope", async () => {
       // REQ-SEC-037, REQ-AUTHZ-035
       await w.quiesceReads(600);
