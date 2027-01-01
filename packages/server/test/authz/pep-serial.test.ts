@@ -2,6 +2,7 @@
 // Copyright 2026 The Witan Authors
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { checkVersions, readableScopes } from "../../src/authz/pep.js";
+import type { VersionRef } from "../../src/authz/permit.js";
 import { snapshotForWrite } from "../../src/items/provenance.js";
 import { startSearchEnv, type SearchEnv } from "../helpers/search.js";
 
@@ -46,10 +47,36 @@ describe("one query at a time on the request's client", () => {
       const [a, b, permits] = await Promise.all([readableScopes(ctx), readableScopes(ctx), checkVersions(ctx, refs)]);
       expect(a).toEqual(b);
       expect(permits).toHaveLength(20);
-      expect(w!.total()).toBeGreaterThan(20); // the check really queried
+      expect(w!.total()).toBeGreaterThan(10); // the searches and the check really queried
       expect(w!.max()).toBe(1);
     } finally {
       w?.stop();
+      await ctx.abort();
+    }
+  });
+
+  it("a list of versions takes as many queries for 1,000 as for 10", async () => {
+    const { alice, scopes } = e.w;
+    await e.k.db.pool.query("insert into scope_stewards (scope_id, person_id) select $1, id from persons where person_handle = $2", [scopes.fin, alice]);
+    // Own, group, org and another writer's proposal that names a scope alice stewards (not ready: no such proposal is stored), in turn.
+    const list = (n: number): VersionRef[] =>
+      Array.from({ length: n }, (_, i): VersionRef => {
+        const of = (scopeId: string, status: string, writerHandle = alice, targetScopeId: string | null = null): VersionRef => ({ id: `iv_${i}`, scopeId, status, writerHandle, targetScopeId });
+        return [of(scopes.priv.alice, "private"), of(scopes.fin, "published"), of(scopes.org, "published"), of(scopes.priv.carol, "pending", e.w.carol, scopes.fin)][i % 4] as VersionRef;
+      });
+    const ctx = await e.ctxFor(alice);
+    const w = watch(ctx.client);
+    try {
+      const queries: number[] = [];
+      for (const n of [12, 1000]) {
+        const before = w.total();
+        expect(await checkVersions(ctx, list(n))).toHaveLength((n * 3) / 4);
+        queries.push(w.total() - before);
+      }
+      expect(queries[0]).toBeGreaterThan(0);
+      expect(queries[1]).toBe(queries[0]);
+    } finally {
+      w.stop();
       await ctx.abort();
     }
   });

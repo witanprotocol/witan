@@ -142,11 +142,11 @@ export function wrapPdp(faults: Faults): (pdp: Pdp) => Pdp {
     // Resource Search calls of this request, per subject: `failFromCall: 2` lands on the second page of each subject's search.
     const searchCalls = new Map<string, number>();
     return {
-      async evaluations(req) {
+      async evaluations(req, records) {
         const f = faults.get("decision_point");
         const namesItem = Array.isArray(req.evaluations) && req.evaluations.some((e) => e.resource?.id !== "new");
         if (f && f.failFromCall === undefined && (f.appliesTo !== "item_evaluations" || namesItem)) return misbehave(f, late);
-        return pdp.evaluations(req);
+        return pdp.evaluations(req, records);
       },
       async searchResources(req) {
         const n = (searchCalls.get(req.subject?.type ?? "") ?? 0) + 1;

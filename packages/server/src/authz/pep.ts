@@ -3,7 +3,7 @@
 // The single enforcement point (REQ-AUTHZ-018, 019, 020, 021, 043). Every read of item data, every write target and every scope prefilter goes
 // through here, and only this module can make a `Permit`. It sends the two-principal check as one Access Evaluations request with two evaluations
 // (user and agent, `deny_on_first_deny`), permits only on exactly two decisions that are both the boolean `true`, and treats anything else as deny.
-import type { AccessEvaluationsRequest, ActionName, EvaluationRequest, Pdp, RequestContext, ResourceSearchRequest } from "./pdp.js";
+import { ListRecords, type AccessEvaluationsRequest, type ActionName, type EvaluationRequest, type Pdp, type RequestContext, type ResourceSearchRequest } from "./pdp.js";
 import { issuePermit, type Permit, type VersionRef } from "./permit.js";
 
 /** A request that cannot be decided at all: the caller answers `unavailable` with no item data (REQ-AUTHZ-020, 043). */
@@ -109,9 +109,9 @@ function pair(c: PepContext, action: ActionName, id: string, props: EvaluationRe
 }
 
 /** One two-principal check. Permits only when the answer holds exactly two decisions and both are `true`. Any failure is deny. */
-async function bothPermit(c: PepContext, req: AccessEvaluationsRequest): Promise<boolean> {
+async function bothPermit(c: PepContext, req: AccessEvaluationsRequest, records?: ListRecords): Promise<boolean> {
   try {
-    const d = strictDecisions(await guarded(c, () => c.pdp.evaluations(req)), 2);
+    const d = strictDecisions(await guarded(c, () => c.pdp.evaluations(req, records)), 2);
     return d !== null && d[0] === true && d[1] === true;
   } catch {
     return false;
@@ -190,13 +190,17 @@ const propsOf = (v: VersionRef): EvaluationRequest["resource"]["properties"] => 
 });
 
 /** The user and agent evaluations for reading one version, or null (deny). */
-export async function checkVersion(c: PepContext, v: VersionRef): Promise<Permit | null> {
-  return (await bothPermit(c, pair(c, "read", v.id, propsOf(v)))) ? issuePermit(v, { personHandle: c.person, agentClientId: c.agent }) : null;
+export async function checkVersion(c: PepContext, v: VersionRef, records?: ListRecords): Promise<Permit | null> {
+  return (await bothPermit(c, pair(c, "read", v.id, propsOf(v)), records)) ? issuePermit(v, { personHandle: c.person, agentClientId: c.agent }) : null;
 }
 
-/** Batched `checkVersion`. A version is in the result only when it was permitted; the order of the input is kept. */
+/**
+ * `checkVersion` for a list. Each version has its own request and its own decision; the decision point reads the scope, the agent and the other records it needs
+ * once for the list. A version is in the result only when it was permitted; the order of the input is kept.
+ */
 export async function checkVersions(c: PepContext, vs: readonly VersionRef[]): Promise<Permit[]> {
-  const out = await Promise.all(vs.map((v) => checkVersion(c, v)));
+  const records = new ListRecords(vs.flatMap((v) => (v.status === "pending" && v.targetScopeId !== null && v.scopeId !== c.privateScopeId ? [{ id: v.id, target: v.targetScopeId }] : [])));
+  const out = await Promise.all(vs.map((v) => checkVersion(c, v, records)));
   return out.filter((p): p is Permit => p !== null);
 }
 
