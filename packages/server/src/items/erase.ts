@@ -2,8 +2,8 @@
 // Copyright 2026 The Witan Authors
 // T7 (REQ-ERA-001 to 003, 010, 011, REQ-TOOL-901, REQ-CRYPT-054): a version is erased for good, with the earlier private drafts that it replaced. Three steps, each
 // of which can run again:
-//   1. one item-store transaction: each row becomes a tombstone without content, and every row that is a part of the version goes, its search row too; the people
-//      who read it keep what they learnt from it in the read log (REQ-SEC-070 item 7); when it was waiting, the waiting versions of others that were built on it
+//   1. one item-store transaction: each row becomes a tombstone without content, and every row that is a part of the version goes, its search row too; its sources
+//      and listed scopes move to a copy for a day, for what its readers write next (REQ-SEC-070 item 7); when it was waiting, the waiting versions of others that were built on it
 //      go back to their writers (REQ-SEC-051); the action is marked in progress, and its audit records are the last statement (REQ-AUD-020);
 //   2. the keyring destroys each data key, every wrap of it, with an entry in the erasure log;
 //   3. the tombstone forgets the data key ID, and the action is complete when none is left.
