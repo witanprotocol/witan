@@ -44,7 +44,7 @@ Seeing a note or a title can also matter later. If you or your AI app then write
 
 ## When a page does not open
 
-- **A link to a list from another website or a message** can land on the start page. Open the list from there. A link to one note opens directly, if you may read it.
+- **A link to a list on another website** (webmail too) leads to the start page. Open the list from there. A link to one note opens directly, if you may read it.
 - **A very old browser** cannot open lists or search results, and says so. Use a current browser.
 - **"Not found"** is the answer for a note that does not exist and for one you may not read.
 - **"Too many pages at once":** wait a few seconds.
