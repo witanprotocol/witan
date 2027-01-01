@@ -36,6 +36,7 @@ The reference server runs from this repository with Docker. In the alpha you can
 
 - Set up the first admin from the command line, then sign in on the web, with a second factor (authenticator app or passkey) and recovery codes.
 - Use the admin page at `/admin`: create colleagues (each gets a one-time setup code you hand over yourself), groups and scopes, approve or block connected agents, rotate the token signing key, and read the audit log.
+- Read what is in the brain on the Brain pages, without an AI app: lists, search and one page for each note, showing only what you may read. See [`docs/brain-pages.md`](docs/brain-pages.md).
 - Connect an MCP client at `/mcp`, sign it in through the server's OAuth page, and approve it as an agent on the admin page.
 - Run the conformance suite ([`packages/conformance/`](packages/conformance)) with `scripts/conformance-run.sh`. It builds its own test images of the server and starts its own deployments, so it cannot be pointed at the quickstart server. It needs Docker Engine 25.0.3 or newer, bash, Git with the full history (the tagged clone above has it), `openssl`, `curl`, `python3`, and Node 26 with pnpm 11: run `pnpm install --frozen-lockfile` at the repository root first. It downloads Chromium for Playwright and is tested in CI on Linux only.
 
@@ -70,7 +71,7 @@ You need Docker with Compose, and Git. The first build downloads images and the 
 
    Setup prints a reminder to **back up the key file** at `deploy/compose/secrets/witan-kek`. Without it nobody can read the data and Witan cannot recover it. `git clean -x` deletes it. Backups of the data are a separate step: `witan backup`, see "Backups" in [`docs/operators.md`](docs/operators.md).
 
-4. **Sign in and add a second factor.** Open `http://localhost:3000/signin` in Chrome, Edge or Firefox (Safari may refuse the sign-in cookies on plain `http://localhost`; see [`docs/operators.md`](docs/operators.md)). Sign in as the admin, bind an authenticator app or a passkey at `/account/factors`, and save the recovery codes shown once. From Home, "Administration" opens `/admin`.
+4. **Sign in and add a second factor.** Open `http://localhost:3000/signin` in Chrome, Edge or Firefox (Safari may refuse the sign-in cookies on plain `http://localhost`; see [`docs/operators.md`](docs/operators.md)). Sign in as the admin, bind an authenticator app or a passkey at `/account/factors`, and save the recovery codes shown once. "Administration" in the bar at the top opens `/admin`.
 
 5. **Connect an agent over MCP.** Point an MCP client that supports remote servers with OAuth at `http://localhost:3000/mcp`. The client opens the server's sign-in page; sign in and choose "Approve". For Claude Code that takes two commands, run in the same folder:
 
@@ -83,7 +84,7 @@ You need Docker with Compose, and Git. The first build downloads images and the 
 
    The server has no open client registration. At alpha.1 the OAuth flow that Claude Code uses, with its published client metadata document, was tested end to end and needs no `witan setup client`, as long as the server container can reach claude.ai over HTTPS (the interactive step of the `claude` command itself was not tested). A client that publishes no such document needs `witan setup client` first (see [`docs/audit-log.md`](docs/audit-log.md)).
 
-6. **Approve the agent.** A newly connected agent starts as `new` and can use only that person's private notes. To give it more, open `/admin/agents` as admin, find it under "New", and choose "Approve and set access". For Claude Code, choose "Choose scopes and actions": the shared-scopes preset is not available to an agent that connects from localhost. A note an agent writes with `brain_remember` stays private to the person. An agent can propose a note to a scope it was granted with `brain_propose`; a steward of that scope confirms it under "Waiting for approval" on Home (`/approvals`), a page the agent cannot use. Admins are stewards of the organisation scope. The alpha does not require a second person: a steward can confirm their own proposal.
+6. **Approve the agent.** A newly connected agent starts as `new` and can use only that person's private notes. To give it more, open `/admin/agents` as admin, find it under "New", and choose "Approve and set access". For Claude Code, choose "Choose scopes and actions": the shared-scopes preset is not available to an agent that connects from localhost. A note an agent writes with `brain_remember` stays private to the person. An agent can propose a note to a scope it was granted with `brain_propose`; a steward of that scope confirms it under "Approvals" in the bar at the top (`/approvals`), a page the agent cannot use. Admins are stewards of the organisation scope. The alpha does not require a second person: a steward can confirm their own proposal.
 
 **If something fails.** If port 3000 is busy, set `WITAN_PORT` and `WITAN_PUBLIC_BASE_URL` (with the same port) in `deploy/compose/.env` and use that port in the addresses above. The plain stack fixes no subnet and uses no ports 80 or 443. If you use the Caddy file and see a "Pool overlaps" error, or its ports are busy, see "Troubleshooting: Pool overlaps" and "Opening it to the network" in [`docs/operators.md`](docs/operators.md).
 
@@ -102,6 +103,7 @@ Operating notes (throttling, proxies, passkeys, backup and restore, key rotation
 | [`packages/conformance/`](packages/conformance) | The conformance suite, run with `scripts/conformance-run.sh`. |
 | [`docs/scope.md`](docs/scope.md) | What v0.1 is and is not. |
 | [`docs/licensing.md`](docs/licensing.md) | Which license covers which path. |
+| [`docs/brain-pages.md`](docs/brain-pages.md) | For the people who use a server: reading notes in the browser. |
 | [`docs/operators.md`](docs/operators.md) | Sign-in throttling, proxies, passkeys, recovery and restore, for operators. |
 
 Known limits in v0.1, stated up front: timing and ranking side channels may hint at hidden items, and Witan does not detect prompt injection inside content. See [`spec/security/threat-model.md`](spec/security/threat-model.md).
