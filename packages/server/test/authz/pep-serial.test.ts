@@ -47,7 +47,7 @@ describe("one query at a time on the request's client", () => {
       const [a, b, permits] = await Promise.all([readableScopes(ctx), readableScopes(ctx), checkVersions(ctx, refs)]);
       expect(a).toEqual(b);
       expect(permits).toHaveLength(20);
-      expect(w!.total()).toBeGreaterThan(10); // the searches and the check really queried
+      expect(w!.total()).toBeGreaterThan(10); // the searches really queried
       expect(w!.max()).toBe(1);
     } finally {
       w?.stop();
@@ -55,7 +55,7 @@ describe("one query at a time on the request's client", () => {
     }
   });
 
-  it("a list of versions takes as many queries for 1,000 as for 10", async () => {
+  it("a list of versions takes as many queries for 1,000 as for 12", async () => {
     const { alice, scopes } = e.w;
     await e.k.db.pool.query("insert into scope_stewards (scope_id, person_id) select $1, id from persons where person_handle = $2", [scopes.fin, alice]);
     // Own, group, org and another writer's proposal that names a scope alice stewards (not ready: no such proposal is stored), in turn.

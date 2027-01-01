@@ -393,6 +393,25 @@ describe("decision point", () => {
       for (const n of Object.values(seen)) expect(n).toBeGreaterThan(100);
     });
 
+    it("a proposal after the first 500 of a list is decided as one alone", async () => {
+      await db.pool.query("insert into group_members (group_id, person_id) select g.id, p.id from groups g, persons p where g.id = md5('G-fin')::uuid and p.person_handle = $1 on conflict do nothing", [w.bob]);
+      await db.pool.query("insert into scope_stewards (scope_id, person_id) select $1, id from persons where person_handle = $2 on conflict do nothing", [S().fin, w.bob]);
+      await addAgent(db.pool, w.orgId, "ag-last", "approved", { defaults: false });
+      await addGrant(db.pool, "ag-last", { selector: "scope", scopeId: S().fin, actions: ["read"], effect: "allow" });
+      await db.pool.query(
+        `insert into item_versions (id, item_id, org_id, scope_id, scope_kind, status, target_scope_id, target_scope_kind, writer_handle, agent_written, trust_level, dek_id, body)
+         values ('iv_last', 'it_last', $1, $2, 'private', 'pending', $3, 'group', $4, true, 'unreviewed', 'dk_last', '\\x00')`,
+        [w.orgId, S().priv.carol, S().fin, w.carol],
+      );
+      await openProposal(db.pool, { versionId: "iv_last", writerHandle: w.carol, targetScopeId: S().fin, scopeIds: [], at: new Date() });
+      const proposal = (id: string): VersionRef => ({ id, scopeId: S().priv.carol, status: "pending", writerHandle: w.carol, targetScopeId: S().fin });
+      const list = [...Array.from({ length: 600 }, (_, i) => proposal(`iv_absent${i}`)), proposal("iv_last")];
+      let asked = 0;
+      const client = { query: (sql: string, params?: unknown[]) => (sql.includes("witan_proposal_ready") && asked++, db.pool.query(sql, params)) } as Pick<PoolClient, "query">;
+      expect((await checkVersions(contextOf(client, w.bob, "ag-last", S().priv.bob, []), list)).map((p) => p.id)).toEqual(["iv_last"]);
+      expect(asked).toBe(2);
+    });
+
     it("a read that fails denies the version that asked and is not kept; when every read fails, nothing is permitted", async () => {
       const versions = ["a", "b", "c"].map((id): VersionRef => ({ id, scopeId: S().priv.bob, status: "private", writerHandle: w.bob, targetScopeId: null }));
       for (const [failures, permitted] of [[1, ["b", "c"]], [Infinity, []]] as const) {
