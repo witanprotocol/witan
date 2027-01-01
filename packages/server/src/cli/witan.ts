@@ -19,6 +19,7 @@ export const COMMANDS = {
   restore: { module: "restore.js", usage: "restore --backup-time <RFC 3339>   put a restored backup into service, with the server stopped" },
   reenable: { module: "reenable.js", usage: "reenable --user <name>   clear a disabled password sign-in (REQ-SEC-062 item 4); it does nothing else" },
   keys: { module: "keys.js", usage: "keys rotate --reason <r> | keys revoke <key id> --reason <r>   rotate the token signing key, or revoke one as compromised" },
+  "read-audit": { module: "read-audit.js", usage: "read-audit [--from <RFC 3339>] [--to <RFC 3339>] [--person <handle>]   write who opened which notes, as JSON Lines; the audit log records that you did" },
   "kek-init": { module: "kek-init.js", usage: "kek-init   create the key file once (the compose service of that name runs it)" },
 } as const satisfies Record<string, { module: string; usage: string }>;
 

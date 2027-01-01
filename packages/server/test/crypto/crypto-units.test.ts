@@ -55,6 +55,8 @@ describe("lp, info and aad (REQ-CRYPT-121)", () => {
         signing_key: { layouts: [1], fields: ["org_id", "kid", "alg", "org_key_version"] },
         person_record: { layouts: [1], fields: ["org_id", "person_handle", "field", "person_key_version"] },
         audit_detail: { layouts: [1], fields: ["org_id", "record_id", "field", "epoch"] },
+        read_audit_record: { layouts: [1], fields: ["org_id", "record_id", "field", "key_id", "person_handle", "day"] },
+        read_audit_period_key: { layouts: [1], fields: ["org_id", "key_id", "week", "epoch"] },
         cursor: { layouts: [1], fields: ["org_id", "person_handle", "agent_id", "query_hash", "day"] },
       }),
     );

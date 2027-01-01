@@ -22,7 +22,6 @@ import { ContextRejected, ContextUnavailable } from "../authz/context.js";
 import type { PagePermit, VersionRef } from "../authz/permit.js";
 import type { Clock } from "../clock.js";
 import type { Config } from "../config.js";
-import type { PersonHandle } from "../directory/types.js";
 import { isOwnProposal, offeredTo, removedAmong, removedSourceWalk, storedSnapshot, type OfferedRequest } from "../items/declass.js";
 import { confirmDeclassification } from "../items/declassify.js";
 import { rejectDeclassification } from "../items/reject.js";
@@ -70,9 +69,9 @@ export function registerDeclassifications(app: FastifyInstance, deps: Declassify
   const reportIntegrity = makeIntegrityReporter({ pool: tools.context.pool, ring: tools.ring, clock });
   const open = pageOpener(tools, reportIntegrity);
 
-  async function contextFor(reply: FastifyReply, handle: PersonHandle): Promise<PageCtx | null> {
+  async function contextFor(reply: FastifyReply, session: PageSession): Promise<PageCtx | null> {
     try {
-      return await establishPageContext(tools.context, handle);
+      return await establishPageContext(tools.context, session.handle, session.id);
     } catch (e) {
       if (e instanceof ContextRejected) notFoundPage(reply);
       else {
@@ -90,7 +89,7 @@ export function registerDeclassifications(app: FastifyInstance, deps: Declassify
     if (!session) return toSignin(req, reply);
     const cursorText = (req.query as Record<string, unknown> | undefined)?.["cursor"];
     if (cursorText !== undefined && typeof cursorText !== "string") return notFoundPage(reply);
-    const ctx = await contextFor(reply, session.handle);
+    const ctx = await contextFor(reply, session);
     if (!ctx) return reply;
     try {
       // REQ-WRT-029: the offer rule first, then 25 a page in the order of the request IDs, with a sealed cursor bound to the page session; no filters.
@@ -231,7 +230,7 @@ ${own ? html`<p role="note" class="self"><strong>You wrote this proposal. No oth
     if (!session) return toSignin(req, reply);
     const id = (req.params as { ref: string }).ref;
     if (!isRequirementRef(id)) return notFoundPage(reply);
-    const ctx = await contextFor(reply, session.handle);
+    const ctx = await contextFor(reply, session);
     if (!ctx) return reply;
     const laters: Array<() => Promise<void>> = [];
     try {
@@ -250,7 +249,7 @@ ${own ? html`<p role="note" class="self"><strong>You wrote this proposal. No oth
       const names = await openScopeNames(tools.keys, ctx.client, [offered.targetScopeId, offered.recordedScopeId]);
       const toOrg = (await ctx.scopeInfo([offered.targetScopeId])).get(offered.targetScopeId)?.kind === "org";
       // Recorded and committed before the first byte: the proposal under its target scope with every source it draws on, shown here or not (REQ-SEC-070 item 5).
-      await commitPageReads(ctx, [ref, ...sources.refs]);
+      await commitPageReads(ctx, [ref, ...sources.refs], "content");
       const csrf = issueCsrf(reply);
       await ctx.abort().catch(() => undefined);
       return sendHtml(reply, 200, page("Declassification", html`${steppedLine(req.query, "Now choose Confirm declassification, or Reject.")}${view(body, names, offered, sources.items, csrf, own, toOrg)}`, { shell: await shellFor(reply, session.handle, "approvals", csrf) }));
@@ -273,7 +272,7 @@ ${own ? html`<p role="note" class="self"><strong>You wrote this proposal. No oth
     const formRequirement = oneValue(req.body, "requirement");
     const formRef = oneValue(req.body, "proposal");
     if (!isRequirementRef(id) || formRequirement !== id || !isProposalRef(formRef)) return notFoundPage(reply);
-    const ctx = await contextFor(reply, session.handle);
+    const ctx = await contextFor(reply, session);
     if (!ctx) return reply;
     let privateScopeId: string;
     try {
@@ -313,7 +312,7 @@ ${own ? html`<p role="note" class="self"><strong>You wrote this proposal. No oth
     if (!isRequirementRef(id) || formRequirement !== id || !isProposalRef(formRef)) return notFoundPage(reply);
 
     // The access check, before anything else, so that a human to whom it is not offered gets the response of a random reference.
-    const ctx = await contextFor(reply, session.handle);
+    const ctx = await contextFor(reply, session);
     if (!ctx) return reply;
     let privateScopeId: string;
     try {

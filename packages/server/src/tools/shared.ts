@@ -179,9 +179,9 @@ export async function withNames<T extends WireItem>(d: Pick<ToolDeps, "accounts"
   return items;
 }
 
-/** The wire items of these permitted versions, in the same order. One that fails its integrity checks, or that cannot be shown, is left out. */
+/** The wire items of these permitted versions, in the same order. One that fails its integrity checks, or that cannot be shown, is left out. The caller commits with the IDs of what it returns (REQ-CRYPT-073). */
 export async function openItems(ctx: RequestCtx, d: ToolDeps, permits: readonly Permit[]): Promise<Array<{ permit: Permit; item: WireItem }>> {
-  const opened = await openVersions(permits, { keys: d.keys, ring: d.ring, loadRows: rowsOf(d, ctx), report: reporterOf(d, ctx), unchanged: unchangedOf(d) });
+  const opened = await openVersions(permits, { keys: d.keys, ring: d.ring, audit: ctx.audit, loadRows: rowsOf(d, ctx), report: reporterOf(d, ctx), unchanged: unchangedOf(d) });
   const shown = permits.filter((p) => opened.opened.has(p.id));
   const ids = shown.map((p) => p.id);
   const metas = new Map((await loadVersionMeta(ctx.client, ids)).map((m) => [m.id, m]));

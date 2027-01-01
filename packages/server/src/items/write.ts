@@ -179,7 +179,7 @@ export async function writeVersion<R>(ctx: RequestCtx, deps: WriteDeps, input: W
     const rendered = render ? await render(written) : undefined;
 
     committing = true;
-    await ctx.commit();
+    await ctx.commit(null);
     return { kind: "written", rendered, ...written };
   } catch (e) {
     await ctx.abort().catch(() => undefined);
