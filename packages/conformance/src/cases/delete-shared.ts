@@ -501,7 +501,8 @@ export function deleteSharedCases(w: World): void {
         const at = `/declassifications/${id}`;
         const [real, none] = [await b.get(at), await b.get(at.replace(id, fake))];
         expect(shape(real, [id, fake]), `${user} opens it`).toBe(shape(none, [id, fake]));
-        const csrf = (await b.get("/approvals")).csrf() ?? "";
+        const csrf = (await declassQueueOf(b)).csrf() as string;
+        expect(csrf, `${user} has a token of their own`).toBeTruthy();
         for (const f of forms) {
           const fields = f.fields.map(([name, value]): [string, string] => [name, value === page.csrf() ? csrf : value]);
           const [did, not] = [await b.postForm(f.action, fields, { manual: true }), await b.postForm(f.action.replace(id, fake), fields, { manual: true })];
