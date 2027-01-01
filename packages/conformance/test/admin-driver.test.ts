@@ -47,7 +47,7 @@ describe("admin driver", () => {
     // The alerts page shows each alert as a card (REQ-ADM-051), the unseen ones first.
     const alerts = page(
       '<main><h2>Not seen yet</h2><div class="block"><p>Witan found data it could not open.</p><p>Once at 10:00.</p><div class="actions"><a href="/admin/audit">Open the audit log</a><form method="post" action="/admin/alerts/seen"><input type="hidden" name="alert" value="7"><button>Mark as seen</button></form></div></div>' +
-        '<div class="block"><p>A signing key was revoked.</p><p>3 times.</p></div><h2>Seen</h2><div class="block"><p>Old one.</p></div></main>',
+        '<div class="block"><p>A signing key was revoked.</p><p>3 times.</p></div><h2>Seen</h2><div class="block"><p>Old one.</p></div><p class="muted">Alerts stay listed for 90 days.</p></main>',
     );
     expect(cardsOf(alerts)).toEqual(["Witan found data it could not open. Once at 10:00. Open the audit log Mark as seen", "A signing key was revoked. 3 times.", "Old one."]);
     expect(alertCardsOf(alerts)[0], "an unseen card names its alert").toEqual({ unseenId: "7", text: "Witan found data it could not open. Once at 10:00. Open the audit log" });

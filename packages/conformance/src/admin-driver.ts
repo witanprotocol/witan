@@ -399,12 +399,19 @@ export function nextPageHref(page: Pg): string | undefined {
 }
 
 /** The visible text of every `<tr>` that has a data cell (the header row is left out). */
-/** The cards of a page (`<div class="block">`), each as its visible text: the alerts page shows one per alert, unseen first (REQ-ADM-051). */
+/** The cards of a page (`<div class="block">`), each up to its own end, so the last one does not hold what follows it: the alerts page shows one per alert, unseen first (REQ-ADM-051). */
 const cardParts = (page: Pg): string[] =>
   page.html
     .split(/<div class="block">/i)
     .slice(1)
-    .map((part) => part.split(/<h2\b|<\/main>/i)[0] ?? "");
+    .map((part) => {
+      let depth = 1;
+      for (const m of part.matchAll(/<(\/?)div\b/gi)) {
+        depth += m[1] === "/" ? -1 : 1;
+        if (depth === 0) return part.slice(0, m.index);
+      }
+      return part;
+    });
 const cardText = (html: string): string => html.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
 
 export function cardsOf(page: Pg): string[] {
