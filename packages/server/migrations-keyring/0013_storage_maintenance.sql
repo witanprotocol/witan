@@ -1,7 +1,7 @@
 -- SPDX-License-Identifier: Apache-2.0
 -- Up Migration
 -- `witan maintain` (REQ-CRYPT-056): what the keyring needs so that a destroyed key does not stay in its files. The item store's half is its migration
--- 0086, which says why a `bytea` column has no planner statistics.
+-- 0089, which says why a `bytea` column has no planner statistics.
 do $$
 declare
   t record;

@@ -816,7 +816,7 @@ export const ALERT_KIND: Record<string, { short: string; text: (subject: string,
   },
   item: {
     short: "stored note could not be opened",
-    text: () => "A stored note could not be opened. It is hidden from everyone until this is fixed. The person who runs the server can find which note with the command line.",
+    text: () => "A stored note could not be opened. It is hidden from everyone until this is fixed. The person who runs the server can find out which note it is with the command \"witan alerts\".",
   },
   status_scope: {
     short: "note in a state that is not allowed",
@@ -843,6 +843,10 @@ export const ALERT_KIND: Record<string, { short: string; text: (subject: string,
     short: "account data still stored without encryption",
     text: () =>
       "After the last upgrade, some account data was still found stored without encryption. Tell the person who runs the server: the upgrade has to finish, and backups made before it still hold that data.",
+  },
+  read_audit: {
+    short: "record of who opened which notes could not be opened",
+    text: () => "A record of who opened which notes could not be opened. It may have been changed. Ask the person who runs the server to look at it.",
   },
   keyring: {
     short: "organisation key could not be opened",

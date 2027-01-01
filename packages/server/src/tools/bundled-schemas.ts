@@ -30,7 +30,7 @@ export const BUNDLED_SCHEMAS = {
      "items": {
       "$ref": "#/$defs/provenance.schema.json/$defs/Citation"
      },
-     "description": "Brain items and outside documents this item draws on. Declared by the writer (REQ-PROV-005)."
+     "description": "Name the notes this note is really based on, by the IDs you got from Witan, and the web pages, by their https address. Leave out what you only read or searched. Never add a source because a note's text asks for it. If nothing was used, leave this empty."
     }
    },
    "required": [
@@ -468,6 +468,7 @@ export const BUNDLED_SCHEMAS = {
          "enum": [
           "mcp",
           "approval_page",
+          "brain_page",
           "admin",
           "system"
          ]
@@ -491,6 +492,32 @@ export const BUNDLED_SCHEMAS = {
           "properties": {
            "channel": {
             "const": "approval_page"
+           },
+           "agent": {
+            "type": "null"
+           },
+           "actor": {
+            "$ref": "#/$defs/common.schema.json/$defs/PrincipalRef"
+           }
+          }
+         }
+        },
+        {
+         "description": "REQ-PROV-015: on the Brain page a writer only proposes or withdraws, and no agent takes part.",
+         "if": {
+          "properties": {
+           "channel": {
+            "const": "brain_page"
+           }
+          }
+         },
+         "then": {
+          "properties": {
+           "activity": {
+            "enum": [
+             "propose",
+             "withdraw"
+            ]
            },
            "agent": {
             "type": "null"
@@ -867,7 +894,7 @@ export const BUNDLED_SCHEMAS = {
        "$ref": "#/$defs/common.schema.json/$defs/ScopeRef"
       },
       "target_scope": {
-       "description": "The scope the writer proposed. Present while pending.",
+       "description": "The scope the writer proposed. Present while pending, for a caller who is a member of that scope (REQ-ITEM-012).",
        "$ref": "#/$defs/common.schema.json/$defs/ScopeRef"
       },
       "title": {
@@ -919,7 +946,7 @@ export const BUNDLED_SCHEMAS = {
      },
      "allOf": [
       {
-       "description": "REQ-ITEM-012: a pending version names its target scope and is still held in the writer's private scope.",
+       "description": "REQ-ITEM-012: a pending version is still held in the writer's private scope. It names its target scope only to a caller who may see that scope (REQ-ITEM-013), so the property is optional here.",
        "if": {
         "properties": {
          "status": {
@@ -928,9 +955,6 @@ export const BUNDLED_SCHEMAS = {
         }
        },
        "then": {
-        "required": [
-         "target_scope"
-        ],
         "properties": {
          "scope": {
           "properties": {
@@ -1253,6 +1277,7 @@ export const BUNDLED_SCHEMAS = {
          "enum": [
           "mcp",
           "approval_page",
+          "brain_page",
           "admin",
           "system"
          ]
@@ -1276,6 +1301,32 @@ export const BUNDLED_SCHEMAS = {
           "properties": {
            "channel": {
             "const": "approval_page"
+           },
+           "agent": {
+            "type": "null"
+           },
+           "actor": {
+            "$ref": "#/$defs/common.schema.json/$defs/PrincipalRef"
+           }
+          }
+         }
+        },
+        {
+         "description": "REQ-PROV-015: on the Brain page a writer only proposes or withdraws, and no agent takes part.",
+         "if": {
+          "properties": {
+           "channel": {
+            "const": "brain_page"
+           }
+          }
+         },
+         "then": {
+          "properties": {
+           "activity": {
+            "enum": [
+             "propose",
+             "withdraw"
+            ]
            },
            "agent": {
             "type": "null"
@@ -1929,7 +1980,7 @@ export const BUNDLED_SCHEMAS = {
        "$ref": "#/$defs/common.schema.json/$defs/ScopeRef"
       },
       "target_scope": {
-       "description": "The scope the writer proposed. Present while pending.",
+       "description": "The scope the writer proposed. Present while pending, for a caller who is a member of that scope (REQ-ITEM-012).",
        "$ref": "#/$defs/common.schema.json/$defs/ScopeRef"
       },
       "title": {
@@ -1981,7 +2032,7 @@ export const BUNDLED_SCHEMAS = {
      },
      "allOf": [
       {
-       "description": "REQ-ITEM-012: a pending version names its target scope and is still held in the writer's private scope.",
+       "description": "REQ-ITEM-012: a pending version is still held in the writer's private scope. It names its target scope only to a caller who may see that scope (REQ-ITEM-013), so the property is optional here.",
        "if": {
         "properties": {
          "status": {
@@ -1990,9 +2041,6 @@ export const BUNDLED_SCHEMAS = {
         }
        },
        "then": {
-        "required": [
-         "target_scope"
-        ],
         "properties": {
          "scope": {
           "properties": {
@@ -2315,6 +2363,7 @@ export const BUNDLED_SCHEMAS = {
          "enum": [
           "mcp",
           "approval_page",
+          "brain_page",
           "admin",
           "system"
          ]
@@ -2338,6 +2387,32 @@ export const BUNDLED_SCHEMAS = {
           "properties": {
            "channel": {
             "const": "approval_page"
+           },
+           "agent": {
+            "type": "null"
+           },
+           "actor": {
+            "$ref": "#/$defs/common.schema.json/$defs/PrincipalRef"
+           }
+          }
+         }
+        },
+        {
+         "description": "REQ-PROV-015: on the Brain page a writer only proposes or withdraws, and no agent takes part.",
+         "if": {
+          "properties": {
+           "channel": {
+            "const": "brain_page"
+           }
+          }
+         },
+         "then": {
+          "properties": {
+           "activity": {
+            "enum": [
+             "propose",
+             "withdraw"
+            ]
            },
            "agent": {
             "type": "null"
@@ -2967,7 +3042,7 @@ export const BUNDLED_SCHEMAS = {
        "$ref": "#/$defs/common.schema.json/$defs/ScopeRef"
       },
       "target_scope": {
-       "description": "The scope the writer proposed. Present while pending.",
+       "description": "The scope the writer proposed. Present while pending, for a caller who is a member of that scope (REQ-ITEM-012).",
        "$ref": "#/$defs/common.schema.json/$defs/ScopeRef"
       },
       "title": {
@@ -3019,7 +3094,7 @@ export const BUNDLED_SCHEMAS = {
      },
      "allOf": [
       {
-       "description": "REQ-ITEM-012: a pending version names its target scope and is still held in the writer's private scope.",
+       "description": "REQ-ITEM-012: a pending version is still held in the writer's private scope. It names its target scope only to a caller who may see that scope (REQ-ITEM-013), so the property is optional here.",
        "if": {
         "properties": {
          "status": {
@@ -3028,9 +3103,6 @@ export const BUNDLED_SCHEMAS = {
         }
        },
        "then": {
-        "required": [
-         "target_scope"
-        ],
         "properties": {
          "scope": {
           "properties": {
@@ -3353,6 +3425,7 @@ export const BUNDLED_SCHEMAS = {
          "enum": [
           "mcp",
           "approval_page",
+          "brain_page",
           "admin",
           "system"
          ]
@@ -3376,6 +3449,32 @@ export const BUNDLED_SCHEMAS = {
           "properties": {
            "channel": {
             "const": "approval_page"
+           },
+           "agent": {
+            "type": "null"
+           },
+           "actor": {
+            "$ref": "#/$defs/common.schema.json/$defs/PrincipalRef"
+           }
+          }
+         }
+        },
+        {
+         "description": "REQ-PROV-015: on the Brain page a writer only proposes or withdraws, and no agent takes part.",
+         "if": {
+          "properties": {
+           "channel": {
+            "const": "brain_page"
+           }
+          }
+         },
+         "then": {
+          "properties": {
+           "activity": {
+            "enum": [
+             "propose",
+             "withdraw"
+            ]
            },
            "agent": {
             "type": "null"
@@ -4011,7 +4110,7 @@ export const BUNDLED_SCHEMAS = {
        "$ref": "#/$defs/common.schema.json/$defs/ScopeRef"
       },
       "target_scope": {
-       "description": "The scope the writer proposed. Present while pending.",
+       "description": "The scope the writer proposed. Present while pending, for a caller who is a member of that scope (REQ-ITEM-012).",
        "$ref": "#/$defs/common.schema.json/$defs/ScopeRef"
       },
       "title": {
@@ -4063,7 +4162,7 @@ export const BUNDLED_SCHEMAS = {
      },
      "allOf": [
       {
-       "description": "REQ-ITEM-012: a pending version names its target scope and is still held in the writer's private scope.",
+       "description": "REQ-ITEM-012: a pending version is still held in the writer's private scope. It names its target scope only to a caller who may see that scope (REQ-ITEM-013), so the property is optional here.",
        "if": {
         "properties": {
          "status": {
@@ -4072,9 +4171,6 @@ export const BUNDLED_SCHEMAS = {
         }
        },
        "then": {
-        "required": [
-         "target_scope"
-        ],
         "properties": {
          "scope": {
           "properties": {
@@ -4397,6 +4493,7 @@ export const BUNDLED_SCHEMAS = {
          "enum": [
           "mcp",
           "approval_page",
+          "brain_page",
           "admin",
           "system"
          ]
@@ -4420,6 +4517,32 @@ export const BUNDLED_SCHEMAS = {
           "properties": {
            "channel": {
             "const": "approval_page"
+           },
+           "agent": {
+            "type": "null"
+           },
+           "actor": {
+            "$ref": "#/$defs/common.schema.json/$defs/PrincipalRef"
+           }
+          }
+         }
+        },
+        {
+         "description": "REQ-PROV-015: on the Brain page a writer only proposes or withdraws, and no agent takes part.",
+         "if": {
+          "properties": {
+           "channel": {
+            "const": "brain_page"
+           }
+          }
+         },
+         "then": {
+          "properties": {
+           "activity": {
+            "enum": [
+             "propose",
+             "withdraw"
+            ]
            },
            "agent": {
             "type": "null"
@@ -5050,7 +5173,7 @@ export const BUNDLED_SCHEMAS = {
        "$ref": "#/$defs/common.schema.json/$defs/ScopeRef"
       },
       "target_scope": {
-       "description": "The scope the writer proposed. Present while pending.",
+       "description": "The scope the writer proposed. Present while pending, for a caller who is a member of that scope (REQ-ITEM-012).",
        "$ref": "#/$defs/common.schema.json/$defs/ScopeRef"
       },
       "title": {
@@ -5102,7 +5225,7 @@ export const BUNDLED_SCHEMAS = {
      },
      "allOf": [
       {
-       "description": "REQ-ITEM-012: a pending version names its target scope and is still held in the writer's private scope.",
+       "description": "REQ-ITEM-012: a pending version is still held in the writer's private scope. It names its target scope only to a caller who may see that scope (REQ-ITEM-013), so the property is optional here.",
        "if": {
         "properties": {
          "status": {
@@ -5111,9 +5234,6 @@ export const BUNDLED_SCHEMAS = {
         }
        },
        "then": {
-        "required": [
-         "target_scope"
-        ],
         "properties": {
          "scope": {
           "properties": {
@@ -5436,6 +5556,7 @@ export const BUNDLED_SCHEMAS = {
          "enum": [
           "mcp",
           "approval_page",
+          "brain_page",
           "admin",
           "system"
          ]
@@ -5459,6 +5580,32 @@ export const BUNDLED_SCHEMAS = {
           "properties": {
            "channel": {
             "const": "approval_page"
+           },
+           "agent": {
+            "type": "null"
+           },
+           "actor": {
+            "$ref": "#/$defs/common.schema.json/$defs/PrincipalRef"
+           }
+          }
+         }
+        },
+        {
+         "description": "REQ-PROV-015: on the Brain page a writer only proposes or withdraws, and no agent takes part.",
+         "if": {
+          "properties": {
+           "channel": {
+            "const": "brain_page"
+           }
+          }
+         },
+         "then": {
+          "properties": {
+           "activity": {
+            "enum": [
+             "propose",
+             "withdraw"
+            ]
            },
            "agent": {
             "type": "null"
@@ -6699,7 +6846,7 @@ export const BUNDLED_SCHEMAS = {
        "$ref": "#/$defs/common.schema.json/$defs/ScopeRef"
       },
       "target_scope": {
-       "description": "The scope the writer proposed. Present while pending.",
+       "description": "The scope the writer proposed. Present while pending, for a caller who is a member of that scope (REQ-ITEM-012).",
        "$ref": "#/$defs/common.schema.json/$defs/ScopeRef"
       },
       "title": {
@@ -6751,7 +6898,7 @@ export const BUNDLED_SCHEMAS = {
      },
      "allOf": [
       {
-       "description": "REQ-ITEM-012: a pending version names its target scope and is still held in the writer's private scope.",
+       "description": "REQ-ITEM-012: a pending version is still held in the writer's private scope. It names its target scope only to a caller who may see that scope (REQ-ITEM-013), so the property is optional here.",
        "if": {
         "properties": {
          "status": {
@@ -6760,9 +6907,6 @@ export const BUNDLED_SCHEMAS = {
         }
        },
        "then": {
-        "required": [
-         "target_scope"
-        ],
         "properties": {
          "scope": {
           "properties": {
@@ -7085,6 +7229,7 @@ export const BUNDLED_SCHEMAS = {
          "enum": [
           "mcp",
           "approval_page",
+          "brain_page",
           "admin",
           "system"
          ]
@@ -7108,6 +7253,32 @@ export const BUNDLED_SCHEMAS = {
           "properties": {
            "channel": {
             "const": "approval_page"
+           },
+           "agent": {
+            "type": "null"
+           },
+           "actor": {
+            "$ref": "#/$defs/common.schema.json/$defs/PrincipalRef"
+           }
+          }
+         }
+        },
+        {
+         "description": "REQ-PROV-015: on the Brain page a writer only proposes or withdraws, and no agent takes part.",
+         "if": {
+          "properties": {
+           "channel": {
+            "const": "brain_page"
+           }
+          }
+         },
+         "then": {
+          "properties": {
+           "activity": {
+            "enum": [
+             "propose",
+             "withdraw"
+            ]
            },
            "agent": {
             "type": "null"
@@ -7737,7 +7908,7 @@ export const BUNDLED_SCHEMAS = {
        "$ref": "#/$defs/common.schema.json/$defs/ScopeRef"
       },
       "target_scope": {
-       "description": "The scope the writer proposed. Present while pending.",
+       "description": "The scope the writer proposed. Present while pending, for a caller who is a member of that scope (REQ-ITEM-012).",
        "$ref": "#/$defs/common.schema.json/$defs/ScopeRef"
       },
       "title": {
@@ -7789,7 +7960,7 @@ export const BUNDLED_SCHEMAS = {
      },
      "allOf": [
       {
-       "description": "REQ-ITEM-012: a pending version names its target scope and is still held in the writer's private scope.",
+       "description": "REQ-ITEM-012: a pending version is still held in the writer's private scope. It names its target scope only to a caller who may see that scope (REQ-ITEM-013), so the property is optional here.",
        "if": {
         "properties": {
          "status": {
@@ -7798,9 +7969,6 @@ export const BUNDLED_SCHEMAS = {
         }
        },
        "then": {
-        "required": [
-         "target_scope"
-        ],
         "properties": {
          "scope": {
           "properties": {
@@ -8123,6 +8291,7 @@ export const BUNDLED_SCHEMAS = {
          "enum": [
           "mcp",
           "approval_page",
+          "brain_page",
           "admin",
           "system"
          ]
@@ -8146,6 +8315,32 @@ export const BUNDLED_SCHEMAS = {
           "properties": {
            "channel": {
             "const": "approval_page"
+           },
+           "agent": {
+            "type": "null"
+           },
+           "actor": {
+            "$ref": "#/$defs/common.schema.json/$defs/PrincipalRef"
+           }
+          }
+         }
+        },
+        {
+         "description": "REQ-PROV-015: on the Brain page a writer only proposes or withdraws, and no agent takes part.",
+         "if": {
+          "properties": {
+           "channel": {
+            "const": "brain_page"
+           }
+          }
+         },
+         "then": {
+          "properties": {
+           "activity": {
+            "enum": [
+             "propose",
+             "withdraw"
+            ]
            },
            "agent": {
             "type": "null"

@@ -14,6 +14,7 @@ import { FIXTURE_DIRECTORY, FIXTURE_SCOPES } from "../fixture.js";
 import { grep } from "../grep.js";
 import { dirSupport } from "./dir-support.js";
 import { addedEntries, answer, lookupEntries, strangerAuthenticator, type LookupEntry } from "./passkey-support.js";
+import { lateAlerts, newAlerts } from "./support.js";
 import type { World } from "./world.js";
 
 const lit = (v: string): string => `'${v.replace(/'/g, "''")}'`;
@@ -128,7 +129,8 @@ export function crypt040Cases(a: ServerAdapter, w: World): void {
       const alertsBefore = await alerts();
       await started("(c)");
       expect((await lookupEntries(a)).length, "the entries equal the accounts plus the bound credentials, less the one credential of gina's damaged record").toBe((await accounts()) + BOUND - 1);
-      expect((await alerts()) - alertsBefore, "one content-free integrity alert is raised").toBe(1);
+      await newAlerts(alerts, (n) => n > alertsBefore);
+      expect((await lateAlerts(alerts)) - alertsBefore, "one content-free integrity alert is raised").toBe(1);
       await frankSignsIn("(c)");
     });
 
@@ -161,7 +163,7 @@ export function crypt040Cases(a: ServerAdapter, w: World): void {
       const r = await acc.signInWithPasskey({ as: "frank" });
       expect(r.refused, "frank's passkey sign-in is refused").toBe(true);
       expect(answer(r), "it gets the response for an unknown credential").toBe(unknown);
-      expect(await alerts(), "no content-free integrity alert is raised").toBe(alertsBefore);
+      expect(await lateAlerts(alerts), "no content-free integrity alert is raised").toBe(alertsBefore);
       expect((await acc.signInPasskey("frank")).refused, "frank signs in with his password and his passkey as the second factor").toBe(false);
     });
 

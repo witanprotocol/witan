@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
 import { describe, expect, it } from "vitest";
-import { SETUP_CODE, cardsOf, idsIn, setupCodeIn, nextPageHref, outcomeOf, rowsOf } from "../src/admin-driver.js";
+import { SETUP_CODE, alertCardsOf, cardsOf, idsIn, setupCodeIn, nextPageHref, outcomeOf, rowsOf } from "../src/admin-driver.js";
 import { Pg } from "../src/pages.js";
 
 const page = (html: string, o: { status?: number; path?: string; chain?: string[] } = {}): Pg => {
@@ -46,9 +46,11 @@ describe("admin driver", () => {
     expect(rowsOf(page("<table><tr><th>Kind</th></tr><tr><td>version_unwrap</td><td>3</td></tr></table>"))).toEqual(["version_unwrap 3"]);
     // The alerts page shows each alert as a card (REQ-ADM-051), the unseen ones first.
     const alerts = page(
-      '<main><h2>Not seen yet</h2><div class="block"><p>Witan found data it could not open.</p><p>Once at 10:00.</p><div class="actions"><a href="/admin/audit">Open the audit log</a><form method="post" action="/admin/alerts/seen"><button>Mark as seen</button></form></div></div>' +
-        '<div class="block"><p>A signing key was revoked.</p><p>3 times.</p></div><h2>Seen</h2><div class="block"><p>Old one.</p></div></main>',
+      '<main><h2>Not seen yet</h2><div class="block"><p>Witan found data it could not open.</p><p>Once at 10:00.</p><div class="actions"><a href="/admin/audit">Open the audit log</a><form method="post" action="/admin/alerts/seen"><input type="hidden" name="alert" value="7"><button>Mark as seen</button></form></div></div>' +
+        '<div class="block"><p>A signing key was revoked.</p><p>3 times.</p></div><h2>Seen</h2><div class="block"><p>Old one.</p></div><p>Marking an alert as seen moves it here for you only.</p></main>',
     );
     expect(cardsOf(alerts)).toEqual(["Witan found data it could not open. Once at 10:00. Open the audit log Mark as seen", "A signing key was revoked. 3 times.", "Old one."]);
+    expect(alertCardsOf(alerts)[0], "an unseen card names its alert").toEqual({ unseenId: "7", text: "Witan found data it could not open. Once at 10:00. Open the audit log" });
+    expect(alertCardsOf(alerts)[2], "a seen card names none").toEqual({ unseenId: undefined, text: "Old one." });
   });
 });

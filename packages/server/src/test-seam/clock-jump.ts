@@ -5,6 +5,16 @@
 // partition, which is what a physical-copy search looks for (REQ-CRYPT-118 item 3, TC-CRYPT-017). Runs on the seam's own owner pool.
 import type { Pool, PoolClient } from "pg";
 
+/**
+ * The read audit's retention step at the moved clock (TC-CRYPT-023 (b)). Its own step goes by the date of the database, which the seam cannot move, and the
+ * day of a record is bound to its seal, so records cannot be re-timed: the owner's functions of the two migrations are run with the date the clock shows.
+ */
+export async function expireReadAuditAt(pool: Pool, keyring: Pool | undefined, now: Date): Promise<void> {
+  const today = now.toISOString().slice(0, 10);
+  await pool.query("select witan_read_audit_expire_at($1)", [today]);
+  await keyring?.query("select witan_read_audit_destroy_keys_at($1)", [today]);
+}
+
 export const SLOT_MS = 30 * 60_000;
 
 export const slotStart = (d: Date): Date => new Date(Math.floor(d.getTime() / SLOT_MS) * SLOT_MS);

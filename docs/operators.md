@@ -45,7 +45,7 @@ The server limits how many tool calls an agent can make, which slows down an age
 
 Each value is a whole number from 1 to 10000 (100000 for the two day limits), set in `deploy/compose/.env` and read at the start; the limit cannot be turned off. A minute, hour or day begins with the first call that is let through, and when it ends the full number is allowed again, so up to twice the number can fall close together around that moment. Every call that is let through counts the same, whatever it names and whatever it returns. A refused call counts nowhere, so an agent that keeps trying does not make the wait longer.
 
-A refused call gets HTTP status 429 with a `Retry-After` header in seconds. The answer is the same whatever the call named. No limit is shared between people, so nobody can see from it that others are busy. An agent can notice that the same person's other agents are.
+A refused call gets HTTP status 429 with a `Retry-After` header in seconds. The answer is the same whatever the call named. These limits are not shared between people, so nobody can see from them that others are busy; the places for searches below are shared. An agent can notice that the same person's other agents are.
 
 An older client can send several calls in one request. They are let through together or not at all, so a request with more calls than the limit never gets through, whatever `Retry-After` says. One request holds at most 10 messages of any kind.
 
@@ -57,6 +57,26 @@ Two agents that use up their numbers use up everything their person has, also fo
 - For everybody at once, clear the counts. Stop the server first, because it writes its counts again when it stops: `docker compose -f deploy/compose/compose.yaml stop witan`, then `docker compose -f deploy/compose/compose.yaml exec db psql -U witan -d witan -c "delete from tool_call_counts"`, then start the server again.
 
  Requests without a valid token are refused with 401 and count on no limit here; put a limit for them at the proxy.
+
+## Many searches at once
+
+At most 6 searches run at the same time; the others wait for their turn, and turns go round the people who wait. The other tools and the pages keep the rest of the server's 10 database connections, so they still answer during a burst.
+
+One server has places for 400 searches, waiting and running together, and for 60 of one person. A search without a place gets the answer of the limit above: HTTP status 429, with `Retry-After: 5`. It counts on no limit. One agent can use up the 60 places of its own person, and that person's other agents then get the same answer. The 400 places are shared by everybody on the server, so an agent that is refused with few searches of its own can tell that others are busy. A search that has waited 30 seconds for its turn answers `unavailable`, without a time to try again. After the wait the server decides again whether the call is allowed.
+
+A full queue needs about 14 searches a second to get through within those 30 seconds. On a slower server the searches at its end answer `unavailable`.
+
+These numbers are fixed. What you can size is the processor of the database: a burst takes about as long as its number of searches divided by the searches your server answers in a second.
+
+Measured on one developer machine (18 cores, in use by other work), with the local embedding model and one server:
+
+| Database | Notes | 100 at once | 200 at once | 400 at once |
+|---|---|---|---|---|
+| All cores | 1000 | 1 s | 1.5 s | 3 s |
+| Half a core | 1000 | 2 s | 4 s | 8 s |
+| 1 core | 10000 | 6 s | 12 s | not measured |
+
+Every search in the table was answered. If searches answer 429 with `Retry-After: 5` or the log says `context unavailable: search_queue`, give the database more processor time first.
 
 ## Opening it to the network
 
@@ -148,9 +168,61 @@ Recovery codes are shown once, when a holder binds the first second factor. Keep
 - A version whose status and scope do not belong together stays denied and raises one alert per version per period (REQ-CRYPT-130 item 9).
 - This release has no out-of-band channel (such as email): admins learn of alerts, and of notices, only on the admin page and at their next sign-in.
 
+**Finding the note an alert is about.** The alerts screen never says which note it is, because an admin may not be allowed to read it. On the host, with your compose files:
+
+```sh
+docker compose -f deploy/compose/compose.yaml exec witan witan alerts
+```
+
+If the server does not run, use `run --rm --no-deps witan witan alerts` instead of `exec witan witan alerts`, with the database started. The command changes nothing. It lists every stored alert with its kind, the times it first and last happened, and how often. For a note (a kind that starts with `item_`, and `status_scope`) it adds the version ID and the data key ID, never a title, a place or a person. "No stored note has this ID now" means that the row is gone or that its ID was changed. An alert stays in the list for 90 days after it last happened, also when its cause is gone, and it happens again only when something tries to open the note.
+
+**An alert alone is no reason to restore.** The cause can be gone, and alerts from before a backup come back with it. First ask somebody who may read the note to open it. If it opens, there is nothing to do. If it does not, and the last time in the list moves on, the note is damaged.
+
+A damaged note stays hidden from everyone, and the other notes are not affected. Do not repair the row by hand. The way back is a restore from a backup made before the damage, and that takes the whole brain back to that time (see "Backups"); the damage can be older than the first time in the list. Keep the output to yourself: it says which note is damaged, and that is not for every admin to know.
+
 **Drafts.** What an admin typed before a step-up is kept in the server's memory only, for 30 minutes. A restart loses it, and it may end up in a core dump or in swap; turn off core dumps for the server process and use encrypted swap where you can.
 
 **Not built.** The page compares new account, group and scope names by their exact key form; the look-alike check of UTS #39 (a SHOULD) is planned for v0.1, so two names that only look alike are both accepted.
+
+## The read audit: who opened which notes (REQ-CRYPT-073, 074, 131)
+
+Every request that decrypts the title or the content of a note leaves one record, whether an agent asked for it or a person opened a page of the site. If the record cannot be written, the request gives no text: the agent gets `unavailable` and the page says "Unavailable". The server log then has a line that starts with `read audit:`. It names the kind of failure where the server knows it, and `error` where it does not. `period_key` means that the key of this week and the one made in its place both did not open: the keyring is damaged and needs a look, or a restore.
+
+A record says who (the person handle), through which agent (or none, on a page: `agent` is its entry on the admin page, `client_id` the ID the agent signed in with, cut at 200 characters with `"client_id_cut": true`), in which session, when, which versions were decrypted, and what was shown of each: `content`, `title` or `none`. `none` means that the server opened the version but the answer did not carry it, for example because the request failed later. A record never holds a title, content or a name. It is written before the answer is sent, so it can say more than was sent: that something was shown when the connection broke on the way, or `content` for a proposal, a rejection or a withdrawal that was then refused.
+
+Private notes are included. A record never shows a title or text, but with the database you can see that a person opened one of their own private notes, when, and through which AI app. A search lists every note in its results, also those the person did not look at. Tell the people who use this server that these records exist.
+
+**Reading it.** Only you can, on the host. No page, tool or agent shows these records, and an admin cannot see them.
+
+```sh
+docker compose exec -T witan witan read-audit --from 2026-12-01T00:00:00Z --to 2026-12-08T00:00:00Z > reads.jsonl
+```
+
+- `--from` is included and `--to` is not. Leave both out for everything.
+- `--person` takes a person handle, not a name. The address of a person's page on the admin page ends with it (`/admin/accounts/<handle>`).
+- The records are in order of their day, not of their time; sort them by `time` if you need to.
+- The command writes a `read_audit.read` record to the audit log before it writes anything else. It says which person and which range you asked for. Admins see it in the audit log.
+- Treat the output like the log of a door: it says who read what. Delete the file when you are done with it.
+- A line with `"damaged": true` is a row that was changed in the database, or whose key is gone (`missing_key`) or damaged (`bad_key`). You get it whatever person or range you asked for, because its handle and its day cannot be trusted, and the command then exits with status 1. The admins get one alert for such a run, which does not say whose record it is or how many there are. A row whose day was changed to a date in the future is not deleted by itself; you may delete it once you have looked at it.
+- Exit statuses: 0 done, 1 refused, failed or a damaged row found, 64 wrong arguments.
+
+**What the database shows.** A row has four readable fields: a random ID, the person handle, the day, and the ID of its key. The rest is sealed under a random key of that week, which is kept in the keyring. So a copy of the item store alone shows on which days a person's requests opened notes, and how often, but not which notes, when on that day, or through which agent. Every record is padded, so its size does not show the agent, or how many notes were opened up to about ten; a larger request takes a larger row. Three limits:
+
+- Someone who can change the database can delete rows, and nothing shows it.
+- "Not when on that day" holds for a dump. A copy of the database files with the write-ahead log also holds commit times, so it can show the time.
+- The running database also holds the read log of the last observation window, which is not sealed.
+
+**A damaged key.** When the key of the current week does not open, the server makes a second one for that week, so reads go on, and the admins get an alert. The records under the damaged key show as `bad_key`. The damaged key is left in place: if you restore it from a keyring backup, they open again.
+
+**How much space it takes.** One row for each request that opened a note, about 1.5 KB on disk with its indexes, kept for about 91 days. The limits on tool calls (see "The limit on tool calls") bound what agents add: at the default numbers one person can cause at most 10,000 rows a day through their agents, about 15 MB. Pages have no such limit. Set an alert on free disk space: when the disk is full, reads stop too.
+
+| Requests that open a note | Rows a day | Disk a day | Disk after 91 days |
+|---|---|---|---|
+| 10,000 a day (100 people, 100 each) | 10,000 | 15 MB | 1.4 GB |
+| 1 a second, all day | 86,400 | 130 MB | 12 GB |
+| 100 a second, all day | 8.6 million | 13 GB | 1.2 TB |
+
+**How long it stays.** A record is deleted once 90 full days have passed after its day, and the key of a week once that is true for all its records. The server does this when it starts and every 15 minutes, by the date of the database. `witan backup` takes the records with the item store and the keys with the keyring, so both come back with `witan load`, and what has expired since then is deleted at the next start. A backup of the item store that you keep longer still holds the rows; without the key of their week they stay unreadable, also when you load it with `--keep-keyring`. This release does not delete the records of one person earlier.
 
 ## Backups
 
@@ -221,7 +293,7 @@ Witan erases by destroying a key. A backup of the keyring still holds that key, 
 
 ### Clearing the database files: `witan maintain` (REQ-CRYPT-056)
 
-When PostgreSQL deletes a row, the bytes stay in its files until they are written over. That is true for a key that Witan destroys, for example a signing key that was replaced, and for the words that leave the search index when it is built again. PostgreSQL's own clean-up (autovacuum) runs often on these tables, but it can leave such bytes in a page. `witan maintain` writes the tables again without them: the keys, the search index, and the planner statistics of both databases. It then checks each one. Exit status 0 means that this was proven for every table.
+When PostgreSQL deletes a row, the bytes stay in its files until they are written over. That is true for a key that Witan destroys, for example a signing key that was replaced, and for the words that leave the search index when it is built again. PostgreSQL's own clean-up (autovacuum) runs often on these tables, but it can leave such bytes in a page. `witan maintain` writes the tables again without them: the keys, the search index, the records of who read what, and the planner statistics of both databases. It then checks each one. Exit status 0 means that this was proven for every table.
 
 Run it **at least once a week**, after a backup. Run it once after each upgrade too. It runs in the `backup` service, needs no setting of its own, and the server keeps running:
 
@@ -309,7 +381,7 @@ A restore puts back an older state. It can bring back a second factor the holder
 
 A restore from an older backup also undoes every change made after that backup. Besides the removals above, these come back: group memberships, steward and admin roles, scope mappings, agent grants and blocks, names shown to colleagues that were changed or removed, disabled accounts, revoked sessions, rejected and withdrawn proposals (such a proposal is pending again, so a steward can approve it), cancelled setup codes, revoked token signing keys, and changed passwords (the old password works again). `witan restore` does not replay the erasure log or replace the signing keys, and says so when it ends.
 
-The audit log is restored with the item store, so after the restore it no longer lists what was done after the backup. Before you put the backup back, while the deployment being replaced can still be read, run `witan audit export --open-details > <file>` and keep the file outside the deployment. Without it, the removals and the IDs of revoked signing keys must come from records outside the deployment: the admins, and the shell history of the host for `witan keys revoke`.
+The audit log is restored with the item store, so after the restore it no longer lists what was done after the backup. Before you put the backup back, while the deployment being replaced can still be read, run `witan audit export --open-details > <file>` and keep the file outside the deployment. The read audit goes back in the same way: run `docker compose exec -T witan witan read-audit > <file>` first as well, or the record of who opened what since the backup is lost. `witan load` refuses a keyring file that is older than the item store file. If a keyring is older all the same, for example after a restore by other means, `witan read-audit` reports the records whose key is missing as `missing_key` and exits with status 1, for up to 90 days; that is expected. Without the exported audit log, the removals and the IDs of revoked signing keys must come from records outside the deployment: the admins, and the shell history of the host for `witan keys revoke`.
 
 After `witan restore`, in this order:
 
@@ -479,6 +551,22 @@ Without Caddy, drop the second file. With your project name set as above, this s
 - The server serves nothing until the migrations and its startup checks have ended, and the first start can take minutes (the health check allows five). Watch `docker compose -f deploy/compose/compose.yaml logs -f witan` for the line `witan: listening`.
 - A start can refuse. The message names the failed check and nothing is served. Typical causes are a missing or different key file, and a database password that no longer matches `.env`.
 - Whether sessions, passkeys, agent approvals and settings carry over is not promised. After it starts, sign in as two people, check the agents under `/admin/agents`, and run `witan audit verify` in the server container (see `docs/audit-log.md`).
+- **A database role that took over only half of the deployment is refused at migration 0082**, with `must be owner of table entries`. This is a role that owns the schemas `public` and `search` but has only grants on the schema `readlog`. Make it the owner of `readlog` too, with its tables and functions. As a superuser, in the database `witan`, with your role in place of `<role>`:
+
+  ```sql
+  do $$
+  declare r record;
+  begin
+    alter schema readlog owner to <role>;
+    alter function readlog.ensure_partitions() owner to <role>;
+    alter function readlog.purge() owner to <role>;
+    for r in select c.oid::regclass as t from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = 'readlog' and c.relkind in ('r', 'p') loop
+      execute format('alter table %s owner to <role>', r.t);
+    end loop;
+  end $$;
+  ```
+
+  Then start the server again.
 
 **If it fails and you want the old release back.** Stop the new stack with the new release's compose files (the `down` below names the Caddy file; leave it out if you did not use Caddy), put the volume copy back, put the old tag back and rebuild the old images. After the checkout use the compose files of the old release: for alpha.2 and earlier that is the base file only, which defines Caddy itself (the Caddy file does not exist there). alpha.2 does not read `WITAN_PROXY_SUBNET` or `WITAN_PROXY_ADDRESS`; if you had changed its subnet, make the same edit in its `compose.yaml` again after the checkout. Without the rebuild Compose reuses the images it built for the new release (`<project>-witan`, `<project>-kek-init`), and every later command runs the new release on the restored copy, which then migrates it forward again.
 

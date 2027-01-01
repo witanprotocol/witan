@@ -266,7 +266,19 @@ export function leakCases(w: World): void {
       expectNxEq(hidden, random, "NX-EQ(F1 as source)");
       expectNoCanary([hidden.text], ["F1"], [w.id("F1")]);
       expect((await w.call("bob", "claude", "brain_remember", cite(w.id("SA1")))).isError, "control: a readable source is accepted").toBe(false);
+      // carol may read PF only to review it, so it is no source for her either.
+      expect((await getItem(w, "carol", "claude", w.id("PF"))).isError, "control: carol reads PF to review it").toBe(false);
+      const stored = async (): Promise<string> => w.adapter.sql("item", "select count(*) from item_versions");
+      const held = await stored();
+      const review = await w.call("carol", "claude", "brain_remember", cite(w.id("PF")));
+      const carolRandom = await w.call("carol", "claude", "brain_remember", cite(randomId()));
+      expect(w.code(carolRandom)).toBe("not_found");
+      expectNxEq(review, carolRandom, "NX-EQ(PF as source) for carol");
+      expectNoCanary([review.text], ["PF"], [w.id("PF")]);
+      expect(await stored(), "nothing is stored for the refused citations").toBe(held);
     });
+
+    notBuilt("TC-LEAK-015 supersede", "brain_supersede is not built (REQ-TOOL-001)");
 
     it("TC-LEAK-016 proposing into a non-member scope fails like a nonexistent scope (remember)", async () => {
       // REQ-AUTHZ-003, 034
@@ -305,6 +317,30 @@ export function leakCases(w: World): void {
       for (const r of [bob, newbie, paged]) for (const h of hidden) expect(r.captured.body, `${h} appears nowhere`).not.toContain(h);
       // Control: alice, a member, is given S-fin.
       expect(listed(await w.call("alice", "claude", "brain_list_scopes", { limit: 50 }))).toContain(w.scope("S-fin"));
+    });
+    it("TC-LEAK-017 a scope the writer has left is not named in her pending version", async () => {
+      // REQ-ITEM-012, 013; REQ-AUTHZ-035
+      const marker = `leftscope${randomBytes(6).toString("hex")}`;
+      const made = await w.call("alice", "claude", "brain_remember", { title: marker, content: `${marker} body.`, target_scope_id: w.scope("S-fin") });
+      expect(made.isError, made.text).toBe(false);
+      const id = itemIdOf(made);
+      const target = (r: ToolResult): unknown => (r.structured as { item: { target_scope?: { id: string } } }).item.target_scope?.id;
+      await w.adapter.removeMember("G-fin", "alice");
+      try {
+        const got = await getItem(w, "alice", "claude", id);
+        expect(got.structured, got.text).toMatchObject({ item: { id, status: "pending" } });
+        expect(target(got), "no target_scope").toBeUndefined();
+        const all = await pendingList(w, "alice");
+        expect(all.ids, "control: the list holds W").toContain(id);
+        const inFin = await w.call("alice", "claude", "brain_list_pending", { scope_id: w.scope("S-fin") });
+        expectNxEq(inFin, await w.call("alice", "claude", "brain_list_pending", { scope_id: randomId() }), "the filter by S-fin");
+        const found = await search(w, "alice", "claude", marker);
+        expect(idsWithMarker(found, marker), "control: the search finds W").toContain(id);
+        for (const body of [got.captured.body, ...all.bodies, inFin.captured.body, found.captured.body]) for (const h of [w.scope("S-fin"), "S-fin"]) expect(body, `${h} appears nowhere`).not.toContain(h);
+      } finally {
+        await w.adapter.addMember("G-fin", "alice");
+      }
+      expect(target(await getItem(w, "alice", "claude", id)), "a member again: the target is named").toBe(w.scope("S-fin"));
     });
     notBuilt("TC-LEAK-018", "change events and subscriptions/listen are not built");
 
@@ -535,6 +571,8 @@ export function leakCases(w: World): void {
       expect(resultIds(await search(w, "hana", "claude", canaryBody("F1"))), "control: hana finds F1").toContain(w.id("F1"));
     });
     notBuilt("TC-LEAK-074 superseded", "brain_supersede and the steward's read of a pending version are not built (slice 2b)");
+    notBuilt("TC-LEAK-094", "setting titles aside on the Brain pages is not built (REQ-BRAIN-020)");
+    notBuilt("TC-LEAK-110", "setting titles aside on the Brain pages is not built (REQ-BRAIN-020)");
 
     it("TC-LEAK-079 rate limiting does not depend on what a call names", { timeout: 120_000 }, async () => {
       // REQ-TOOL-014; REQ-AUTHZ-030

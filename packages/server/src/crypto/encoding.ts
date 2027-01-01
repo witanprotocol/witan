@@ -71,6 +71,10 @@ export const RECORD_TYPES = {
   person_record: { layouts: [1], fields: ["org_id", "person_handle", "field", "person_key_version"] },
   /** The sealed detail of an audit record (REQ-AUD-013): the record ID is the action ID, a slash and the record's `seq`; the key ID is the epoch. */
   audit_detail: { layouts: [1], fields: ["org_id", "record_id", "field", "epoch"] },
+  /** A read audit record (REQ-CRYPT-074): the four fields that stay in clear are bound, so a row whose handle or day was changed fails to open. `field` is `record`. */
+  read_audit_record: { layouts: [1], fields: ["org_id", "record_id", "field", "key_id", "person_handle", "day"] },
+  /** A read audit period key wrapped by a shared key epoch (REQ-CRYPT-074): `week` is the Monday of its week (UTC). */
+  read_audit_period_key: { layouts: [1], fields: ["org_id", "key_id", "week", "epoch"] },
   /** A pagination cursor (REQ-AUTHZ-038). */
   cursor: { layouts: [1], fields: ["org_id", "person_handle", "agent_id", "query_hash", "day"] },
 } as const satisfies Record<string, { layouts: readonly number[]; fields: readonly string[] }>;

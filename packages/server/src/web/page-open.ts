@@ -16,6 +16,7 @@ export function pageOpener(tools: ToolDeps, reportIntegrity: (reason: IntegrityR
     const r = await openVersions(permits, {
       keys: tools.keys,
       ring: tools.ring,
+      audit: ctx.audit,
       loadRows: (ids) => loadSealedRows(ctx.client, ids),
       report: async (reason, keyId) => void failures.push([reason, keyId]),
       unchanged: unchangedOf(tools),

@@ -23,6 +23,8 @@ import { RELEASE } from "../version.js";
 export interface RequestState {
   token: TokenContext;
   rejected: boolean;
+  /** The tool calls this request started. They run on when the client hangs up. */
+  calls: Array<Promise<ToolOutcome>>;
 }
 
 /** The extension of REQ-EXT-002, 003: revision 0.1, no history in this slice. */
@@ -65,7 +67,9 @@ export function newToolServer(d: ToolDeps, state: RequestState): McpServer {
       async (args: unknown) => {
         let outcome: ToolOutcome;
         try {
-          outcome = await RUN[name](d, state.token, args);
+          const call = RUN[name](d, state.token, args);
+          state.calls.push(call);
+          outcome = await call;
         } catch (e) {
           if (e instanceof ContextRejected) state.rejected = true;
           else d.log?.(`tool ${name} failed unexpectedly`);

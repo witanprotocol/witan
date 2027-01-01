@@ -273,15 +273,15 @@ describe("a steward reads a ready pending version", () => {
     const pageDeps = () => e.depsFor().context;
     it("a steward gets a page permit for a ready proposal, opens it, and the read is in the log under the target scope once committed", async () => {
       const id = await proposal();
-      const ctx = await establishPageContext(pageDeps(), handle(e.w.carol));
+      const ctx = await establishPageContext(pageDeps(), handle(e.w.carol), "page-session");
       try {
         const ref = (await ctx.versionRefs([id]))[0];
         expect(ref).toBeDefined();
         const permit = await checkVersionForPage(ctx, ref!, "approve");
         expect(permit).not.toBeNull();
-        const opened = await openVersions([permit!], { keys: e.k.keys, ring: e.ring, loadRows: (ids) => loadSealedRows(ctx.client, ids), report: async () => undefined });
+        const opened = await openVersions([permit!], { keys: e.k.keys, ring: e.ring, audit: ctx.audit, loadRows: (ids) => loadSealedRows(ctx.client, ids), report: async () => undefined });
         expect(opened.opened.get(id)?.title).toBe("Forecast note");
-        await commitPageReads(ctx, [ref!]);
+        await commitPageReads(ctx, [ref!], "content");
       } finally {
         await ctx.abort();
       }
@@ -291,8 +291,8 @@ describe("a steward reads a ready pending version", () => {
     it("an unready proposal is not even visible to the page, and a non-steward is refused for a ready one", async () => {
       const unready = await proposal(e.w.scopes.fin, "group", [e.w.scopes.other]);
       const ready = await proposal();
-      const carol = await establishPageContext(pageDeps(), handle(e.w.carol));
-      const nobody = await establishPageContext(pageDeps(), handle(erin));
+      const carol = await establishPageContext(pageDeps(), handle(e.w.carol), "page-session");
+      const nobody = await establishPageContext(pageDeps(), handle(erin), "page-session");
       try {
         expect(await carol.versionRefs([unready])).toEqual([]);
         expect(await nobody.versionRefs([ready])).toEqual([]);
@@ -309,15 +309,16 @@ describe("a steward reads a ready pending version", () => {
     it("the declassification page reads a proposal only through the setting its own path sets, for a qualifying steward, while the requirement is open", async () => {
       const id = await proposal(e.w.scopes.org, "org", [e.w.scopes.fin]);
       await e.source(id, "iv_source", "observed", e.w.scopes.fin);
-      const plain = await establishPageContext(pageDeps(), handle(e.w.carol));
-      const scoped = await establishPageContext(pageDeps(), handle(e.w.carol), { declassScope: e.w.scopes.fin });
+      const plain = await establishPageContext(pageDeps(), handle(e.w.carol), "page-session");
+      const scoped = await establishPageContext(pageDeps(), handle(e.w.carol), "page-session", { declassScope: e.w.scopes.fin });
       try {
         expect(await plain.versionRefs([id])).toEqual([]);
         const ref = (await scoped.versionRefs([id]))[0];
         expect(ref).toBeDefined();
         expect(await checkVersionForPage(scoped, ref!, "declassify", e.w.scopes.fin)).not.toBeNull();
         expect(await checkVersionForPage(scoped, ref!, "approve")).toBeNull(); // not ready: the requirement is open
-        await commitPageReads(scoped, [ref!]);
+        scoped.audit.decrypted(ref!.id); // the page opens it here
+        await commitPageReads(scoped, [ref!], "content");
       } finally {
         await plain.abort();
         await scoped.abort();
@@ -327,7 +328,7 @@ describe("a steward reads a ready pending version", () => {
 
     it("a read log failure stops the page: the commit never happens and nothing is recorded", async () => {
       const id = await proposal();
-      const ctx = await establishPageContext(pageDeps(), handle(e.w.carol));
+      const ctx = await establishPageContext(pageDeps(), handle(e.w.carol), "page-session");
       try {
         const ref = (await ctx.versionRefs([id]))[0]!;
         const real = ctx.client.query.bind(ctx.client) as (...a: unknown[]) => Promise<unknown>;
@@ -335,7 +336,7 @@ describe("a steward reads a ready pending version", () => {
           if (typeof text === "string" && text.includes("readlog.entries")) throw new Error("read log down");
           return real(text, ...rest);
         };
-        await expect(commitPageReads(ctx, [ref])).rejects.toThrow("read log down");
+        await expect(commitPageReads(ctx, [ref], "content")).rejects.toThrow("read log down");
       } finally {
         await ctx.abort();
       }
@@ -343,7 +344,7 @@ describe("a steward reads a ready pending version", () => {
     });
 
     it("a disabled person has no page context", async () => {
-      await expect(establishPageContext(pageDeps(), handle(e.w.dan))).rejects.toBeInstanceOf(ContextRejected);
+      await expect(establishPageContext(pageDeps(), handle(e.w.dan), "page-session")).rejects.toBeInstanceOf(ContextRejected);
     });
   });
 });

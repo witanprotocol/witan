@@ -23,6 +23,7 @@ import { Gate } from "../util/gate.js";
 import { html, type Html } from "./html.js";
 import { forbiddenPage, page, sendHtml, signOutForm } from "./layout.js";
 import { mark } from "./mark.js";
+import { HOME, isListAddress, isOwnNavigation } from "./opened-by.js";
 import { humanRoute } from "./pages.js";
 import { shellFor } from "./shell.js";
 
@@ -55,6 +56,17 @@ export function safeReturnTo(raw: unknown, base: URL): string {
   const u = new URL(candidate, base);
   const out = `${u.pathname}${u.search}`;
   return /^[\x21-\x7e]+$/.test(out) && !out.startsWith("//") ? out : "/";
+}
+
+/** The way back that the address of a page names (sign-in, step-up, notices, factors). A list opens only from this server's own pages (REQ-WRT-029 item 7), so a link of another site cannot name one. */
+export function returnToOf(req: FastifyRequest, base: URL): string {
+  const to = safeReturnTo((req.query as Record<string, unknown>)["return_to"], base);
+  return !isOwnNavigation(req) && leadsToList(to, base) ? HOME : to;
+}
+
+/** Whether a way back is a list, or a page with a way back of its own that leads to one (`/notices` sends a person without notices on). */
+function leadsToList(to: string, base: URL): boolean {
+  return isListAddress(to) || new URL(to, base).searchParams.getAll("return_to").some((next) => leadsToList(safeReturnTo(next, base), base));
 }
 
 function sameToken(a: unknown, b: unknown): boolean {
@@ -255,8 +267,7 @@ export function registerSignin(app: FastifyInstance, deps: SigninDeps): void {
   }
 
   humanRoute(app, { method: "GET", path: "/signin", session: "none" }, async (req, reply) => {
-    const q = req.query as Record<string, unknown>;
-    const returnTo = safeReturnTo(q["return_to"], cfg.publicBaseUrl);
+    const returnTo = returnToOf(req, cfg.publicBaseUrl);
     return sendHtml(reply, 200, signinPage(form(issueCsrf(reply), returnTo, undefined, noticeNow())));
   });
 
@@ -264,7 +275,7 @@ export function registerSignin(app: FastifyInstance, deps: SigninDeps): void {
   // unknown credential, another account's credential, a disabled account and a bad signature. The attempt was ended, and its cookie cleared, when the refusal was answered.
   humanRoute(app, { method: "GET", path: "/signin/refused", session: "none" }, async (req, reply) => {
     const q = req.query as Record<string, unknown>;
-    const returnTo = safeReturnTo(q["return_to"], cfg.publicBaseUrl);
+    const returnTo = returnToOf(req, cfg.publicBaseUrl);
     // No cookie is cleared here: the refusal cleared the attempt cookie when it was answered, and the response of this page sets what a wrong password's does.
     // After a refused passkey sign-in (slice 2d) only the line differs.
     return sendHtml(reply, 401, signinPage(form(issueCsrf(reply), returnTo, q["with"] === "passkey" ? PASSKEY_FAILED : FAILED, notice)));
@@ -485,6 +496,8 @@ export function registerSignin(app: FastifyInstance, deps: SigninDeps): void {
     if (!session) {
       return sendHtml(reply, 200, page("Home", html`<h1 class="brand">${mark()}<span>Witan</span></h1><p><a href="/signin">Sign in</a></p>`, { brand: "none" }));
     }
+    // The start of a server that has the Brain pages is the Brain page (REQ-BRAIN-004); the list below is for one that has none.
+    if (reply.server.shellSource?.brain) return reply.code(303).header("location", "/brain").send();
     const csrf = issueCsrf(reply);
     // The band (name, who sees which place, Sign out) is the same one every signed-in page wears, so it comes from the same place and carries this page's token.
     const shell = await shellFor(reply, session.handle, undefined, csrf);
@@ -498,7 +511,8 @@ export function registerSignin(app: FastifyInstance, deps: SigninDeps): void {
       200,
       page(
         "Home",
-        html`<h1>Witan</h1><p class="muted">You are signed in.</p>
+        html`<h1>Witan</h1>
+<p class="muted">You are signed in.</p>
 <ul>
 ${admin ? html`<li><a href="/admin">Administration</a></li>
 ` : ""}${steward ? html`<li><a href="/approvals">Waiting for approval</a></li>

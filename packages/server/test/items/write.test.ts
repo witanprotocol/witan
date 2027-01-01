@@ -10,7 +10,7 @@ import { WriteUnavailable, writeVersion, type WriteInput } from "../../src/items
 import { createKeyringStore, type KeyringStore } from "../../src/keyring/store.js";
 import type { TokenContext } from "../../src/oauth/tokens.js";
 import { addAgent, addGrant, makeWorld, type World } from "../helpers/authz.js";
-import { openContext, permitFor, seedVersion } from "../helpers/items.js";
+import { noReadAudit, openContext, permitFor, seedVersion } from "../helpers/items.js";
 import { startKeyed, type Keyed } from "../helpers/keys.js";
 import { FakeEmbedder } from "../helpers/search.js";
 
@@ -47,7 +47,7 @@ describe("write path", () => {
   });
 
   const token = (handle: string, clientId: string): TokenContext => ({ handle: handle as PersonHandle, clientId, sessionId: "sess-1", orgId: w.orgId, tokenId: "jti" });
-  const cdeps = (): ContextDeps => ({ pool: k.db.app, directory: w.directory, keys: k.keys, clock: k.clock });
+  const cdeps = (): ContextDeps => ({ pool: k.db.app, directory: w.directory, keys: k.keys, clock: k.clock, readAudit: noReadAudit });
   const ctxFor = (person: string, agent: string): Promise<RequestCtx> => establishContext(cdeps(), token(person, agent));
   const deps = () => ({ keys: k.keys, ring: appRing, clock: k.clock, embedder });
   const input = (over: Partial<WriteInput> = {}): WriteInput => ({ title: "Plan", content: "The plan.", label: null, sources: [], ...over });
@@ -277,7 +277,7 @@ describe("write path", () => {
     const dropped: RequestCtx = {
       ...ctx,
       async commit() {
-        await ctx.commit(); // the server committed
+        await ctx.commit(null); // the server committed
         throw new Error("Connection terminated unexpectedly"); // the client never heard
       },
     };

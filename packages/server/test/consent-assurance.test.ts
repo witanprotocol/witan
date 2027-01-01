@@ -123,5 +123,24 @@ describe("the consent page warns for A3 and A4 (Kai I-F1)", () => {
       expect(without).not.toContain("registered with this server");
       expect(without).not.toMatch(/\bA1\b|verified/);
     });
+    // REQ-PRIN-013 item 2 on the page of a blocked agent (REQ-SEC-086): nothing can be approved there, so the warning says what is known and gives no advice on approving.
+    it.each(LEVELS)("at %s the page of a blocked agent warns as the consent page does, before the name, with no word on approving", async (_level, redirect, redirectUris, _returnHost, warning) => {
+      doc = { client_id: DOC_URL, client_name: name, redirect_uris: redirectUris };
+      await db.pool.query(
+        `insert into agents (client_id, org_id, registration, auth_method, redirect_hosts, level, status, return_status)
+         select $1, org_id, 'client_id_metadata', 'none', '{}', 'A4', 'blocked', 'new' from org on conflict (client_id) do nothing`, [DOC_URL]);
+      try {
+        const { res } = await consentFor(redirect);
+        expect(res.statusCode).toBe(403);
+        expect(res.body).toContain("<h1>This application is blocked</h1>");
+        const said = { a3: "This application runs on your own computer. Another program on this computer could pretend to be it.", a4: "This application's identity cannot be confirmed." };
+        const shown = [...res.body.matchAll(/<p class="warning" role="note" data-warning="(a[34])">.*?<\/p>/gs)];
+        expect(shown.map((m) => [m[1], plain(m[0])])).toEqual(warning === null ? [] : [[warning, said[warning as "a3" | "a4"]]]);
+        expect(res.body.indexOf('class="chosen"'), "the name comes after the warning").toBeGreaterThan(shown[0]?.index ?? 0);
+        expect(plain(res.body)).not.toMatch(/Approve only if|you approve/);
+      } finally {
+        await db.pool.query("delete from agents where client_id = $1", [DOC_URL]);
+      }
+    });
   });
 });

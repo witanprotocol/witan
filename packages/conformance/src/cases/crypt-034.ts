@@ -17,6 +17,7 @@ import { adminSupport } from "./admin-support.js";
 import { dirSupport, firstDifference, membershipRows, withoutTable } from "./dir-support.js";
 import { addedEntries, answer, boundCredentials, guardCounters, lookupEntries, strangerAuthenticator } from "./passkey-support.js";
 import { getItem, randomId, search } from "./leak.js";
+import { lateAlerts, newPageAlerts } from "./support.js";
 import { canaryBody, expectNxEq, type World } from "./world.js";
 
 const GRACE_S = Number(process.env["WITAN_CONFORMANCE_ORPHAN_GRACE_SECONDS"] ?? "900");
@@ -263,7 +264,7 @@ export function crypt034Cases(w: World): void {
       expect(r1.refused, "run 1: a passkey sign-in with the harness credential is refused").toBe(true);
       expect(answer(r1), "run 1: it gets the response for an unknown credential").toBe(unknown1);
       expect(await counters(), "run 1: it counts on no counter of carol's or frank's account").toBe(before);
-      expect(await alerts(), "run 1: and raises no content-free integrity alert").toBe(alertsBefore);
+      expect(await lateAlerts(alerts), "run 1: and raises no content-free integrity alert").toBe(alertsBefore);
       expect(sealedCarol, "run 1: carol's record is still there, and it opens").toBe(1);
       await D.pointEntry(one.mac, await w.handle(scratch));
       await afterwards();
@@ -282,7 +283,7 @@ export function crypt034Cases(w: World): void {
       expect(r2.refused, "run 2: a passkey sign-in with frank's passkey is refused").toBe(true);
       expect(answer(r2), "run 2: it gets the response for an unknown credential").toBe(unknown2);
       expect(await counters(), "run 2: it counts on no counter of carol's or frank's account").toBe(before);
-      expect(await alerts(), "run 2: and raises no content-free integrity alert").toBe(alertsBefore);
+      expect(await lateAlerts(alerts), "run 2: and raises no content-free integrity alert").toBe(alertsBefore);
       await D.pointEntry(two.mac, frank);
       await afterwards();
     });
@@ -406,7 +407,7 @@ export function crypt034Cases(w: World): void {
           const failing = changes.map(([table, key]) => `${table}:${key}`);
           S.expectUnknownRows(label, rowsBefore, await S.listRows(await S.fresh("dave")), failing, NAMES);
           // dave sees the alert while the names fail (REQ-CRYPT-130 item 6: the alert for a group whose name fails to open is derived from the current state).
-          const shown = await S.pageAlerts();
+          const shown = await newPageAlerts(a, pageAlertsBefore);
           expect(shown, `${label}: dave sees the integrity alert on the admin page`).not.toBe(pageAlertsBefore);
           for (const n of NAMES) expect(shown.includes(n), `${label}: the page's alert names no group or scope (${n})`).toBe(false);
         } finally {

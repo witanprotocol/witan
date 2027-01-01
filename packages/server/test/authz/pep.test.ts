@@ -189,7 +189,7 @@ describe("scope prefilter (REQ-AUTHZ-020)", () => {
 
   it("takes the intersection of the user's and the agent's search", async () => {
     const r = await readableScopes(ctx(bySubject(["sc_org", "sc_fin", MY_PRIVATE], ["sc_fin", "sc_org"])));
-    expect(r).toEqual({ scopeIds: ["sc_fin", "sc_org"], privateReadable: false });
+    expect(r).toMatchObject({ scopeIds: ["sc_fin", "sc_org"], privateReadable: false });
   });
 
   it("the agent may read the caller's private scope only when both searches name it", async () => {
@@ -204,7 +204,7 @@ describe("scope prefilter (REQ-AUTHZ-020)", () => {
     expect(r.scopeIds).toEqual(["sc_org"]);
     expect(r.privateReadable).toBe(true);
     const noOwn = await readableScopes(ctx(bySubject(["sc_org", OTHER_PRIVATE], ["sc_org", OTHER_PRIVATE])));
-    expect(noOwn).toEqual({ scopeIds: ["sc_org"], privateReadable: false });
+    expect(noOwn).toMatchObject({ scopeIds: ["sc_org"], privateReadable: false });
   });
 
   it("follows every page to its end", async () => {
@@ -216,7 +216,7 @@ describe("scope prefilter (REQ-AUTHZ-020)", () => {
         return page(["sc_foreign"]);
       },
     };
-    expect(await readableScopes(ctx(pdp))).toEqual({ scopeIds: ["sc_fin", "sc_org"], privateReadable: false });
+    expect(await readableScopes(ctx(pdp))).toMatchObject({ scopeIds: ["sc_fin", "sc_org"], privateReadable: false });
   });
 
   it("a page that fails gives unavailable, not a smaller result", async () => {
@@ -258,7 +258,7 @@ describe("scope prefilter (REQ-AUTHZ-020)", () => {
 
   it("passes no count or total on, whatever the decision point sends", async () => {
     const r = await readableScopes(ctx({ searchResources: async () => ({ results: [{ type: "scope", id: "sc_org" }], page: { total: 99, count: 1 } }) }));
-    expect(Object.keys(r).sort()).toEqual(["privateReadable", "scopeIds"]);
+    expect(Object.keys(r).sort()).toEqual(["memberScopeIds", "privateReadable", "scopeIds"]);
   });
 });
 

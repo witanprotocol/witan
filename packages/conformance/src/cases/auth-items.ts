@@ -176,6 +176,10 @@ export function authItemCases(w: World): void {
       // (c) applies to a server that takes display names from an external directory; this server has none (built-in directory only, known-skips.txt).
       it.skip("TC-AUTH-058 (c) external directory display name", () => undefined);
     });
+    // It applies to a server with an external directory; this server has the built-in directory only (known-skips.txt).
+    describe("TC-AUTH-061 with the directory down, an admin can still narrow access and nothing else", () => {
+      it.skip("TC-AUTH-061", () => undefined);
+    });
     describe("TC-AUTH-059 the approval page shows where an agent comes from beside its name", () => {
       notBuilt("TC-AUTH-059", "the harness serves client documents from one origin, and the case needs a second origin O other than that of claude's document (#105)");
       notBuilt("TC-AUTH-059 app", "Va and K7 need the pre-registered confidential client app (no confidential clients exist, decision #62; #105)");

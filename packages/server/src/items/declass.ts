@@ -3,7 +3,7 @@
 // The declassification requirement of a proposal (REQ-WRT-037, REQ-SEC-036, REQ-SEC-037, REQ-SEC-059). When a version is proposed (T2 or T14) every source in
 // its stored snapshot is checked against the target scope: a source whose recorded scope is the org scope, the target itself or the writer's own private
 // scope is compatible, every other one is not, and so is every version the removed-source walk reaches, judged by the scope recorded in the snapshot as if
-// it still existed. One requirement is made per distinct recorded scope of an incompatible source (call 16 Q4); a steward of that scope has to confirm it
+// it still existed. One requirement is made per distinct recorded scope of an incompatible source (call 16 Q4), and per scope of a title the writer had seen (REQ-SEC-084); a steward of that scope has to confirm it
 // before the proposal reaches the stewards of the target. Nothing here names a title, a content or a source in a result: it keeps scope IDs only.
 import type { Pool, PoolClient } from "pg";
 import type { SnapshotRow } from "./provenance.js";
@@ -52,12 +52,13 @@ export async function removedAmong(db: Db, ids: readonly string[]): Promise<Set<
 /**
  * The recorded scopes that need a declassification for this snapshot, proposed to `targetScopeId` by the owner of `ownPrivateScopeId`: the distinct
  * recorded scopes of every incompatible version the walk reaches. A scope that no longer exists, or a private scope that is not the writer's, is
- * incompatible (fail closed). Sorted, so the same snapshot always gives the same list.
+ * incompatible (fail closed). `listed` holds the listed scopes of the version, which count as recorded scopes of a source here (REQ-SEC-084 item 5). Sorted, so
+ * the same snapshot always gives the same list.
  */
-export async function requirementScopes(db: Db, a: { rows: readonly SnapshotRow[]; targetScopeId: string; ownPrivateScopeId: string }): Promise<string[]> {
+export async function requirementScopes(db: Db, a: { rows: readonly SnapshotRow[]; listed: readonly string[]; targetScopeId: string; ownPrivateScopeId: string }): Promise<string[]> {
   const removed = await removedAmong(db, a.rows.map((r) => r.versionId));
   const reached = removedSourceWalk(a.rows, removed);
-  const scopeIds = [...new Set(reached.map((r) => r.recordedScopeId))];
+  const scopeIds = [...new Set([...reached.map((r) => r.recordedScopeId), ...a.listed])];
   if (scopeIds.length === 0) return [];
   const { rows } = await db.query<{ id: string; kind: string }>("select id, kind from scopes where id = any($1::text[])", [scopeIds]);
   const kind = new Map(rows.map((r) => [r.id, r.kind]));

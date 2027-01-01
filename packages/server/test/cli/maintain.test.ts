@@ -106,14 +106,20 @@ describe.each([
     );
     await ring.query("delete from item_data_keys where dek_id <> 'dk_3'");
     await db.pool.query("delete from search.entries where version_id <> 'v-stays'");
+    // The read audit: a record past its retention, and the key of its week.
+    await ring.query("insert into read_audit_period_keys (key_id, week, wrapped, epoch, use_count) values ('rk_gone', '2026-01-05', 'WEEKMARK', 1, 1)");
+    await ring.query("delete from read_audit_period_keys");
+    await db.pool.query("insert into read_audit (record_id, person_handle, day, key_id, sealed) values ('ra_' || repeat('a', 26), repeat('p', 26), '2026-01-05', 'rk_' || repeat('a', 26), 'READMARK')");
+    await db.pool.query("delete from read_audit");
     expect(await filesWith("KEYMARK5")).not.toEqual([]);
+    for (const there of ["WEEKMARK", "READMARK"]) expect(await filesWith(there), there).not.toEqual([]);
     expect(await filesWith("wordmark")).not.toEqual([]);
     expect(await filesWith("KEYMARK5", "pg_wal")).not.toEqual([]);
 
     const r = await maintain(db.cfg);
     expect(r.text).toMatch(/done: no key, note text or search word that was deleted before \d{4}-\S+Z is left/);
     expect(r.code).toBe(0);
-    for (const gone of ["KEYMARK5", "KEYMARK1", "wordmark", "toastmark"]) expect(await filesWith(gone), gone).toEqual([]);
+    for (const gone of ["KEYMARK5", "KEYMARK1", "wordmark", "toastmark", "WEEKMARK", "READMARK"]) expect(await filesWith(gone), gone).toEqual([]);
     expect(await filesWith("KEYMARK5", "pg_wal"), "the few old WAL files of a small database are written over").toEqual([]);
     expect(await filesWith("stayword")).not.toEqual([]);
     expect((await ring.query("select dek_id from item_data_keys")).rows).toEqual([{ dek_id: "dk_3" }]);
@@ -164,7 +170,7 @@ describe("witan maintain", () => {
   it("every keyring table is cleaned or has a reason not to be", async () => {
     const all = (await ring.query<{ t: string }>("select replace(oid::regclass::text, 'public.', '') as t from pg_class where relnamespace::regnamespace::text !~ '^(pg_|information_schema$)' and relkind in ('r', 'p') order by 1")).rows.map((r) => r.t);
     const cleaned = (await keyringTables(ring)).map((t) => t.replace("public.", ""));
-    expect(cleaned).toEqual(expect.arrayContaining(["builtin_lookup", "item_data_keys", "org_keys", "person_keys", "record_floors", "signing_keys"]));
+    expect(cleaned).toEqual(expect.arrayContaining(["builtin_lookup", "item_data_keys", "org_keys", "person_keys", "read_audit_period_keys", "record_floors", "signing_keys"]));
     expect(all.filter((t) => !cleaned.includes(t) && !Object.hasOwn(KEYRING_LEFT, t))).toEqual([]);
   });
 
@@ -360,7 +366,7 @@ describe("witan maintain", () => {
       expect(r.code).toBe(1);
       expect(r.text).toMatch(/record_floors: PostgreSQL stopped the rewrite \(db_XX001\)/);
       expect(r.text).not.toContain("secretvalue");
-      expect(r.text).toContain("item store: 1 table and the planner statistics written again");
+      expect(r.text).toContain("item store: 2 tables and the planner statistics written again");
       expect(await node("signing_keys")).not.toBe(signingKeys);
     });
   });

@@ -25,6 +25,7 @@ Witan Protocol is not a memory store. Storage, indexing and authorisation engine
 | `spec/provenance.md` | Provenance and W3C PROV mapping | `REQ-PROV-` |
 | `spec/erasure.md` | Deletion, personal-data erasure, rollback | `REQ-ERA-` |
 | `spec/audit-log.md` | Audit log: what is recorded, record format, chain, verification, retention and restore | `REQ-AUD-` |
+| `spec/brain-page.md` | Brain page: what a person sees of the brain, asking to share a private note and taking the request back | `REQ-BRAIN-` |
 | `spec/admin-page.md` | Admin page: accounts, groups, scopes, agents, alerts, audit view, settings and signing keys | `REQ-ADM-` |
 | `spec/open-issues.md` | Choices not yet ruled on | none |
 | `spec/security/` | Principal and permission model, threat model, conformance cases; `spec/security/crypto/` for encryption, keys and operator access (separate owners) | `REQ-PRIN-`, `REQ-AUTHZ-`, `REQ-SEC-`, `REQ-CRYPT-` |
@@ -73,6 +74,7 @@ The principal and permission model (who may see, propose, steward and administer
 - **Steward**: a human assigned by an admin to confirm or reject items proposed to a scope.
 - **Admin**: a human who administers the brain. Admins steward the org scope.
 - **Approval page**: a web page served by the brain, outside any agent, where stewards confirm or reject (`spec/write-approval.md`).
+- **Brain page**: the web pages served by the brain where a person sees what they may read and what waits for them, and where a writer asks to share a private version (`spec/brain-page.md`).
 - **Admin page**: the web page served by the brain where admins manage accounts, groups, scopes, agents and settings (`spec/admin-page.md`), and where stewards and admins withhold, restore, roll back and erase (`spec/erasure.md`).
 - **Plain tool layer**: the MCP tools every Witan server offers to any MCP client.
 - **Extension layer**: the additional behaviour for clients that negotiate the Witan MCP extension.
@@ -87,7 +89,7 @@ The principal and permission model (who may see, propose, steward and administer
 
 **REQ-CORE-004.** Every requirement in this specification MUST hold identically whether humans and groups come from the brain's built-in directory or from an external identity provider. No tool, argument, result field, error or state transition differs between the two modes. Principal identifiers in results are person handles (REQ-CRYPT-050), not identity provider claims.
 
-**REQ-CORE-005.** Conformance is judged only on behaviour observable at the interfaces this specification defines (MCP messages, the approval page, admin operations). A server MAY use any storage, index or authorisation engine that meets these requirements.
+**REQ-CORE-005.** Conformance is judged only on behaviour observable at the interfaces this specification defines (MCP messages, the approval page, the Brain pages, admin operations). A server MAY use any storage, index or authorisation engine that meets these requirements.
 
 **REQ-CORE-006.** A brain holds the knowledge of exactly one organisation in version 0.1. Every item carries the deployment's organisation identifier in `org_id`, and the server MUST NOT return an item whose `org_id` differs from it. The server MUST generate the organisation identifier once per deployment, at first-run setup, from a cryptographically secure random source with the same entropy as item and scope ids (at least 122 random bits, REQ-ITEM-003). It MUST NOT be a constant, a counter or a value derived from a name, and it MUST NOT change for the life of the deployment.
 
@@ -95,7 +97,7 @@ The principal and permission model (who may see, propose, steward and administer
 
 **REQ-CORE-008.** The server MUST make the access decisions for each request at the time of that request. It MUST NOT reuse an access decision from an earlier request except as `spec/security/` permits.
 
-**REQ-CORE-009.** Every path that returns item data or item metadata MUST go through the single enforcement point of REQ-AUTHZ-021: the tools of this specification, MCP resources, `subscriptions/listen` change events, the approval and admin pages, exports and error messages. Version 0.1 defines no MCP resources and no change events that carry item data; a server that offers them MUST apply `spec/retrieval.md` to them as to `brain_search`.
+**REQ-CORE-009.** Every path that returns item data or item metadata MUST go through the single enforcement point of REQ-AUTHZ-021: the tools of this specification, MCP resources, `subscriptions/listen` change events, the approval, Brain and admin pages, exports and error messages. Version 0.1 defines no MCP resources and no change events that carry item data; a server that offers them MUST apply `spec/retrieval.md` to them as to `brain_search`.
 
 ## Standards this specification builds on
 
