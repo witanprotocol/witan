@@ -192,14 +192,22 @@ describe("the Brain pages", () => {
       expect(await logged()).toEqual([]);
     });
 
-    it("opened by another site or by a browser that does not say, it is Home; asked for by a preload, an error; nothing is recorded (TC-LEAK-096)", async () => {
+    it("opened by another site it is Home, and a browser that does not say gets one fixed page for everybody; asked for by a preload, an error; nothing is recorded (TC-LEAK-096)", async () => {
       const id = await shared(w().scopes.org, "Org one");
       const lists = [...HUMAN_PAGES.values()].filter((p) => p.path.startsWith("/brain/") && p.method === "GET" && p.path !== "/brain/notes/:id").map((p) => p.path.replace(":id", w().scopes.org));
       for (const url of lists) {
-        for (const h of [{}, { "sec-fetch-site": "cross-site" }, { "sec-fetch-site": "same-site" }] as Record<string, string>[]) {
+        for (const h of [{ "sec-fetch-site": "" }, { "sec-fetch-site": "cross-site" }, { "sec-fetch-site": "same-site" }] as Record<string, string>[]) {
           const res = await get(alice, url, h);
           expect([res.statusCode, res.headers["location"]], `${url} ${JSON.stringify(h)}`).toEqual([303, "/brain"]);
         }
+      }
+      // Without the header the answer comes before the session is looked at: one page, whoever asks and whatever the address names.
+      const unsaid = await get(alice, lists[0] as string, {});
+      expect([unsaid.statusCode, text(unsaid.body)]).toEqual([403, "Witan This browser cannot open lists of notes or search results Your browser did not say where this request came from, and Witan needs that to show a list of notes or search results. Update your browser or use another one. If that does not help, ask an administrator. A link to a single note still opens in this browser. Back to the start"]);
+      expect(unsaid.body).toContain("<title>Notes not opened - Witan</title>");
+      for (const url of [...lists, place("x"), "/brain/search?s=x"]) {
+        const nobody = await a.app.inject({ url });
+        for (const res of [await get(alice, url, {}), nobody]) expect([res.statusCode, res.body, res.headers["set-cookie"]], url).toEqual([403, unsaid.body, undefined]);
       }
       for (const url of [...lists, `/brain/notes/${id}`]) {
         for (const h of [{ "sec-purpose": "prefetch" }, { "sec-purpose": "prefetch;prerender" }, { purpose: "prefetch" }] as Record<string, string>[]) {
@@ -217,6 +225,8 @@ describe("the Brain pages", () => {
       // What is refused takes nothing of the person's allowance.
       for (let i = 0; i < 70; i++) await get(alice, "/brain/notes/x", background);
       expect((await get(alice, place(w().scopes.org), { "sec-fetch-site": "none", "sec-fetch-dest": "document" })).body).toContain("Org one");
+      // As the fixed page says, a link to one note opens in a browser that does not say.
+      expect((await get(alice, `/brain/notes/${id}`, {})).body).toContain("Org one text");
     });
 
     it("another site's link to sign-in does not lead to a list afterwards (REQ-BRAIN-009)", async () => {

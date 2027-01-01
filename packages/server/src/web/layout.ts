@@ -145,6 +145,10 @@ export const notOpenedPage = (reply: FastifyReply): FastifyReply =>
 export const queueNotOpenedPage = (reply: FastifyReply, query: unknown): FastifyReply =>
   sendHtml(reply, 403, page("Approval queue not opened", html`<h1>This browser cannot open the approval queue</h1>${doneLine(query)}<p>Your browser did not say where this request came from, and Witan needs that to open the queue. Update your browser or use another one. If that does not help, ask an administrator. A link to a single request still opens in this browser.</p>${WAY_BACK}`));
 
+/** A list of notes or the results of a search for such a browser (REQ-BRAIN-009): one page for both, the same for everyone. */
+export const listNotOpenedPage = (reply: FastifyReply): FastifyReply =>
+  sendHtml(reply, 403, page("Notes not opened", html`<h1>This browser cannot open lists of notes or search results</h1><p>Your browser did not say where this request came from, and Witan needs that to show a list of notes or search results. Update your browser or use another one. If that does not help, ask an administrator. A link to a single note still opens in this browser.</p>${WAY_BACK}`));
+
 /** For the end of every page that shows a day without a time: the server knows no time zone of the person. */
 export const DATES_LINE = html`<p class="fine">Dates follow world time (UTC), so a date can be one day off from yours.</p>`;
 

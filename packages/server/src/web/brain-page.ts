@@ -10,10 +10,10 @@ import { makeIntegrityReporter } from "../items/integrity.js";
 import { openScopeNames } from "../items/sealing.js";
 import type { ToolDeps } from "../tools/shared.js";
 import { html, showText, type Html } from "./html.js";
-import { forbiddenPage, notFoundPage, notOpenedPage, page, sendHtml } from "./layout.js";
+import { forbiddenPage, listNotOpenedPage, notFoundPage, notOpenedPage, page, sendHtml } from "./layout.js";
 import { pageOpener, type PageOpener } from "./page-open.js";
 import { humanRoute } from "./pages.js";
-import { HOME, isBackground, isOwnNavigation, isPreload } from "./opened-by.js";
+import { HOME, isBackground, isOwnNavigation, isPreload, saysNoSite } from "./opened-by.js";
 import { PersonRate } from "./person-rate.js";
 import { shellFor } from "./shell.js";
 import { csrfOk, issueCsrf } from "./signin.js";
@@ -84,6 +84,7 @@ export class BrainPages {
    */
   async #serve(req: FastifyRequest, reply: FastifyReply, kind: BrainKind, view: (r: BrainRequest) => Promise<Answer>, prepare?: Prepare): Promise<FastifyReply> {
     if (kind !== "home" && isPreload(req)) return notOpenedPage(reply);
+    if (kind === "list" && req.method === "GET" && saysNoSite(req)) return listNotOpenedPage(reply);
     if (kind === "list" && req.method === "GET" && !isOwnNavigation(req)) return reply.code(303).header("location", HOME).send();
     if (kind !== "home" && isBackground(req)) return notOpenedPage(reply);
     const signedIn = (): Promise<PageSession | null> => this.deps.sessions.getPageSession(req.cookies[SESSION_COOKIE] ?? "");
