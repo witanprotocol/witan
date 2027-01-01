@@ -211,7 +211,7 @@ docker compose exec -T witan witan read-audit --from 2026-12-01T00:00:00Z --to 2
 
 - Someone who can change the database can delete rows, and nothing shows it.
 - "Not when on that day" holds for a dump. A copy of the database files with the write-ahead log also holds commit times, so it can show the time.
-- The running database also holds the read log of the last observation window, which is not sealed, and for a day after a note is deleted which notes and groups it was written from (IDs only).
+- The running database also holds the read log of the last observation window, which is not sealed, and for a day after a note is deleted which notes and groups it was written from (IDs only); a copy of the database files can hold these IDs for longer.
 
 **A damaged key.** When the key of the current week does not open, the server makes a second one for that week, so reads go on, and the admins get an alert. The records under the damaged key show as `bad_key`. The damaged key is left in place: if you restore it from a keyring backup, they open again.
 

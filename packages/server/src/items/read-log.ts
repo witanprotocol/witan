@@ -203,7 +203,7 @@ export async function readLogStartup(cfg: Config, clock: Clock, log: (m: string)
   }
 }
 
-/** Calls `ensure_partitions` and `purge` on a timer. A failure is logged without detail and retried at the next tick. */
+/** Calls `ensure_partitions`, `purge` and `dropErasedSources` on a timer. A failure is logged without detail and retried at the next tick. */
 export function startReadLogMaintenance(db: Db, log: (m: string) => void, intervalMs = MAINTENANCE_INTERVAL_MS): { stop(): void } {
   const timer = setInterval(() => {
     void (async () => {
@@ -212,9 +212,14 @@ export function startReadLogMaintenance(db: Db, log: (m: string) => void, interv
         // A lowered observation window whose time has come is applied before the purge reads the window (REQ-SEC-072 item 3, REQ-CRYPT-118 item 3).
         await db.query("select public.witan_apply_observation_window()");
         await purge(db);
-        await dropErasedSources(db);
       } catch {
         log("read log maintenance failed; will retry");
+      }
+      // On its own: a read log that cannot be purged does not keep the copies past their hour (REQ-SEC-070 item 7).
+      try {
+        await dropErasedSources(db);
+      } catch {
+        log("removing the copied sources of deleted notes failed; will retry");
       }
     })();
   }, intervalMs);
