@@ -5,6 +5,10 @@ on:
     branches: [main]
 permissions:
   contents: read
+# A new push to a pull request stops the run of the commit it replaces. On main every commit gets its own group, so every run finishes.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -64,3 +68,4 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: scripts/check-compose-persistence.sh
       - run: scripts/check-compose-keys.sh
+      - run: scripts/check-compose-backup.sh

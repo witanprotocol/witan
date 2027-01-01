@@ -46,7 +46,7 @@ The server limits how many tool calls an agent can make, which slows down an age
 
 Each value is a whole number from 1 to 10000 (100000 for the two day limits), set in `deploy/compose/.env` and read at the start; the limit cannot be turned off. A minute, hour or day begins with the first call that is let through, and when it ends the full number is allowed again, so up to twice the number can fall close together around that moment. Every call that is let through counts the same, whatever it names and whatever it returns. A refused call counts nowhere, so an agent that keeps trying does not make the wait longer.
 
-A refused call gets HTTP status 429 with a `Retry-After` header in seconds. The answer is the same whatever the call named. No limit is shared between people, so nobody can see from it that others are busy. An agent can notice that the same person's other agents are.
+A refused call gets HTTP status 429 with a `Retry-After` header in seconds. The answer is the same whatever the call named. These limits are not shared between people, so nobody can see from them that others are busy; the places for searches below are shared. An agent can notice that the same person's other agents are.
 
 An older client can send several calls in one request. They are let through together or not at all, so a request with more calls than the limit never gets through, whatever `Retry-After` says. One request holds at most 10 messages of any kind.
 
@@ -58,6 +58,26 @@ Two agents that use up their numbers use up everything their person has, also fo
 - For everybody at once, clear the counts. Stop the server first, because it writes its counts again when it stops: `docker compose -f deploy/compose/compose.yaml stop witan`, then `docker compose -f deploy/compose/compose.yaml exec db psql -U witan -d witan -c "delete from tool_call_counts"`, then start the server again.
 
  Requests without a valid token are refused with 401 and count on no limit here; put a limit for them at the proxy.
+
+## Many searches at once
+
+At most 6 searches run at the same time; the others wait for their turn, and turns go round the people who wait. The other tools and the pages keep the rest of the server's 10 database connections, so they still answer during a burst.
+
+One server has places for 400 searches, waiting and running together, and for 60 of one person. A search without a place gets the answer of the limit above: HTTP status 429, with `Retry-After: 5`. It counts on no limit. One agent can use up the 60 places of its own person, and that person's other agents then get the same answer. The 400 places are shared by everybody on the server, so an agent that is refused with few searches of its own can tell that others are busy. A search that has waited 30 seconds for its turn answers `unavailable`, without a time to try again. After the wait the server decides again whether the call is allowed.
+
+A full queue needs about 14 searches a second to get through within those 30 seconds. On a slower server the searches at its end answer `unavailable`.
+
+These numbers are fixed. What you can size is the processor of the database: a burst takes about as long as its number of searches divided by the searches your server answers in a second.
+
+Measured on one developer machine (18 cores, in use by other work), with the local embedding model and one server:
+
+| Database | Notes | 100 at once | 200 at once | 400 at once |
+|---|---|---|---|---|
+| All cores | 1000 | 1 s | 1.5 s | 3 s |
+| Half a core | 1000 | 2 s | 4 s | 8 s |
+| 1 core | 10000 | 6 s | 12 s | not measured |
+
+Every search in the table was answered. If searches answer 429 with `Retry-After: 5` or the log says `context unavailable: search_queue`, give the database more processor time first.
 
 ## Opening it to the network
 
@@ -116,6 +136,8 @@ The sign-in page offers "Sign in with a passkey" below the password form. A pers
 
 **Upgrading to this release: stop every older instance first.** Passkey sign-in finds an account through a lookup entry per passkey in the keyring. On its first start this release adds the entries of every passkey bound before it, then marks that step done and does not run it again. An instance of an earlier release that is still running binds passkeys without an entry, and those passkeys then work only after the password. So stop every instance of the earlier release before the first start of this one. The first start refuses, naming the key service, when the key service is not serving; start it again once the key file is in place. A passkey that two accounts' records both hold (only a damaged or tampered store can hold one) gets no entry and raises one integrity alert.
 
+**Names shown to colleagues and earlier releases.** An administrator can give an account a name that colleagues see. An earlier release cannot open the record of an account that has one: that person cannot sign in there, and each such record raises an integrity alert. The record is not damaged and opens again on this release. So never run an earlier release beside this one, and before you go back to one, remove those names on the accounts' pages.
+
 **After a restore.** `witan restore` recomputes the passkey entries from the restored records, as it does for names. A passkey bound after the backup loses its entry and no longer signs in; its holder adds it again. A passkey removed after the backup comes back with the restored record (see "After a restore" below), and until its holder removes it again it signs in on its own, with no password: a passkey removed because a phone or key was lost or stolen lets whoever holds that device in. Tell the holders of passkeys removed after the backup before you open sign-in again, and ask them to remove those passkeys at once.
 
 **The limit that matters is the source limit.** A failed passkey sign-in counts on that sign-in attempt and on the client's address (the source), never on an account, so nobody can lock a person out by trying their passkey. Every refusal ends the attempt, and one address holds at most five open attempts, so the per-source limit (`WITAN_SIGNIN_SOURCE_FAILURE_LIMIT` above) is the real bound on guessing. Behind a reverse proxy, set `WITAN_TRUSTED_PROXIES` (see "Behind a proxy"): without it every person shares the proxy's address and one person's failures make everyone wait.
@@ -138,7 +160,7 @@ Recovery codes are shown once, when a holder binds the first second factor. Keep
 
 **The last admin.** The page never removes the admin role from, or turns off, the only enabled admin whose record opens (REQ-PRIN-031 item 3): that action is not offered and is refused if posted. The local command that would let the operator recover a lost sole admin (REQ-SEC-079) is not in this release (see "Recovery codes" above).
 
-**Token signing keys.** An admin rotates the signing key on the page, or revokes one key as compromised, with a reason from a fixed list; on the host the operator does the same with `witan keys rotate --reason <reason>` and `witan keys revoke <key id> --reason <reason>`. Both write the audit record first, then change the keyring with a key log entry, and tell every admin. A rotation keeps the old key as retired for 20 minutes by the database clock, so tokens it signed keep verifying until then; a revocation stops trusting the key on the server that made the change at once, and every other server of the fleet within 10 seconds (each server re-reads the keys every 7 seconds). A server that cannot read the keyring for longer than that (10 seconds since the start of its last good read) stops issuing, accepting and publishing tokens until it reads the keys again, so a revocation it missed is never served from its memory. If a signing key may have been copied, revoke it: a rotation keeps tokens it signed working until they end. After a revocation for `key_exposed` or `host_compromised` the page asks the admin to tell you, and the command tells you, to check the host for signs of a break-in. This release has no way to rotate the org key, so nothing advises it; org key rotation is a follow-up. If the host or the key file may have been read, the org key may be exposed: this release cannot rotate it, so sealed data stays readable to whoever copied it. Data written later is sealed under the same org key, and erasing a person does not remove their data from any copy of the database or backup taken while the key was exposed. Treat that as a breach of the data in the brain.
+**Token signing keys.** An admin rotates the signing key on the page, or revokes one key as compromised, with a reason from a fixed list; on the host the operator does the same with `witan keys rotate --reason <reason>` and `witan keys revoke <key id> --reason <reason>`. Both write the audit record first, then change the keyring with a key log entry, and tell every admin. The command then waits 11 seconds, saying what it waits for, so that no running server still uses the replaced or revoked key when it reports success. Stopping the command during the wait does not undo the change. A rotation keeps the old key as retired for 20 minutes by the database clock, so tokens it signed keep verifying until then; a revocation stops trusting the key on the server that made the change at once, and every other server of the fleet within 10 seconds (each server re-reads the keys every 7 seconds). A server that cannot read the keyring for longer than that (10 seconds since the start of its last good read) stops issuing, accepting and publishing tokens until it reads the keys again, so a revocation it missed is never served from its memory. If a signing key may have been copied, revoke it: a rotation keeps tokens it signed working until they end. After a revocation for `key_exposed` or `host_compromised` the page asks the admin to tell you, and the command tells you, to check the host for signs of a break-in. This release has no way to rotate the org key, so nothing advises it; org key rotation is a follow-up. If the host or the key file may have been read, the org key may be exposed: this release cannot rotate it, so sealed data stays readable to whoever copied it. Data written later is sealed under the same org key, and erasing a person does not remove their data from any copy of the database or backup taken while the key was exposed. Treat that as a breach of the data in the brain.
 
 **Integrity alerts.** The alerts screen lists the server's integrity alerts (REQ-CRYPT-130). They stay at least 90 days after their last occurrence and are then removed by the hourly maintenance step. Their limits:
 
@@ -146,6 +168,18 @@ Recovery codes are shown once, when a holder binds the first second factor. Keep
 - The serving credentials can add alerts and per-admin seen marks, but cannot change or delete an alert. A party with those credentials can therefore add false alerts or mark an alert as seen for an admin; the mark hides it from no other admin. The owner credentials can delete alerts. The audit log and the key lifecycle log are the tamper-evident records; alerts are a detective aid.
 - A version whose status and scope do not belong together stays denied and raises one alert per version per period (REQ-CRYPT-130 item 9).
 - This release has no out-of-band channel (such as email): admins learn of alerts, and of notices, only on the admin page and at their next sign-in.
+
+**Finding the note an alert is about.** The alerts screen never says which note it is, because an admin may not be allowed to read it. On the host, with your compose files:
+
+```sh
+docker compose -f deploy/compose/compose.yaml exec witan witan alerts
+```
+
+If the server does not run, use `run --rm --no-deps witan witan alerts` instead of `exec witan witan alerts`, with the database started. The command changes nothing. It lists every stored alert with its kind, the times it first and last happened, and how often. For a note (a kind that starts with `item_`, and `status_scope`) it adds the version ID and the data key ID, never a title, a place or a person. "No stored note has this ID now" means that the row is gone or that its ID was changed. An alert stays in the list for 90 days after it last happened, also when its cause is gone, and it happens again only when something tries to open the note.
+
+**An alert alone is no reason to restore.** The cause can be gone, and alerts from before a backup come back with it. First ask somebody who may read the note to open it. If it opens, there is nothing to do. If it does not, and the last time in the list moves on, the note is damaged.
+
+A damaged note stays hidden from everyone, and the other notes are not affected. Do not repair the row by hand. The way back is a restore from a backup made before the damage, and that takes the whole brain back to that time (see "Backups"); the damage can be older than the first time in the list. Keep the output to yourself: it says which note is damaged, and that is not for every admin to know.
 
 **Drafts.** What an admin typed before a step-up is kept in the server's memory only, for 30 minutes. A restart loses it, and it may end up in a core dump or in swap; turn off core dumps for the server process and use encrypted swap where you can.
 
@@ -155,7 +189,7 @@ Recovery codes are shown once, when a holder binds the first second factor. Keep
 
 Every request that decrypts the title or the content of a note leaves one record, whether an agent asked for it or a person opened a page of the site. If the record cannot be written, the request gives no text: the agent gets `unavailable` and the page says "Unavailable". The server log then has a line that starts with `read audit:`. It names the kind of failure where the server knows it, and `error` where it does not. `period_key` means that the key of this week and the one made in its place both did not open: the keyring is damaged and needs a look, or a restore.
 
-A record says who (the person handle), through which agent (or none, on a page: `agent` is its entry on the admin page, `client_id` the ID the agent signed in with, cut at 200 characters with `"client_id_cut": true`), in which session, when, which versions were decrypted, and what was shown of each: `content`, `title` or `none`. `none` means that the server opened the version but the answer did not carry it, for example because the request failed later. A record never holds a title, content or a name. It is written before the answer is sent, so it can say more than was sent: that something was shown when the connection broke on the way, or `content` for a proposal that was then refused.
+A record says who (the person handle), through which agent (or none, on a page: `agent` is its entry on the admin page, `client_id` the ID the agent signed in with, cut at 200 characters with `"client_id_cut": true`), in which session, when, which versions were decrypted, and what was shown of each: `content`, `title` or `none`. `none` means that the server opened the version but the answer did not carry it, for example because the request failed later. A record never holds a title, content or a name. It is written before the answer is sent, so it can say more than was sent: that something was shown when the connection broke on the way, or `content` for a proposal, a rejection or a withdrawal that was then refused.
 
 Private notes are included. A record never shows a title or text, but with the database you can see that a person opened one of their own private notes, when, and through which AI app. A search lists every note in its results, also those the person did not look at. Tell the people who use this server that these records exist.
 
@@ -181,7 +215,7 @@ docker compose exec -T witan witan read-audit --from 2026-12-01T00:00:00Z --to 2
 
 **A damaged key.** When the key of the current week does not open, the server makes a second one for that week, so reads go on, and the admins get an alert. The records under the damaged key show as `bad_key`. The damaged key is left in place: if you restore it from a keyring backup, they open again.
 
-**How much space it takes.** One row for each request that opened a note, about 1.5 KB on disk with its indexes, kept for about 91 days. Nothing limits how many notes a person or an agent may read, so allow for it and set an alert on free disk space: when the disk is full, reads stop too.
+**How much space it takes.** One row for each request that opened a note, about 1.5 KB on disk with its indexes, kept for about 91 days. The limits on tool calls (see "The limit on tool calls") bound what agents add: at the default numbers one person can cause at most 10,000 rows a day through their agents, about 15 MB. Pages have no such limit. Set an alert on free disk space: when the disk is full, reads stop too.
 
 | Requests that open a note | Rows a day | Disk a day | Disk after 91 days |
 |---|---|---|---|
@@ -189,24 +223,128 @@ docker compose exec -T witan witan read-audit --from 2026-12-01T00:00:00Z --to 2
 | 1 a second, all day | 86,400 | 130 MB | 12 GB |
 | 100 a second, all day | 8.6 million | 13 GB | 1.2 TB |
 
-**How long it stays.** A record is deleted once 90 full days have passed after its day, and the key of a week once that is true for all its records. The server does this when it starts and every 15 minutes, by the date of the database. A backup you keep longer still holds the rows; without the key of their week they stay unreadable. This release does not delete the records of one person earlier.
+**How long it stays.** A record is deleted once 90 full days have passed after its day, and the key of a week once that is true for all its records. The server does this when it starts and every 15 minutes, by the date of the database. `witan backup` takes the records with the item store and the keys with the keyring, so both come back with `witan load`, and what has expired since then is deleted at the next start. A backup of the item store that you keep longer still holds the rows; without the key of their week they stay unreadable, also when you load it with `--keep-keyring`. This release does not delete the records of one person earlier.
+
+## Backups
+
+`witan backup` is the backup of a Witan deployment. It writes two files, first the item store and then the keyring, and seals each one to a public key while it is being written, so nothing is on disk in the open. It leaves out the search index and the read log; the server makes both again. **A copy of the whole database volume is not a backup**: it holds the words of every live item and the read log in plain form, both stores in one file, and nothing deletes it in time. Such a copy has one use, as the way back during an upgrade (see "Upgrading from one alpha to the next"). The same goes for a snapshot of the disk or the virtual machine that holds the volume.
+
+It runs in its own compose service, `backup`, which is not part of `up`: each run starts a container, does one thing and ends. Only that service can write to the backup folder. The server cannot, so whoever takes over the server cannot delete or replace the backups in it.
+
+**Four things you need to get a brain back.** Keep the first three in three places:
+
+| What | Where | Without it |
+|---|---|---|
+| The backup files | off this host | the data is lost |
+| The key file `witan-kek` | an offline copy, apart from the backup files | nobody can read the loaded data; the key file is **not** in the backup |
+| The private key of the backup | off this host, apart from the backup files | the backup files cannot be opened |
+| Your settings, `deploy/compose/.env` | with the key file: it holds passwords | you write it again, see below |
+
+If `deploy/compose/.env` is lost, write it again. `WITAN_PUBLIC_BASE_URL` (and `WITAN_HOSTNAME`) must be the same address as before, or every passkey stops working and agents must be connected again. The three passwords may be new ones. Also note which compose files and project name you start with, your ports, proxy settings (`WITAN_BIND`, `WITAN_PROXY_*`, `WITAN_TRUSTED_PROXIES`) and the backup settings.
+
+### Setting it up
+
+The settings go in `deploy/compose/.env`:
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `WITAN_BACKUP_RECIPIENT` | none | The public key (`age1...`, one key) that every backup is sealed to. Without it `witan backup` refuses to run; it also refuses a private key. |
+| `WITAN_ERASURE_BOUND_DAYS` | `30` | How many days a keyring backup may exist, from 1 to 90 (see the next section). |
+| `WITAN_BACKUPS_DIR` | `./backups` | The folder for the files, relative to `deploy/compose`. One folder per deployment: a run deletes unfinished and expired files by their names, those of another deployment included. |
+
+1. On a machine that is not the server, make a key pair with [`age`](https://age-encryption.org) 1.3 or newer: `age-keygen -pq -o witan-backup.key`. The file is the private key; keep it off the server. The command prints the public key, which starts with `age1`.
+2. Put the public key in `deploy/compose/.env` as `WITAN_BACKUP_RECIPIENT`.
+3. Make the folder for the files. It must not be on the database volume. On Linux the user of the service (uid 1000) must be able to write in it: `mkdir -p deploy/compose/backups && sudo chown 1000:1000 deploy/compose/backups && sudo chmod 700 deploy/compose/backups`.
+4. Make the first backup, with your compose files and project name. The backup runs in the image of the server, so after you check out another release always start it first with `up -d --build --wait`:
+
+   ```sh
+   docker compose -f deploy/compose/compose.yaml run --rm --no-deps -T backup
+   ```
+
+5. Run it every day from the scheduler of the host. The server does not schedule it. A line for `cron`, with your own path, compose files and project name:
+
+   ```
+   15 3 * * * cd /srv/witan && COMPOSE_PROJECT_NAME=compose docker compose -f deploy/compose/compose.yaml run --rm --no-deps -T backup
+   ```
+
+   Keep `run` as it is and do not use `exec`: a run deletes old keyring files also while the server or the database is down. If the runs are further apart than a day, say so, for example once a week: `... run --rm --no-deps -T backup witan backup --every-hours 168`. The command warns when the last backup is older than that.
+
+6. Copy the new files off the host after each run, and watch the exit status. Anything but 0 needs you: the message says what failed. The files get their final names only when both are whole; a failed run leaves none of its own behind. Do not rename the files. Each run prints the SHA-256 of both files and the release that made them. Keep that output somewhere else than the files: it tells you which release to check out for a load, and whether a file was changed, even by someone who has the key file.
+7. **Test it.** Load a backup on another machine with your offline copy of the key file, as below, and read a note. Do this once now and again after each upgrade. A backup that was never loaded is a hope. **Then take the test away again**: it is a full copy of the brain with its keyring, and it counts under the erasure bound. On that machine run `docker compose -f deploy/compose/compose.yaml down -v`, and delete the backup files, `deploy/compose/secrets/witan-kek` and the private key.
+
+The server keeps running during a backup. Keep the clock of the host in sync: the ages of the files go by it.
+
+**A database of your own over TLS.** The tools of the backup trust the same certificate authorities as the server. If you name a private one with `NODE_EXTRA_CA_CERTS`, give the `backup` service that setting and the file too.
+
+### How long a keyring backup may live (REQ-CRYPT-061)
+
+Witan erases by destroying a key. A backup of the keyring still holds that key, so an erased item is really gone only when the last keyring backup from before the erasure is gone. `WITAN_ERASURE_BOUND_DAYS` sets the longest life of a keyring backup: 30 days by default, 90 at most; the admin page shows it. `witan backup` deletes a keyring file that is past the bound, or would pass it before the next run. It does so first, even when the backup then fails. It goes by the start time in the file name, not by the date of the file, so do not rename the files: it cannot judge a renamed one, says so, and exits with an error. A bound you raise later does not apply to files made earlier.
+
+- **If backups keep failing, the last keyring file is still deleted at its bound.** From then on a lost database cannot be recovered. This is why every failure needs attention at once.
+- **A clock that jumps ahead does the same.** The command cannot tell a wrong clock from missed runs, and keeping the file would break the date you gave for an erasure. When the newest keyring file is deleted long after its bound, it says "every keyring backup here was past its bound" and exits with an error, also when the new backup worked. Check the clock, then run it again.
+- **Copies you moved off the host are yours to destroy.** The command sees only its own folder, without the folders in it, and prints the date by which every copy of the keyring file must be gone. Give the other place a rule that deletes `witan-keyring-*` in time, by the clock of that place and not of this host. The command names a link or a copy under a changed name in its folder but does not delete it.
+- **Anything else that holds the keyring counts as a keyring backup** under the same bound: a database replica that is no longer in use, a write-ahead log archive, a `pg_dump` of your own, a copy or snapshot of the volume, a deployment a backup was loaded into as a test.
+- **When you retire a deployment, destroy its keyring files by hand.** Once the runs stop, nothing deletes them.
+- **The files `witan-items-*` are never deleted by the command, and they can fill the disk.** With a full folder every backup fails, and at the bound the last keyring file goes too. They hold no key, and one without a keyring file that is not older opens nothing, so delete those past the bound, for example every day after the backup: `sudo find deploy/compose/backups -name 'witan-items-*.age' -mtime +30 -delete`.
+
+**Who can make a file that loads.** The public key only hides what is in a file. Inside, every file carries a tag made with your key file, and `witan load` refuses a file without the right tag before anything reaches the database. There is no way to skip this check. So someone who can only write to the backup folder or to your copies cannot slip you a backup of their own. Two limits:
+
+- **It does not protect against someone who has the key file.** The running server has it. After the server or its host was taken over, load only a backup from before that: the later ones can hold what the attacker put into the live database, and loading a backup runs the SQL in it with the rights of the database owner.
+- **An old backup stays genuine.** Someone can put an old pair in place of the new one. `witan load` prints when both files were made, and refuses a file whose name says something else; check that the times are the ones you expect.
+
+### Loading a backup
+
+Use the release that made the backup. The output of the backup names it; if you no longer have that, use any release that has `witan load`: it refuses the files and names the right one. Tags of releases are never deleted, so you can always check it out. If that release was withdrawn, use it for the load only and do not start its server. Then check out the current release and start that one.
+
+`docker compose run` and `up` keep using an image that is already there, also after a `git checkout`. So **after every checkout the next command needs `--build`**, as below. The database must be new and empty, and the server must not have been started on it: a server that starts on an empty volume makes a new key. Read "After a restore" below first; it names one thing to do before the old deployment goes.
+
+1. Clone the repository if this is a new machine, check out the release (`git fetch --tags && git checkout v<release>`), and make the two folders, which are not in git: `mkdir -p deploy/compose/secrets deploy/compose/backups`. Put `deploy/compose/.env` in place, and set your project name (see "Your project name").
+2. Put the copy of the key file back as `deploy/compose/secrets/witan-kek`, and the two files of one run in `deploy/compose/backups`, under their own names. On Linux they must belong to the user of the service:
+
+   ```sh
+   sudo install -o 1000 -g 1000 -m 0400 <the copy of the key file> deploy/compose/secrets/witan-kek
+   sudo chown -R 1000:1000 deploy/compose/backups
+   ```
+
+3. Start **only the database**: `docker compose -f deploy/compose/compose.yaml up -d --wait db`.
+4. Load. The private key goes in on standard input and is not stored:
+
+   ```sh
+   docker compose -f deploy/compose/compose.yaml run --rm --build --no-deps -T backup witan load \
+     --items /backups/witan-items-<...>.age --keyring /backups/witan-keyring-<...>.age < witan-backup.key
+   ```
+
+   If it names another release, check that one out and run the same command again. It reads both files to the end and checks them before it changes anything. It refuses a file this deployment did not make, a keyring backup that is older than the item store backup, files of two deployments, and a database that is not empty. Then it loads both, checks that the keyring has the data key of every note version, and runs `witan restore` with the right time by itself.
+5. Go on with "After a restore" below: first its step 1, while the release of the backup is still checked out. Then check out the current release if that is another one (read "Upgrading from one alpha to the next" first), and start the server with your compose files: `docker compose -f deploy/compose/compose.yaml up -d --build --wait`.
+6. On a new machine, finish the move:
+   - Delete the private key of the backup from it; it is only needed for the load.
+   - Point the DNS name at the new machine, if you use one, and check that people reach it.
+   - Set up the daily backup again (steps 3 to 6 of "Setting it up") and make one now. The backup folder, the `cron` line and the copy off the host did not come with the backup.
+
+**If only the item store is lost and the keyring database is still there, keep the live keyring**: give `--keep-keyring` instead of `--keyring <file>`. The live keyring knows every erasure since the backup; an older one from a file would bring the erased keys back.
+
+**If it says that note versions have no data key**, the backup is loaded but `witan restore` has not run, and the exit status is 1. The number is right when that many were erased after the backup, which happens with `--keep-keyring`; then finish with the `witan restore` command it prints: `docker compose -f deploy/compose/compose.yaml run --rm --no-deps backup witan restore --backup-time <the time it prints>`. Otherwise the keyring is older than the item store and those notes cannot be read: do not go on, and start again with files that fit.
+
+**If a load fails or is stopped half way**, the message says what is in the database. After a power cut, run the same load again: it removes what the stopped one left of the keyring, and if it says that the item store database is not empty, start again with a new, empty volume.
+
+A later release adds a copy of the erasure log to the backup folder, under a name that starts with `witan-erasure-log`. Copy the whole folder off the host, not a fixed list of names, and that file goes with it.
 
 ## After a restore (R16)
 
 A restore puts back an older state. It can bring back a second factor the holder had removed, recovery codes that were already used, and reset the throttle counters (R16 in `spec/security/threat-model.md`). It also empties the read log, so the server pauses calls that create a version for one observation window after every restore (REQ-SEC-071); reads and confirming proposals go on. Tell the holders of factors that were removed on purpose to remove them again.
 
-A restore from an older backup also undoes every change made after that backup. Besides the removals above, these come back: notes that were deleted (with their data keys, if the keyring is restored too), group memberships, steward and admin roles, scope mappings, agent grants and blocks, disabled accounts, revoked sessions, rejected and withdrawn proposals (such a proposal is pending again, so a steward can approve it), cancelled setup codes, revoked token signing keys, and changed passwords (the old password works again). `witan restore` does not replay the erasure log or replace the signing keys, and says so when it ends.
+A restore from an older backup also undoes every change made after that backup. Besides the removals above, these come back: notes that were deleted (with their data keys, if the keyring is restored too), group memberships, steward and admin roles, scope mappings, agent grants and blocks, names shown to colleagues that were changed or removed, disabled accounts, revoked sessions, rejected and withdrawn proposals (such a proposal is pending again, so a steward can approve it), cancelled setup codes, revoked token signing keys, and changed passwords (the old password works again). `witan restore` does not replay the erasure log or replace the signing keys, and says so when it ends.
 
 **A keyring that was damaged or incomplete for a time.** Notes that were withdrawn, rejected or sent back in that time can stay unreadable after you put the right keyring back. Their text and their keys are still there. Do not delete them: a later release of `witan restore` makes them readable again.
 
-**A delete that cannot be finished.** Before the server destroys the data key of a deleted note, it checks that the key belongs to that note. When it cannot show that, it destroys nothing: the note is gone for everybody, the admins get one integrity alert ("note does not match its record"), and the server log has one line for each try, with the action ID and which check failed. The delete stays in progress and is tried again every hour and at each start; no command or button ends it. It means that the item store was changed by hand or is damaged. Restore the item store and keep the live keyring. If the note comes back with the restore, the person deletes it again.
+**A delete that cannot be finished.** Before the server destroys the data key of a deleted note, it checks that the key belongs to that note. When it cannot show that, it destroys nothing: the note is gone for everybody, the admins get one integrity alert ("The stored data of a note does not match what Witan recorded about it"), and the server log has one line for each try, with the action ID and which check failed. The delete stays in progress and is tried again every hour and at each start; no command or button ends it. It means that the item store was changed by hand or is damaged. Restore the item store and keep the live keyring. If the note comes back with the restore, the person deletes it again.
 
-The audit log is restored with the item store, so after the restore it no longer lists what was done after the backup. Before you put the backup back, while the deployment being replaced can still be read, run `witan audit export --open-details > <file>` and keep the file outside the deployment. The read audit goes back in the same way: run `docker compose exec -T witan witan read-audit > <file>` first as well, or the record of who opened what since the backup is lost. If the restored keyring is older than the restored item store, `witan read-audit` reports the records whose key is missing as `missing_key` and exits with status 1, for up to 90 days; that is expected. Without the exported audit log, the removals and the IDs of revoked signing keys must come from records outside the deployment: the admins, and the shell history of the host for `witan keys revoke`.
+The audit log is restored with the item store, so after the restore it no longer lists what was done after the backup. Before you put the backup back, while the deployment being replaced can still be read, run `witan audit export --open-details > <file>` and keep the file outside the deployment. The read audit goes back in the same way: run `docker compose exec -T witan witan read-audit > <file>` first as well, or the record of who opened what since the backup is lost. `witan load` refuses a keyring file that is older than the item store file. If a keyring is older all the same, for example after a restore by other means, `witan read-audit` reports the records whose key is missing as `missing_key` and exits with status 1, for up to 90 days; that is expected. Without the exported audit log, the removals and the IDs of revoked signing keys must come from records outside the deployment: the admins, and the shell history of the host for `witan keys revoke`.
 
 After `witan restore`, in this order:
 
-1. With the server still stopped, revoke again every signing key that was revoked after the backup, one command each: `docker compose run --rm --no-deps witan witan keys revoke <key id> --reason <reason>` (with your compose files). Do not rotate instead: a rotation keeps the old key retired for 20 minutes, so tokens it signed keep verifying until then (see "Token signing keys" above). A key that was created and revoked after the keyring backup is not in the restored set, and the command refuses it with "no signing key in the set has that key ID"; that is fine.
-2. Start the server, where only you can reach it if you can (the other removals can only be redone on the admin page, and no setting in this release closes sign-in, so a restored account can sign in meanwhile). Have an admin sign in and redo the other removals from the exported log.
+1. With the server still stopped, revoke again every signing key that was revoked after the backup, one command each: `docker compose run --rm --no-deps witan witan keys revoke <key id> --reason <reason>` (with your compose files, before you check out another release). Do not rotate instead: a rotation keeps the old key retired for 20 minutes, so tokens it signed keep verifying until then (see "Token signing keys" above). A key that was created and revoked after the keyring backup is not in the restored set, and the command refuses it with "no signing key in the set has that key ID"; that is fine. Each command waits 11 seconds before it reports success. With every server stopped you need not wait: once it says that the key is revoked in the key store, you can stop it.
+2. Start the server (with `up -d --build --wait` when you have checked out another release since the last start), where only you can reach it if you can (the other removals can only be redone on the admin page, and no setting in this release closes sign-in, so a restored account can sign in meanwhile). Have an admin sign in and redo the other removals from the exported log.
 3. Only then tell people the server is back. Tell everyone who changed their password after the backup to change it again.
 
 ## The sealed directory and the upgrade from slice 2b (REQ-CRYPT-111 to 129, REQ-SEC-081)
@@ -215,10 +353,10 @@ From slice 2c on, account names, password hashes and group names are no longer s
 
 **Upgrading from slice 2b: what to do, in order.**
 1. Stop the server: `docker compose stop witan` (with your compose files).
-2. Back up the database volume (`witan-db`) and the key file. This backup still holds account names and password hashes in plain text, so keep it as secret as the key file. It is your only way back if the upgrade fails: the earlier release cannot open a database that this release has already migrated.
-3. Start the new release: `docker compose up -d` (with your compose files). The first start takes longer and the server answers nothing until it is done, not even the health check. Watch `docker compose logs -f witan` for the line `the account directory upgrade is finished`.
+2. Copy the database volume (`witan-db`) and the key file, with the server stopped. This copy still holds account names and password hashes in plain text, so keep it as secret as the key file. It is a way back for this upgrade and not a backup to keep (see "Backups"). It is your only way back if the upgrade fails: the earlier release cannot open a database that this release has already migrated.
+3. Check out the new release, then build and start it: `docker compose up -d --build` (with your compose files). The first start takes longer and the server answers nothing until it is done, not even the health check. Watch `docker compose logs -f witan` for the line `the account directory upgrade is finished`.
 4. Check that you and one other person can sign in.
-5. Destroy every copy made before the upgrade: the backup of step 2 once you no longer need it, and every older `pg_dump` file, volume backup, disk or VM snapshot and host backup that includes the `witan-db` volume. If one of them may have left your control, ask people to change their passwords (see below).
+5. Destroy every copy made before the upgrade: the copy of step 2 as soon as the upgrade is good, and at the latest at the erasure bound (30 days by default), and every older `pg_dump` file, volume backup, disk or VM snapshot and host backup that includes the `witan-db` volume. If one of them may have left your control, ask people to change their passwords (see below).
 
 **Before you upgrade: old copies still hold names and password hashes in plain text (REQ-CRYPT-129 item 11).** The upgrade seals the live database. It cannot change copies made earlier: database dumps, volume snapshots, backups of the item store, and the write-ahead log (WAL) segments that PostgreSQL keeps or archives. Those still hold account names, group names and password hashes as they were. The WAL segments that are still on the live volume are not wiped either: PostgreSQL recycles and overwrites them over time, so a volume snapshot taken soon after the upgrade can still hold the old values. Do one of these with each copy: destroy it, or keep it as secret as the key file. The physical rewrite removes the old values from the live data files and from the planner statistics; it cannot reach database server logs written earlier, WAL archives, replicas, or storage that keeps freed blocks. Those belong to your own retention rules.
 
@@ -275,6 +413,16 @@ Volume snapshots and copies of whole WAL files (`pg_basebackup -X fetch`) taken 
 
 **Supported PostgreSQL versions.** The server is tested on PostgreSQL 17 and 18, with pgvector.
 
+## The search index after an upgrade
+
+The server keeps each word of an item in its search index, also a word joined to another by a sign ("brakes/gears", an e-mail address, a web address). You do not run a command to get this: after an upgrade from a release without this, the first start builds the index again. Until a build has finished, `brain_search` answers `unavailable`; with a remote embedding provider each build sends it the text of every item. Stop every server of the old release before you start the new one: two releases on one database keep rebuilding each other's index, and an item written by the old one can be missing words while search says it is ready. A restart does not repair that: build the index by hand (below). The same holds for a change of embedding model: stop every server first, because one that still runs with the old model adds items with vectors of that model.
+
+**When the index is built again.** The server does it by itself after a crash of the database, after a build that did not finish, after a change of embedding model, after an upgrade that changes the form of the index, and at the first start after `witan restore`. Any other start keeps the index: it only checks that every item has its row, removes rows of items that are gone, and sends nothing to the embedding provider. Several servers on one database build it once between them.
+
+**Building it by hand.** The check at the start compares which items have a row, not what the row holds. It does not see a row that an old server, or one with another model, wrote while the new one was running, a row whose content was changed by hand, or a provider that puts another model behind the same address and name. After one of those, with only the new servers running, mark the index as not ready; the next search starts the build:
+
+`docker compose -f deploy/compose/compose.yaml exec db psql -U witan -d witan -c "delete from search.state"`
+
 ## Replicated PostgreSQL
 
 The server's commit bound assumes that a commit is visible within the grace of the wraps it writes. With synchronous standbys, a stalled replica can delay visibility past that grace. Point the server at the primary, and use replicas for backups and reads of your own only.
@@ -322,7 +470,7 @@ The key file and the sealed data do not change, and nobody has to sign in again.
 
 An upgrade from one alpha to the next is not supported (`SECURITY.md`): nothing promises that the data, the key file or the settings of one alpha open in the next, and a fix reaches you only in the next alpha. The way to try anyway, and to be able to go back, is below. It is for an instance you can afford to lose; do not do it to a deployment with data you cannot recreate.
 
-**Before.** Read the release notes of the new alpha for changed settings. Stop and back up with everything that holds the data stopped, so that the copy is whole:
+**Before.** Read the release notes of the new alpha for changed settings. Stop everything that holds the data and copy it, so that the copy is whole. This copy is the way back for this one upgrade. It is not a backup (see "Backups"):
 
 1. Stop every instance of the old release, not only this stack: an instance of the old release that keeps running against the database writes what the new release may not expect (one example is in "Passkey sign-in without a name"). Take the stack down with `down`, not `stop`. `down` removes the containers and the stack's network, so the new release starts on a network of its own. A stopped container keeps the old network, and the new release may define that network differently (alpha.2 fixed a subnet; the plain stack of later releases fixes none), and Compose before v2.37.0 can then fail on the next `up`. `down` keeps the database volume and the Caddy certificates: only `down -v` deletes them, so never add `-v`. Run it from the checkout of the old release, before you switch tags, with that release's own compose files, the same project name the stack runs under (see "Your project name"), and `--profile '*'` so that the tunnel container goes too:
    - Release alpha.2 and earlier: the base file only, which defines Caddy itself, so `docker compose -f deploy/compose/compose.yaml --profile '*' down` also removes Caddy. Those releases have no `compose.caddy.yaml`; naming it makes Compose exit with an error and the database keeps running.
@@ -337,13 +485,13 @@ An upgrade from one alpha to the next is not supported (`SECURITY.md`): nothing 
    echo "$DB_VOLUME"
    ```
 
-   It must print exactly one name. If it prints nothing, or more than one, stop and fix the project name before you go on: a copy of the wrong volume is no backup. Then copy it:
+   It must print exactly one name. If it prints nothing, or more than one, stop and fix the project name before you go on: a copy of the wrong volume is no way back. Then copy it:
 
    ```sh
    docker run --rm -v "$DB_VOLUME":/data:ro -v "$PWD":/backup alpine tar czf /backup/witan-db.tgz -C /data .
    ```
 
-   Never use `down -v` to stop: it deletes the volume. Keep the copy as secret as the key file; it holds everything the database holds.
+   Never use `down -v` to stop: it deletes the volume. Keep the copy as secret as the key file; it holds everything the database holds, the keyring and the words in the search index included. **Destroy it when the upgrade is good, and at the latest at the erasure bound (30 days by default)**: it holds the keyring, so what is erased after it was made can be read from it.
 
 **Upgrade.** If you changed the subnet in alpha.2's `deploy/compose/compose.yaml`, as alpha.2's "Pool overlaps" advice said, `git checkout` refuses to switch tags over that edit. Carry it over instead. Write down the subnet and Caddy's address you chose, put the file back with `git restore --source=HEAD --staged --worktree deploy/compose/compose.yaml` (after the `down` of step 1; plain `git checkout -- <file>` restores from the index and leaves a staged edit in place), and set the two values in `deploy/compose/.env` as `WITAN_PROXY_SUBNET` and `WITAN_PROXY_ADDRESS`. The Caddy file of this release reads them, and the trusted proxy follows the address. Carry any other edit of a tracked file over the same way, or the checkout refuses.
 
@@ -361,6 +509,22 @@ Without Caddy, drop the second file. With your project name set as above, this s
 - The server serves nothing until the migrations and its startup checks have ended, and the first start can take minutes (the health check allows five). Watch `docker compose -f deploy/compose/compose.yaml logs -f witan` for the line `witan: listening`.
 - A start can refuse. The message names the failed check and nothing is served. Typical causes are a missing or different key file, and a database password that no longer matches `.env`.
 - Whether sessions, passkeys, agent approvals and settings carry over is not promised. After it starts, sign in as two people, check the agents under `/admin/agents`, and run `witan audit verify` in the server container (see `docs/audit-log.md`).
+- **A database role that took over only half of the deployment is refused at migration 0082**, with `must be owner of table entries`. This is a role that owns the schemas `public` and `search` but has only grants on the schema `readlog`. Make it the owner of `readlog` too, with its tables and functions. As a superuser, in the database `witan`, with your role in place of `<role>`:
+
+  ```sql
+  do $$
+  declare r record;
+  begin
+    alter schema readlog owner to <role>;
+    alter function readlog.ensure_partitions() owner to <role>;
+    alter function readlog.purge() owner to <role>;
+    for r in select c.oid::regclass as t from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = 'readlog' and c.relkind in ('r', 'p') loop
+      execute format('alter table %s owner to <role>', r.t);
+    end loop;
+  end $$;
+  ```
+
+  Then start the server again.
 
 **If it fails and you want the old release back.** Stop the new stack with the new release's compose files (the `down` below names the Caddy file; leave it out if you did not use Caddy), put the volume copy back, put the old tag back and rebuild the old images. After the checkout use the compose files of the old release: for alpha.2 and earlier that is the base file only, which defines Caddy itself (the Caddy file does not exist there). alpha.2 does not read `WITAN_PROXY_SUBNET` or `WITAN_PROXY_ADDRESS`; if you had changed its subnet, make the same edit in its `compose.yaml` again after the checkout. Without the rebuild Compose reuses the images it built for the new release (`<project>-witan`, `<project>-kek-init`), and every later command runs the new release on the restored copy, which then migrates it forward again.
 

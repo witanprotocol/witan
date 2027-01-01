@@ -7,6 +7,8 @@ import { accountSecurityCases } from "./cases/account-security.js";
 import { approvalCases } from "./cases/approval.js";
 import { authCases } from "./cases/auth.js";
 import { authItemCases } from "./cases/auth-items.js";
+import { brainCases } from "./cases/brain.js";
+import { brainLinkCases } from "./cases/brain-links.js";
 import { crypt033Cases } from "./cases/crypt-033.js";
 import { crypt034Cases } from "./cases/crypt-034.js";
 import { account2cCases } from "./cases/account-2c.js";
@@ -116,5 +118,8 @@ adminClauseCases(world);
 agentIdentityCases(world, getHarness);
 adminLeakCases(world);
 adminCryptCases(world);
+// The Brain pages: they come last, and count on no note an earlier case left.
+brainCases(world, getHarness);
+brainLinkCases(world);
 
 authCases(get, getHarness);

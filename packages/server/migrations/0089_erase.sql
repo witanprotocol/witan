@@ -47,7 +47,7 @@ revoke all on function item_numbers_keep() from public;
 create trigger item_versions_keep_number after insert or update of version_number, scope_id on item_versions
   for each row when (new.version_number is not null) execute function item_numbers_keep();
 
--- As in migration 0086, with the number from the counter.
+-- As in migration 0088, with the number from the counter.
 create or replace function witan_next_version(vid text, sid text) returns int language sql stable security definer set search_path = pg_catalog, pg_temp as $$
   select 1 + coalesce((select n.last_number from public.item_numbers n where n.item_id = v.item_id and n.scope_id = sid), 0)
     from public.item_versions v
@@ -104,6 +104,9 @@ grant execute on function witan_erase_lock(text) to witan_app;
 -- What the readers of a version keep of it when it goes (REQ-SEC-070 item 7), each under the time of their newest entry for it inside the observation window:
 -- its owner every direct source, under its recorded scope and with its kind; every reader the removed versions that the walk of REQ-SEC-059 reaches from it. A source
 -- recorded in a private scope is left out of the second part, as the chain leaves it out (REQ-SEC-059 item 2): no steward could ever confirm it.
+-- A title is no read (REQ-SEC-084): who saw the title alone keeps none of these. The owner also keeps what the version hands on as listed scopes (REQ-SEC-084 item 3):
+-- its own, and, when they saw its title alone, the scopes of its sources. Each is an entry of the kind `listed` for the version itself under that scope, so no
+-- source is named as seen.
 -- (plpgsql, so that this migration also runs on an item store that was restored without its read log store.)
 create function witan_erase_keep_reads(vid text) returns void language plpgsql volatile security definer set search_path = pg_catalog, pg_temp as $$
 begin
@@ -113,7 +116,7 @@ begin
   readers as (
     select e.person_handle, max(e.read_at) as read_at
       from readlog.entries e, public.read_log_state s
-     where e.version_id = vid and e.read_at > now() - make_interval(secs => s.window_seconds)
+     where e.version_id = vid and e.kind <> 'listed' and e.read_at > now() - make_interval(secs => s.window_seconds)
        and not exists (select 1 from public.actions_in_progress a where a.kind = 'person.erase' and a.state = 'running' and a.subject_handle = e.person_handle)
      group by e.person_handle
   ),
@@ -140,6 +143,20 @@ begin
      cross join reached x
      where x.id in (select i from gone)
        and not exists (select 1 from public.scopes p where p.id = x.sc and p.kind = 'private');
+  insert into readlog.entries (person_handle, version_id, recorded_scope_id, read_at, kind)
+    select e.person_handle, vid, l.sc, max(e.read_at), 'listed'
+      from public.item_versions v
+      join public.scopes o on o.id = v.scope_id and o.kind = 'private'
+      join readlog.entries e on e.version_id = v.id and e.person_handle = o.owner_handle
+     cross join public.read_log_state s
+      join (
+        select y.scope_id as sc, false as of_title from public.version_listed_scopes y where y.version_id = vid
+        union all
+        select distinct r.recorded_scope_id, true from public.version_sources r where r.version_id = vid and r.kind <> 'chain'
+      ) as l on l.sc <> v.scope_id and (not l.of_title or e.kind = 'listed')
+     where v.id = vid and e.read_at > now() - make_interval(secs => s.window_seconds)
+       and not exists (select 1 from public.actions_in_progress a where a.kind = 'person.erase' and a.state = 'running' and a.subject_handle = e.person_handle)
+     group by e.person_handle, l.sc;
 end
 $$;
 revoke all on function witan_erase_keep_reads(text) from public;
@@ -158,6 +175,7 @@ begin
     delete from search.entries where version_id = one;
     delete from public.version_sources where version_id = one;
     delete from public.version_citations where version_id = one;
+    delete from public.version_listed_scopes where version_id = one;
     delete from public.declassifications where proposal_version_id = one;
     delete from public.proposals where version_id = one;
     update public.item_versions v
@@ -197,22 +215,22 @@ $$;
 
 -- The rows of a rebuild batch, only for versions that are still to be indexed. The version's row is held while its text goes in, so a delete or a replacement waits and
 -- then removes the row, or came first and leaves nothing to add.
-create function search.add_entries(ids text[], texts text[], vectors text[]) returns void language plpgsql volatile security definer set search_path = pg_catalog, pg_temp as $$
+create function search.add_entries(ids text[], words tsvector[], vectors text[]) returns void language plpgsql volatile security definer set search_path = pg_catalog, pg_temp as $$
 declare
   live text[];
 begin
   select coalesce(array_agg(l.id), '{}') into live
     from (select v.id from public.item_versions v where v.id = any (ids) and v.status in ('private', 'pending', 'published') order by v.id for share) as l;
   insert into search.entries (version_id, tsv, embedding)
-    select x.id, to_tsvector('simple', x.t), x.v::public.vector from unnest(ids, texts, vectors) as x(id, t, v) where x.id = any (live)
+    select x.id, x.w, x.v::public.vector from unnest(ids, words, vectors) as x(id, w, v) where x.id = any (live)
     on conflict (version_id) do nothing;
 end
 $$;
-revoke all on function search.add_entries(text[], text[], text[]) from public;
-grant execute on function search.add_entries(text[], text[], text[]) to witan_indexer;
+revoke all on function search.add_entries(text[], tsvector[], text[]) from public;
+grant execute on function search.add_entries(text[], tsvector[], text[]) to witan_indexer;
 
 -- Down Migration
-drop function search.add_entries(text[], text[], text[]);
+drop function search.add_entries(text[], tsvector[], text[]);
 create or replace function witan_changed_in_this_transaction(vid text) returns boolean language sql stable security definer set search_path = pg_catalog, pg_temp as $$
   select exists (
     select 1 from public.item_versions v

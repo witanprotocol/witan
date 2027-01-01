@@ -27,6 +27,11 @@ export interface TokenContext {
   tokenId: string;
 }
 
+/** Whether the session behind a token that was verified earlier still stands: not revoked and not past its end. */
+export async function sessionLive(db: Pick<Pool, "query">, sessionId: string, now: Date): Promise<boolean> {
+  return (await db.query("select 1 from oauth_sessions where id = $1 and revoked_at is null and expires_at >= $2", [sessionId, now])).rowCount === 1;
+}
+
 export interface TokenService {
   /** Loads the signing keys now, so a later `issueAccessToken` needs no database connection. */
   warm(): Promise<void>;

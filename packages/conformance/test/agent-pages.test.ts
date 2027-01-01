@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
 import { describe, expect, it } from "vitest";
-import { accessibleNameProblem, anonymised, beforeName, cssUrls, endPieces, firstAny, holdsPiece, hostBeforeUrlProblem, markedName, namePlaceProblem, onlyClosing, partPlaceProblem, serverText, sheetAsStyle, urlsToHosts, withoutOtherNames } from "../src/agent-pages.js";
+import { accessibleNameProblem, anonymised, beforeName, cssUrls, endPieces, firstAny, forClient, holdsPiece, hostBeforeUrlProblem, markedName, namePlaceProblem, onlyClosing, partPlaceProblem, pictureOf, serverText, sheetAsStyle, stylesheetLinks, urlsToHosts, withoutOtherNames } from "../src/agent-pages.js";
 
 const ID = "https://h.test:8443/c16-ab/doc";
 const NAME = `Acme" (registered with this server).`;
@@ -17,6 +17,12 @@ describe("the page text rules of TC-AUTH-016", () => {
     expect(anonymised("img:/avatar/ag_c", two)).toBe(anonymised("img:/avatar/ag_n", two));
     expect(anonymised(`img:/a?c=${encodeURIComponent(ID)}`, two)).toBe(anonymised(`img:/a?c=${encodeURIComponent("https://h.test:8443/n.json").toLowerCase()}`, two));
     expect(anonymised("img:/logo/ag_c", two)).not.toBe(anonymised("img:/avatar/ag_n", two));
+    // The same address for another client, and what its picture is beside those of the clients that give no logo.
+    expect(forClient(`/pic/AG_C?of=${encodeURIComponent(ID)}&s=${ID}`, [ID, "ag_c"], ["https://n.test/n", "ag_n"])).toBe(`/pic/ag_n?of=${encodeURIComponent("https://n.test/n")}&s=https://n.test/n`);
+    expect(forClient("/pic/default", [ID, "ag_c"], ["https://n.test/n", "ag_n"])).toBe("/pic/default");
+    expect(pictureOf("logo", ["default", "default", "default"])).toBe("own");
+    expect(pictureOf("default", ["default", "default", "default"])).toBe("plain");
+    expect(pictureOf("c", ["n", "p", "l"])).toBe("generated");
     // An image a stylesheet names: each `url(...)`, quoted or not, unescaped; one inside a `data:` URI is part of it.
     expect(cssUrls(`url(/a.png), linear-gradient(red, blue), image-set(url("b(1)\\"c.png") 1dppx, URL( 'd.png' ) 2dppx)`)).toEqual(["/a.png", `b(1)"c.png`, "d.png"]);
     expect(cssUrls(`url("data:image/svg+xml,<svg fill='url(#a)'/>")`)).toEqual([`data:image/svg+xml,<svg fill='url(#a)'/>`]);
@@ -25,6 +31,9 @@ describe("the page text rules of TC-AUTH-016", () => {
     expect(sheetAsStyle(`<link rel=stylesheet href=/assets/p.css>`, "/assets/p.css", `.a{background:url(../l.png)}.b{background:url("/m.png")}.c{mask:url(#m)}.d{background:url(data:,x)}`)).toBe(
       `<style>.a{background:url("/l.png")}.b{background:url("/m.png")}.c{mask:url(#m)}.d{background:url(data:,x)}</style>`,
     );
+    const wide = `<link media="(width >= 600px)" rel="stylesheet" href='/w.css'>`;
+    expect(stylesheetLinks(`<p>${wide}<link rel="icon" href="/i.svg"></p>`)).toEqual([{ tag: wide, at: 3 }]);
+    expect(sheetAsStyle(wide, "/w.css", "")).toBe(`<style media="(width >= 600px)"></style>`);
     expect(sheetAsStyle(`<link rel=stylesheet href=https://h.test/s/p.css>`, "https://h.test/s/p.css", ".a{background:url(l.png)}")).toBe(`<style>.a{background:url("https://h.test/s/l.png")}</style>`);
   });
   it("takes closing punctuation as Pe, Pf, quote, apostrophe, comma, full stop and white space only", () => {

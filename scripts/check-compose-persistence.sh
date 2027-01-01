@@ -8,7 +8,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/../deploy/compose"
 
-export COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME:-witan-persist-check}"
+# Never a name from the environment: the operator docs have people export COMPOSE_PROJECT_NAME, and this script ends with `down -v`.
+export COMPOSE_PROJECT_NAME="witan-persist-check"
 # Its own secrets folder, so the check never reads or replaces the key file of a real stack.
 WITAN_SECRETS_DIR="$(mktemp -d)"
 export WITAN_SECRETS_DIR

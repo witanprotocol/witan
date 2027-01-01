@@ -7,6 +7,8 @@ import { createInProgress, type InProgress } from "../../src/audit/in-progress.j
 import { rlsSettingsOf } from "../../src/authz/context.js";
 import { createTransitionPool } from "../../src/db/pool.js";
 import { runtimeConfig } from "../../src/db/roles.js";
+import { listedScopesForWrite } from "../../src/items/listed.js";
+import { snapshotForWrite } from "../../src/items/provenance.js";
 import { eraseResumer, eraseVersion, type EraseDeps, type EraseResult } from "../../src/items/erase.js";
 import { createPartition, slotStart } from "../../src/test-seam/clock-jump.js";
 import { NOT_FOUND, type ToolOutcome } from "../../src/tools/result.js";
@@ -62,11 +64,12 @@ describe("erase (T7)", () => {
   const readsOf = async (person: string) =>
     (await pool().query("select version_id as id, recorded_scope_id as scope, kind from readlog.entries where person_handle = $1 order by version_id, kind", [person])).rows;
   /** A read of the past, as the read log holds it. */
-  async function didRead(person: string, id: string, scope: string, minutesAgo = 0) {
+  async function didRead(person: string, id: string, scope: string, minutesAgo = 0, kind = "read") {
     const at = new Date(Date.now() - minutesAgo * 60_000);
     await createPartition(pool(), slotStart(at));
-    await pool().query("insert into readlog.entries (person_handle, version_id, recorded_scope_id, read_at) values ($1, $2, $3, $4)", [person, id, scope, at]);
+    await pool().query("insert into readlog.entries (person_handle, version_id, recorded_scope_id, read_at, kind) values ($1, $2, $3, $4, $5)", [person, id, scope, at, kind]);
   }
+  const listedIn = (id: string, scope: string) => pool().query("insert into version_listed_scopes (version_id, scope_id) values ($1, $2)", [id, scope]);
   const resumeAll = async (): Promise<InProgress> => {
     const ip = createInProgress({ pool: a.e.k.db.app, log: (m) => a.logs.push(m) });
     ip.registerResumer("version.delete", eraseResumer({ pool: a.e.k.db.app, ring: a.e.ring, clock: a.e.k.clock, keys: a.e.k.keys, report: makeIntegrityReporter({ pool: a.e.k.db.app, ring: a.e.ring, clock: a.e.k.clock }), log: (m) => a.logs.push(m) }));
@@ -113,7 +116,7 @@ describe("erase (T7)", () => {
   // REQ-ERA-002: a table that names a version needs a decision here; a new one fails this test until it has one. (`read_audit` names it too, but only sealed: its
   // records go after 90 days.) What it does not find: a table whose column has another name (`root`, `source_id`) and no foreign key, and the keyring, where the
   // erasure log and the wraps name a version by its ID or its data key.
-  const CLEARED = ["public.declassifications", "public.proposals", "public.version_citations", "public.version_sources", "search.entries"];
+  const CLEARED = ["public.declassifications", "public.proposals", "public.version_citations", "public.version_listed_scopes", "public.version_sources", "search.entries"];
   const KEPT: Record<string, string> = {
     "public.actions_in_progress": "names the action, not the version",
     "public.audit_records": "the audit log names it by ID (REQ-AUD-010)",
@@ -136,6 +139,7 @@ describe("erase (T7)", () => {
 
     const id = await a.proposal({ requires: [w().scopes.other], external: [{ uri: "https://example.org/x" }] });
     await a.e.source(id, "iv_gone", "observed", fin());
+    await listedIn(id, org());
     await a.e.cite(id, [await priv("alice", "cited")]).catch(() => undefined);
     ok(await get(id, w().alice));
     const holds = async () => {
@@ -410,9 +414,47 @@ describe("erase (T7)", () => {
       expect(new Set(ages.rows.map((r) => r.m))).toEqual(new Set([60]));
     });
 
+    it("titles: what its owner writes next keeps the same listed scopes as before, and a title alone gives nobody a source (REQ-SEC-084 item 3)", async () => {
+      const [opened, titled, waits, old] = [await priv(), await priv(), await a.proposal({ title: "Carol saw the title" }), await priv()];
+      await listedIn(opened, "sc_a");
+      await listedIn(opened, fin()); // a scope that the source set holds: no listed scope of what comes next
+      await a.e.source(opened, "iv_observed", "observed", fin());
+      await listedIn(titled, "sc_b");
+      await a.e.source(titled, "iv_behind_title", "observed", w().scopes.other);
+      await a.e.source(titled, "iv_chain", "chain", "sc_never", "iv_behind_title");
+      await a.e.source(waits, "iv_of_waits", "observed", w().scopes.other);
+      await listedIn(old, "sc_old");
+      await didRead(w().alice, opened, w().scopes.priv.alice, 60);
+      await didRead(w().alice, titled, w().scopes.priv.alice, 30, "listed");
+      await didRead(w().alice, old, w().scopes.priv.alice, 30 * 24 * 60); // outside the window
+      await didRead(w().carol, waits, fin(), 0, "listed");
+      const next = async () => {
+        const c = await a.e.ctxFor(w().alice);
+        try {
+          const who = { person: w().alice, privateScopeId: w().scopes.priv.alice };
+          const snapshot = await snapshotForWrite(c.client, { ...who, declared: [] });
+          return { sources: [...new Set(snapshot.filter((r) => r.recordedScopeId !== who.privateScopeId).map((r) => `${r.versionId} ${r.recordedScopeId}`))].sort(), listed: await listedScopesForWrite(c.client, { ...who, snapshot }) };
+        } finally {
+          await c.abort();
+        }
+      };
+      const before = await next();
+      expect(before).toEqual({ sources: [`iv_observed ${fin()}`], listed: ["sc_a", "sc_b", w().scopes.other].sort() });
+      for (const id of [opened, titled, waits, old]) expect(await erase(id)).toEqual(ERASED);
+      expect(await next()).toEqual(before);
+      // Under the time of the reading it came from, and for the owner alone.
+      const kept = await pool().query<{ id: string; scope: string; m: number }>(
+        "select version_id as id, recorded_scope_id as scope, round(extract(epoch from now() - read_at) / 60)::int as m from readlog.entries where person_handle = $1 and kind = 'listed' and recorded_scope_id <> $2 order by scope",
+        [w().alice, w().scopes.priv.alice],
+      );
+      expect(kept.rows).toEqual([{ id: opened, scope: "sc_a", m: 60 }, { id: titled, scope: "sc_b", m: 30 }, { id: opened, scope: fin(), m: 60 }, { id: titled, scope: w().scopes.other, m: 30 }].sort((x, y) => (x.scope < y.scope ? -1 : 1)));
+      expect(await readsOf(w().carol)).toEqual([{ id: waits, scope: fin(), kind: "listed" }]);
+    });
+
     it("nothing is kept for a person whose own erasure is running (REQ-CRYPT-053)", async () => {
       const id = await priv();
       await a.e.source(id, "iv_observed", "observed", fin());
+      await listedIn(id, "sc_a");
       await didRead(w().alice, id, w().scopes.priv.alice);
       await pool().query("insert into actions_in_progress (action_id, kind, subject_handle, step, state) values ('act_person', 'person.erase', $1, 0, 'running')", [w().alice]);
       const c = await pool().connect();

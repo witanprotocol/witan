@@ -26,7 +26,7 @@
           "description": "An earlier version of this item is shared, was not deleted and can still be read. Absent in every other case; its absence does not mean that no shared version exists."
         },
         "confirmation_url": {
-          "$ref": "../common.schema.json#/$defs/HttpsUrl"
+          "$ref": "../common.schema.json#/$defs/ConfirmationUrl"
         },
         "expires_at": {
           "$ref": "../common.schema.json#/$defs/Timestamp"

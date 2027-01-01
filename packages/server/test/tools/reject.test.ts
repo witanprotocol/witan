@@ -71,8 +71,22 @@ describe("brain_reject", () => {
     expect(itemOf(await a.e.call("brain_propose", { item_id: id, target_scope_id: w().scopes.fin }, { person: w().alice, agent: "ag-rej" })).status).toBe("pending");
   });
 
-  it("the org scope works the same for its steward, an admin", async () => {
+  it("the org scope works the same for its steward, an admin; the writer's display name is shown, and with the key service away nothing is changed", async () => {
     const id = await a.proposal({ target: w().scopes.org, kind: "org" });
+    try {
+      for (const name of ["brain_reject", "brain_withdraw"] as const) {
+        a.e.accounts.current = { openRecords: async (hs) => new Map(hs.map((h) => [h, { kind: "unavailable" }])) };
+        expect(await a.e.call(name, { item_id: id }, { person: name === "brain_reject" ? a.admin : w().alice, agent: "ag-rej" })).toBe(UNAVAILABLE);
+        expect(await status(id)).toBe("pending");
+      }
+      a.e.accounts.current = { openRecords: async (hs) => new Map(hs.map((h) => [h, { kind: "ok", record: { displayName: "Alice Smith" } } as never])) };
+      const other = await a.proposal({ target: w().scopes.org, kind: "org" });
+      for (const o of [await reject(other, a.admin), await a.e.call("brain_withdraw", { item_id: await a.proposal({ target: w().scopes.org, kind: "org" }) }, { person: w().alice, agent: "ag-rej" })]) {
+        expect((o.structured as { item: WireItem }).item.provenance.writer).toEqual({ id: w().alice, type: "user", display_name: "Alice Smith" });
+      }
+    } finally {
+      a.e.accounts.current = undefined;
+    }
     expect(await reject(id)).toBe(NOT_FOUND); // carol is a member of the org, not its steward
     expect(itemOf(await reject(id, a.admin)).status).toBe("private");
   });
@@ -189,6 +203,19 @@ describe("brain_reject", () => {
         }
       }
       expect(await audited()).toEqual([]);
+    });
+
+    it("an item store that fails after the checks is unavailable and logged, never not_found: the proposal stays", async () => {
+      const id = await a.proposal();
+      await pool().query("revoke select on version_citations from witan_app");
+      const from = a.e.logs.length;
+      try {
+        expect(await reject(id)).toBe(UNAVAILABLE);
+      } finally {
+        await pool().query("grant select on version_citations to witan_app");
+      }
+      expect(a.e.logs.slice(from)).toContain("brain_reject unavailable before the transition: db_42501");
+      expect(await status(id)).toBe("pending");
     });
 
     it("an audit log that cannot take the record: unavailable, no version returned, nothing changed", async () => {

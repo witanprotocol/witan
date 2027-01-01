@@ -13,7 +13,7 @@ create table read_audit_period_keys (
 create index read_audit_period_keys_week on read_audit_period_keys (week);
 
 -- A key goes once every record sealed under it has passed its retention: 90 full days after the last day of its week, so 97 days after its Monday. The date
--- alone decides, never the rows of the item store: a restored row keeps no key alive. Split as in the item store (migration 0085).
+-- alone decides, never the rows of the item store: a restored row keeps no key alive. Split as in the item store (migration 0086).
 create function witan_read_audit_destroy_keys_at(today date) returns setof text language sql security definer set search_path = pg_catalog, pg_temp as $$
   delete from public.read_audit_period_keys where week <= today - 97 returning key_id
 $$;

@@ -1,9 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
+import type { Pool } from "pg";
 import { settleAllAlerts } from "../../src/alerts/raise.js";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { search, SearchUnavailable } from "../../src/search/query.js";
-import { startSearchEnv, type SearchEnv } from "../helpers/search.js";
+import { createProjection, type Projection } from "../../src/search/projection.js";
+import { createServer } from "../../src/bootstrap.js";
+import { FakeEmbedder, startSearchEnv, type SearchEnv } from "../helpers/search.js";
+import { APP_TEST_PASSWORD, INDEXER_TEST_PASSWORD } from "../helpers/testdb.js";
 
 // The projection rebuild (Task 6; REQ-CRYPT-012, 126, REQ-AUTHZ-043; Cass round 5).
 describe("projection rebuild", () => {
@@ -108,8 +112,17 @@ describe("projection rebuild", () => {
     expect(added).toEqual([ids.org, ids.fin].sort()); // not even for a moment
   });
 
-  it.each([["one of three", 2], ["the only one", 0]] as const)("a version that is erased before its key is looked up is no failure: %s (REQ-CRYPT-032 item 3)", async (_, indexed) => {
+  it.each([
+    ["one of three", 2, "rebuild"],
+    ["the only one", 0, "rebuild"],
+    ["at the check of a start", 2, "start"],
+  ] as const)("a version that is erased before its key is looked up is no failure: %s (REQ-CRYPT-032 item 3)", async (_, indexed, by) => {
     const ids = await seed();
+    if (by === "start") {
+      await e.projection.rebuild();
+      await e.kr.query("delete from key_log where event = 'rebuild_start'");
+      await e.k.db.pool.query("delete from search.entries where version_id = $1", [ids.note]);
+    }
     if (indexed === 0) await e.k.db.pool.query("delete from search.entries; delete from item_versions where id <> '" + ids.note + "'");
     const { dek_id: dek } = (await e.k.db.pool.query("select dek_id from item_versions where id = $1", [ids.note])).rows[0];
     const lookup = e.idxRing.getDataKey.bind(e.idxRing);
@@ -124,7 +137,10 @@ describe("projection rebuild", () => {
       return lookup(id, ...rest);
     };
     try {
-      expect(await e.projection.rebuild()).toEqual({ ready: true, indexed, reported: 0, expected: indexed });
+      if (by === "start") {
+        await e.projection.start();
+        expect([await e.projection.healthy(), (await keyLog("rebuild_start")).length]).toEqual([true, 0]);
+      } else expect(await e.projection.rebuild()).toEqual({ ready: true, indexed, reported: 0, expected: indexed });
     } finally {
       e.idxRing.getDataKey = lookup;
     }
@@ -152,7 +168,7 @@ describe("projection rebuild", () => {
     const [batch, other] = [await e.k.db.indexer.connect(), await e.k.db.pool.connect()];
     try {
       await batch.query("begin");
-      await batch.query("select search.add_entries(array[$1], array['x'], array['[1]'])", [ids.note]);
+      await batch.query("select search.add_entries(array[$1], array['x'::tsvector], array['[1]'])", [ids.note]);
       await other.query("begin");
       await other.query("set local lock_timeout = '500ms'");
       await expect(other.query("select 1 from item_versions where id = $1 for update", [ids.note])).rejects.toMatchObject({ code: "55P03" });
@@ -238,6 +254,258 @@ describe("projection rebuild", () => {
     await e.projection.idle();
     expect(await isReady()).toBe(true);
     expect(await keyLog("rebuild_start")).toHaveLength(2); // the first rebuild and one background rebuild, not two
+  });
+
+  // #190: an installation that exists gets the new keyword index by itself. Its readiness row names the model alone, as earlier releases wrote it.
+  it("a projection an earlier release built is not ready: one rebuild indexes the words joined by a sign", async () => {
+    const id = await e.put({ scope: e.w.scopes.org, kind: "org", writer: e.w.carol, title: "Check brakes/gears", content: "weekly" });
+    await e.k.db.pool.query("update search.entries set tsv = to_tsvector('simple', 'Check brakes/gears weekly')");
+    await e.k.db.pool.query("insert into search.state (built_at, model_id, row_count) values (now(), $1, 1)", [e.embedder.modelId]);
+    const gears = async () => (await e.k.db.pool.query("select 1 from search.entries where version_id = $1 and tsv @@ to_tsquery('simple', 'gears')", [id])).rowCount;
+    expect(await gears()).toBe(0);
+    expect(await isReady()).toBe(false);
+    e.k.clock.advanceMinutes(1); // past the pause between two background rebuilds
+    expect(await e.projection.healthy()).toBe(false); // search answers unavailable, and the rebuild starts
+    await e.projection.idle();
+    expect(await isReady()).toBe(true);
+    expect(await gears()).toBe(1);
+    expect(await keyLog("rebuild_start")).toHaveLength(1);
+    // What an earlier release asks for when it starts again on this index: a row under the model ID alone. There is none, so it rebuilds.
+    expect((await e.k.db.pool.query("select 1 from search.state where model_id = $1", [e.embedder.modelId])).rowCount).toBe(0);
+  });
+
+  // #192: a start keeps an index that is ready. What the rebuild at every start used to repair is found by a comparison of IDs that opens no note.
+  describe("a start of the server", () => {
+    /** A server that starts on this database: its own projection and embedder, so that what reaches the provider is counted from zero. */
+    const server = (indexer: Pool = e.k.db.indexer): { p: Projection; embedder: FakeEmbedder } => {
+      const embedder = new FakeEmbedder();
+      return { p: createProjection({ indexer, app: e.k.db.app, keys: e.k.keys, ring: e.idxRing, embedder, clock: e.k.clock }), embedder };
+    };
+    const indexed = async () => (await e.k.db.pool.query<{ version_id: string }>("select version_id from search.entries order by 1")).rows.map((r) => r.version_id);
+    const builtAt = async () => (await e.k.db.pool.query<{ t: string }>("select built_at::text as t from search.state")).rows[0]?.t;
+    const found = async (person: string) => {
+      const ctx = await e.ctxFor(person);
+      try {
+        return (await search(ctx, e.deps, { query: "car", limit: 10, scopeIds: null, after: null })).permits.map((x) => x.id).sort();
+      } finally {
+        await ctx.abort();
+      }
+    };
+
+    it("the whole server: with a ready index it answers at once and the embedding provider gets no text; with none it builds one", async () => {
+      await seed();
+      const { cfg, kf, clock } = { cfg: e.k.db.cfg, kf: e.k.kf, clock: e.k.clock };
+      const env = {
+        WITAN_PUBLIC_BASE_URL: "http://localhost:3000",
+        DATABASE_URL: cfg.databaseUrl,
+        WITAN_KEYRING_DATABASE_URL: cfg.keyringDatabaseUrl,
+        WITAN_KEK_FILE: kf.path,
+        WITAN_APP_DB_PASSWORD: APP_TEST_PASSWORD,
+        WITAN_INDEXER_DB_PASSWORD: INDEXER_TEST_PASSWORD,
+        PORT: "0",
+      };
+      for (const [rebuilds, calls] of [[1, 1], [0, 0]] as const) {
+        await e.kr.query("delete from key_log where event = 'rebuild_start'");
+        const embedder = new FakeEmbedder();
+        const srv = await createServer(env, clock, { log: () => undefined, embedder });
+        try {
+          if (rebuilds === 0) expect(await srv.projection?.healthy()).toBe(true); // at once: nothing waited for
+          await srv.projection?.idle();
+          expect(await srv.projection?.ready()).toBe(true);
+          expect(embedder.calls).toBe(calls);
+          expect(await keyLog("rebuild_start")).toHaveLength(rebuilds);
+        } finally {
+          await srv.app.close();
+          await srv.pool.end();
+        }
+      }
+    });
+
+    it.each([
+      ["a rebuild that stopped half way", "delete from search.state"],
+      ["another model", "update search.state set model_id = 'another-model#words-2'"],
+      ["another form of the index", "update search.state set model_id = 'fake-embed-1#words-1'"],
+    ])("after %s: one rebuild, by itself", async (_name, sql) => {
+      const ids = await seed();
+      await e.projection.rebuild();
+      await e.k.db.pool.query(sql);
+      await e.kr.query("delete from key_log where event = 'rebuild_start'");
+      const { p, embedder } = server();
+      await p.start();
+      await p.idle();
+      expect(await p.healthy()).toBe(true);
+      expect(embedder.calls).toBe(1);
+      expect(await keyLog("rebuild_start")).toHaveLength(1);
+      expect(await indexed()).toEqual(Object.values(ids).sort());
+    });
+
+    it("a version that lost its row (a restore of one database, a row removed by hand) is found: search is unavailable until the rebuild has it back", async () => {
+      const ids = await seed();
+      await e.projection.rebuild();
+      await e.k.db.pool.query("delete from search.entries where version_id = $1", [ids.fin]);
+      const { p } = server();
+      await p.start();
+      expect(await p.healthy()).toBe(false);
+      await p.idle();
+      expect(await p.healthy()).toBe(true);
+      expect(await indexed()).toEqual(Object.values(ids).sort());
+    });
+
+    it("a version that did not open and still does not is reported again and starts no rebuild; once it opens, it is indexed", async () => {
+      const ids = await seed();
+      const flip = () => e.k.db.pool.query("update item_versions set body = set_byte(body, length(body) - 1, get_byte(body, length(body) - 1) # 1) where id = $1", [ids.fin]);
+      await flip();
+      await e.projection.rebuild();
+      expect(await alertCount("item_auth_failed")).toBe(1);
+      const damaged = server();
+      await damaged.p.start();
+      expect(await damaged.p.healthy()).toBe(true);
+      expect(damaged.embedder.calls).toBe(0);
+      expect(await alertCount("item_auth_failed")).toBe(2);
+      await flip();
+      const repaired = server();
+      await repaired.p.start();
+      await repaired.p.idle();
+      expect(await indexed()).toEqual(Object.values(ids).sort());
+    });
+
+    it("rows left behind by a version that was replaced, withdrawn or removed are never found, and the start deletes them without a rebuild", async () => {
+      const ids = await seed();
+      const more = {
+        superseded: await e.put({ scope: e.w.scopes.org, kind: "org", writer: e.w.carol, title: "car old", content: "x" }),
+        withheld: await e.put({ scope: e.w.scopes.org, kind: "org", writer: e.w.carol, title: "car held", content: "x" }),
+        moved: await e.put({ scope: e.w.scopes.org, kind: "org", writer: e.w.carol, title: "car moved", content: "x" }),
+      };
+      await e.projection.rebuild();
+      const o = e.k.db.pool;
+      await o.query("update item_versions set status = 'superseded' where id = $1", [more.superseded]);
+      await o.query("update item_versions set status = 'withheld' where id = $1", [more.withheld]);
+      await o.query("update item_versions set scope_id = $2, scope_kind = 'group' where id = $1", [more.moved, e.w.scopes.fin]);
+      await o.query("insert into search.entries select 'iv_gone', tsv, embedding from search.entries where version_id = $1", [ids.org]);
+      // The query reads status and scope from the item store, so no row left behind is found, before any start. Bob is not in finance.
+      expect(await found(e.w.bob)).toEqual([ids.org]);
+      expect(await found(e.w.alice)).toEqual([ids.org, ids.fin, ids.note, more.moved].sort());
+      const { p, embedder } = server();
+      await p.start();
+      expect(await p.healthy()).toBe(true);
+      expect(embedder.calls).toBe(0);
+      expect(await indexed()).toEqual([ids.org, ids.fin, ids.note, more.moved].sort());
+    });
+
+    it("a check that cannot be made leaves search unavailable, and the next request makes it again", async () => {
+      await seed();
+      await e.projection.rebuild();
+      const { p, embedder } = server();
+      await e.k.db.pool.query("revoke execute on function search.indexable_count() from witan_indexer");
+      try {
+        await p.start();
+        expect(await p.healthy()).toBe(false);
+      } finally {
+        await e.k.db.pool.query("grant execute on function search.indexable_count() to witan_indexer");
+      }
+      await p.idle();
+      await p.healthy();
+      await p.idle();
+      expect(await p.healthy()).toBe(true);
+      expect(embedder.calls).toBe(0);
+    });
+
+    it("a check in which the indexer's policy hides the versions is not taken for a complete index", async () => {
+      await seed();
+      await e.projection.rebuild();
+      const { p } = server();
+      await e.k.db.pool.query("alter policy item_versions_indexer_select on item_versions using (false)");
+      try {
+        await p.start();
+        await p.idle();
+        expect(await p.healthy()).toBe(false);
+      } finally {
+        await p.idle();
+        await e.k.db.pool.query("alter policy item_versions_indexer_select on item_versions using (true)");
+      }
+    });
+
+    it("an embedding model that cannot run leaves the index as it is", async () => {
+      await seed();
+      await e.projection.rebuild();
+      const before = await builtAt();
+      const { p, embedder } = server();
+      embedder.modelId = "not-loaded";
+      embedder.down = true;
+      await p.start();
+      await p.idle();
+      expect(await p.healthy()).toBe(false);
+      await p.idle();
+      expect(await builtAt()).toBe(before);
+      expect(await indexed()).toHaveLength(3);
+      // Nor does a rebuild that is asked for empty it.
+      await expect(p.rebuild()).rejects.toThrow("the embedder is not ready");
+      expect(await builtAt()).toBe(before);
+    });
+
+    it("a start whose model is not loaded has checked nothing: once the model runs, the check is made before a search is answered", async () => {
+      const ids = await seed();
+      await e.projection.rebuild();
+      await e.k.db.pool.query("delete from search.entries where version_id = $1", [ids.fin]);
+      const { p, embedder } = server();
+      const { modelId } = embedder;
+      embedder.modelId = "not-loaded";
+      embedder.down = true;
+      await p.start();
+      embedder.modelId = modelId;
+      embedder.down = false;
+      expect(await p.healthy()).toBe(false);
+      await p.idle();
+      expect(await indexed()).toEqual(Object.values(ids).sort());
+    });
+
+    it("two servers that start on an index that is not ready build it once between them", async () => {
+      const ids = await seed();
+      const [a, b] = [server(), server()];
+      await Promise.all([a.p.start(), b.p.start()]);
+      await Promise.all([a.p.idle(), b.p.idle()]);
+      expect(await keyLog("rebuild_start")).toHaveLength(1);
+      expect(a.embedder.calls + b.embedder.calls).toBe(1);
+      expect(await a.p.healthy()).toBe(true);
+      expect(await b.p.healthy()).toBe(true);
+      expect(await indexed()).toEqual(Object.values(ids).sort());
+    });
+
+    it("a server that gets its turn just after another one finished keeps the new index and sends no text", async () => {
+      await seed();
+      const first = server();
+      const real = e.k.db.indexer;
+      // Found not ready, and then the other server builds the whole index before this one asks for the lock.
+      const late = server({
+        query: real.query.bind(real),
+        connect: async () => {
+          await first.p.rebuild();
+          return real.connect();
+        },
+      } as unknown as Pool);
+      await late.p.start();
+      await late.p.idle();
+      expect(first.embedder.calls).toBe(1);
+      expect(late.embedder.calls).toBe(0);
+      expect(await keyLog("rebuild_start")).toHaveLength(1);
+      expect(await isReady()).toBe(true);
+    });
+
+    it("a build that loses the lock on its way is not marked ready", async () => {
+      await seed();
+      const { p, embedder } = server();
+      const embed = embedder.embed.bind(embedder);
+      let ended = 0;
+      embedder.embed = async (texts) => {
+        ended = (await e.k.db.pool.query("select pg_terminate_backend(pid) from pg_locks where locktype = 'advisory' and objid = 7340203 and granted")).rowCount ?? 0;
+        return embed(texts);
+      };
+      await expect(p.rebuild()).rejects.toThrow();
+      expect(ended).toBe(1);
+      expect(await isReady()).toBe(false);
+      embedder.embed = embed;
+      expect((await p.rebuild()).ready).toBe(true);
+    });
   });
 
   it("the rebuild roles have exactly their listed grants", async () => {

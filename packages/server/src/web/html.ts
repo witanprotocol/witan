@@ -127,26 +127,38 @@ export const chosen = (shown: Html): Html => html`<bdi class="chosen">${shown}</
 
 /** The name an agent chose for itself, behind the server's label in a block of its own, last, with no quote characters (#93). Every page that shows such a name uses it. */
 export const CHOSEN_MARK = "Name chosen by the agent";
-export const nameBlock = (shown: Html): Html => html`<dl class="agent-name"><dt>${CHOSEN_MARK}</dt><dd>${chosen(shown)}</dd></dl>`;
+/** The same on the Brain pages, which say "AI app" wherever another page says "agent". */
+export const CHOSEN_MARK_APP = "Name chosen by the app";
+export const nameBlock = (shown: Html, mark = CHOSEN_MARK): Html => html`<dl class="agent-name"><dt>${mark}</dt><dd>${chosen(shown)}</dd></dl>`;
 
 // --- Links an agent supplied -----------------------------------------------------------------------------------------------------------------
 
 /**
  * A link whose address an agent or a client supplied. Only `https:` and `http:` become a link, with `rel="noopener noreferrer"` and the exact address
  * shown as text beside it; anything else (`javascript:`, `data:`, `vbscript:`, a relative address, an address with a control or space character)
- * is shown as text only. The href is the parsed, normalised address, never the original string.
+ * is shown as text only, and so is an address on this server (`own`), with words that say so. The href is the parsed, normalised address, never the original string.
  */
-export function externalLink(uri: string): Html {
-  let u: URL | null = null;
-  // A control or space character anywhere means the address is not one a person typed: no link, and the parser's silent stripping is never relied on.
-  if (![...uri].some((ch) => (ch.codePointAt(0) as number) <= 0x20 || ((ch.codePointAt(0) as number) >= 0x7f && (ch.codePointAt(0) as number) <= 0x9f))) {
-    try {
-      u = new URL(uri);
-    } catch {
-      u = null;
-    }
-  }
+export function externalLink(uri: string, own: URL): Html {
+  const href = externalHref(uri);
   const shown = text(uri);
-  if (u && (u.protocol === "https:" || u.protocol === "http:")) return html`<a href="${u.href}" rel="noopener noreferrer">${shown}</a>`;
-  return html`<span class="muted">${shown}</span>`;
+  if (href !== null && isOwnAddress(href, own)) return html`<span class="muted">${shown}</span> (${OWN_ADDRESS})`;
+  return href !== null ? html`<a href="${href}" rel="noopener noreferrer">${shown}</a>` : html`<span class="muted">${shown}</span>`;
+}
+
+/** Whether a parsed address leads to this server. A link to it would be followed as one of the server's own (REQ-BRAIN-009 item 2), whatever the page says of it. */
+export const isOwnAddress = (href: string, own: URL): boolean => hostOf(new URL(href)) === hostOf(own);
+/** The host alone: another port or a dot after the name still leads to the same machine. */
+const hostOf = (u: URL): string => u.hostname.replace(/\.$/, "");
+export const OWN_ADDRESS = "an address on this server";
+
+/** The parsed, normalised address when it may be a link by the rule of `externalLink`, else null. */
+export function externalHref(uri: string): string | null {
+  // A control or space character anywhere means the address is not one a person typed: no link, and the parser's silent stripping is never relied on.
+  if ([...uri].some((ch) => (ch.codePointAt(0) as number) <= 0x20 || ((ch.codePointAt(0) as number) >= 0x7f && (ch.codePointAt(0) as number) <= 0x9f))) return null;
+  try {
+    const u = new URL(uri);
+    return u.protocol === "https:" || u.protocol === "http:" ? u.href : null;
+  } catch {
+    return null;
+  }
 }

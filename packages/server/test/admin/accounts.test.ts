@@ -13,10 +13,12 @@ import {
   enableAccount,
   listPage,
   reenableAccountPassword,
+  removeDisplayName,
   resetAccount,
   revokeAccountSessions,
   saveRoles,
   searchAccounts,
+  setDisplayName,
   type AccountServiceDeps,
 } from "../../src/admin/accounts.js";
 import type { AccountActionKind, AdminActor, FormToken, ScopeId } from "../../src/admin/api.js";
@@ -112,9 +114,9 @@ describe("the accounts section", () => {
       expect(detail?.account).toMatchObject({ readable: true, handle: h, admin: false, status: "enabled", awaitingSetup: false, factors: { totp: 1, passkey: 0 }, passwordDisabled: false });
       const json = JSON.stringify(detail);
       for (const word of ["passwordLong", "Long", "email", "addedAt", "recovery", "lastSignIn", "secret"]) expect(json).not.toContain(word);
-      expect(Object.keys(detail?.forms ?? {}).sort()).toEqual(["account.disable", "account.reset", "account.roles", "account.sessions_revoke"]);
+      expect(Object.keys(detail?.forms ?? {}).sort()).toEqual(["account.disable", "account.display_name", "account.reset", "account.roles", "account.sessions_revoke"]);
       // The actor's own account offers no reset and no disable.
-      expect(Object.keys((await accountDetail(d, actor, actor.handle))?.forms ?? {}).sort()).toEqual(["account.roles", "account.sessions_revoke"]);
+      expect(Object.keys((await accountDetail(d, actor, actor.handle))?.forms ?? {}).sort()).toEqual(["account.display_name", "account.roles", "account.sessions_revoke"]);
     });
 
     it("a rising failure count is shown from 10 and not below (REQ-ADM-012)", async () => {
@@ -239,14 +241,116 @@ describe("the accounts section", () => {
       const h = made.kind === "done" && made.value ? made.value.handle : ("" as PersonHandle);
       const detail = await accountDetail(d, actor, h);
       expect(detail?.setup).toMatchObject({ code: "live" });
-      expect(Object.keys(detail?.forms ?? {}).sort()).toEqual(["account.disable", "account.setup_code", "account.setup_code_cancel"]);
+      expect(Object.keys(detail?.forms ?? {}).sort()).toEqual(["account.disable", "account.display_name", "account.setup_code", "account.setup_code_cancel"]);
       const roles = await issueForm(w.k.db.app, actor.pageSessionId, "account.roles", h, {});
       expect(await saveRoles(d, actor, roles, h, { admin: true, stewardOf: [] })).toEqual({ kind: "refused", reason: "role_before_setup" });
       const reset = await issueForm(w.k.db.app, actor.pageSessionId, "account.reset", h, {});
       expect(await resetAccount(d, actor, reset, h, { reason: "other", tick: true })).toEqual({ kind: "stale", why: "changed" });
-      // Turned off while waiting: only turning it back on is offered, no setup code (Quinn Q3).
+      // Turned off while waiting: turning it back on and the display name are offered, no setup code (Quinn Q3).
       expect(await disableAccount(d, actor, detail?.forms["account.disable"] as FormToken, h)).toMatchObject({ kind: "done" });
-      expect(Object.keys((await accountDetail(d, actor, h))?.forms ?? {})).toEqual(["account.enable"]);
+      expect(Object.keys((await accountDetail(d, actor, h))?.forms ?? {}).sort()).toEqual(["account.display_name", "account.enable"]);
+    });
+
+    // REQ-PRIN-026 items 2, 3 and 5, #107.
+    describe("the name shown to colleagues", () => {
+      const nameOf = async (h: PersonHandle) => {
+        const o = await w.store.openRecord(h);
+        return o.kind === "ok" ? o.record.displayName : o.kind;
+      };
+      const changes = async (h: string) =>
+        (await pool().query<{ change: string; refs: unknown }>("select attrs->>'change' as change, refs from audit_records where action = 'account.display_name' and refs::text like '%' || $1 || '%' order by seq", [h])).rows.map((r) => r.change);
+      const set = async (actor: AdminActor, h: PersonHandle, name: string) => setDisplayName(d, actor, await formFor(actor, h, "account.display_name"), h, { name });
+
+      it("is set, changed and removed by an admin, each recorded without the name; the same name again and a refused one change nothing", async () => {
+        const actor = await newAdmin();
+        const h = await w.mkUser(uniq("disp"));
+        const [first, second] = [uniq("Carol "), uniq("Caroline ")];
+        const saved = { kind: "done", line: "display_name_saved" };
+        expect(await set(actor, h, ` ${first}\u200b `)).toEqual(saved);
+        expect(await nameOf(h)).toBe(first);
+        expect((await accountDetail(d, actor, h))?.account).toMatchObject({ displayName: first });
+        const at = async () => (await w.store.openRecord(h)) as { record: PersonRecord };
+        const { generation } = (await at()).record;
+        expect(await set(actor, h, first)).toEqual(saved);
+        for (const [bad, key] of [["", "name_empty"], ["\u200e  ", "name_empty"], ["x".repeat(201), "name_too_long"]] as const) {
+          expect(await set(actor, h, bad)).toEqual({ kind: "invalid", fields: { display_name: key }, input: { display_name: bad } });
+        }
+        expect((await at()).record.generation).toBe(generation);
+        expect(await set(actor, h, second)).toEqual(saved);
+        const remove = await formFor(actor, h, "account.display_name");
+        expect(await removeDisplayName(d, actor, remove, h)).toEqual({ kind: "done", line: "display_name_removed" });
+        expect("displayName" in (await at()).record).toBe(false);
+        expect(await changes(h)).toEqual(["set", "changed", "removed"]);
+        const dump = (await pool().query<{ t: string }>("select (select coalesce(string_agg(a::text, ''), '') from audit_records a) || (select coalesce(string_agg(n::text, ''), '') from notices n) || (select coalesce(string_agg(f::text, ''), '') from admin_forms f) as t")).rows[0]?.t ?? "";
+        for (const n of [first, second]) {
+          expect(dump).not.toContain(n);
+          expect(w.logs.join("\n")).not.toContain(n);
+          // It is never a sign-in name (item 1).
+          expect((await w.browser().signin(n, PASSWORD)).statusCode).toBe(401);
+        }
+      });
+
+      it("needs a fresh sign-in, which keeps the entry; a form older than the record is stale; an unreadable record refuses", async () => {
+        const slow = await newAdmin({ fresh: false });
+        const h = await w.mkUser(uniq("slow"));
+        const drafts = new DraftStore(w.clock);
+        const up = await setDisplayName({ ...d, drafts }, slow, await formFor(slow, h, "account.display_name"), h, { name: "Carol" });
+        expect(up.kind).toBe("stepup");
+        expect(drafts.get(slow.pageSessionId, up.kind === "stepup" ? up.draftKey : "")?.input).toEqual({ display_name: "Carol" });
+        expect((await removeDisplayName(d, slow, await formFor(slow, h, "account.display_name"), h)).kind).toBe("stepup");
+        const actor = await newAdmin();
+        const old = await formFor(actor, h, "account.display_name");
+        const one = uniq("One ");
+        expect((await set(actor, h, one)).kind).toBe("done");
+        expect(await setDisplayName(d, actor, old, h, { name: "Two" })).toEqual({ kind: "stale", why: "changed" });
+        expect(await nameOf(h)).toBe(one);
+        await pool().query("update account_records set sealed = set_byte(sealed, length(sealed) / 2, get_byte(sealed, length(sealed) / 2) # 1) where person_handle = $1", [h]);
+        expect((await accountDetail(d, actor, h))?.forms).not.toHaveProperty("account.display_name");
+        const crafted = await issueForm(w.k.db.app, actor.pageSessionId, "account.display_name", h, {});
+        expect(await setDisplayName(d, actor, crafted, h, { name: "Two" })).toEqual({ kind: "refused", reason: "not_readable" });
+        expect(await changes(h)).toEqual(["set"]);
+      });
+
+      it("a name another account shows is asked about once, spaces, invisible characters and capitals ignored, and then saved", async () => {
+        const actor = await newAdmin();
+        const [ann, other] = [await w.mkUser(uniq("ann")), await w.mkUser(uniq("other"))];
+        const name = uniq("Ann ");
+        expect((await set(actor, ann, name)).kind).toBe("done");
+        const nameOfAnn = (await w.store.openRecord(ann)) as { record: PersonRecord };
+        const clash = { ownSignIn: false, others: { count: 1, first: nameOfAnn.record.name } };
+        for (const same of [`${name} `, `\u200b${name.toUpperCase()}`, name.replace(" ", "  "), name.replace(" ", ""), name.replace(" ", "\u2028")]) {
+          const asked = await set(actor, other, same);
+          expect(asked).toMatchObject({ kind: "confirm", warning: "display_name_shared", clash });
+          expect(await nameOf(other)).toBeUndefined();
+        }
+        const asked = await set(actor, other, name);
+        expect(await setDisplayName(d, actor, (asked as { token: FormToken }).token, other, { name })).toEqual({ kind: "done", line: "display_name_saved" });
+        expect(await nameOf(other)).toBe(name);
+        // The name it already has is not asked about again (Remy N1).
+        expect(await set(actor, other, `${name} `)).toEqual({ kind: "done", line: "display_name_saved" });
+        expect(await changes(other)).toEqual(["set"]);
+        // The account's own name is not another account's.
+        expect((await set(actor, ann, `${name}a`)).kind).toBe("done");
+        expect((await set(actor, ann, `${name}A`)).kind).toBe("done");
+      });
+
+      it("a name that is a sign-in name, one's own or another's, is asked about once with every reason, and then saved (decision #386)", async () => {
+        const actor = await newAdmin();
+        const [own, bobs] = [uniq("own"), uniq("bob")];
+        const [h, bob, x, y] = [await w.mkUser(own), await w.mkUser(bobs), await w.mkUser(uniq("x")), await w.mkUser(uniq("y"))];
+        const once = async (who: PersonHandle, name: string, clash: unknown) => {
+          const asked = await set(actor, who, name);
+          expect(asked).toEqual({ kind: "confirm", warning: "display_name_shared", clash, token: expect.any(String), draftKey: expect.any(String) });
+          expect(await setDisplayName(d, actor, (asked as { token: FormToken }).token, who, { name })).toEqual({ kind: "done", line: "display_name_saved" });
+        };
+        await once(h, own.toUpperCase(), { ownSignIn: true });
+        await once(x, bobs, { ownSignIn: false, signInOf: bobs });
+        const first = ((await w.store.openRecord(x)) as { record: PersonRecord }).record.name;
+        await once(y, bobs, { ownSignIn: false, signInOf: bobs, others: { count: 1, first } });
+        await once(bob, bobs, { ownSignIn: true, others: { count: 2, first: expect.any(String) } });
+        // Spaces inside a name do not count against a sign-in name: "Alice Smith" for the account `alicesmith` is not asked about.
+        expect((await set(actor, h, `${own.slice(0, 2)} ${own.slice(2)}`)).kind).toBe("done");
+      });
     });
 
     it("a reset needs a reason from the list and the tick, is `stale` after the holder bound a new factor, and otherwise removes every factor", async () => {

@@ -14,8 +14,11 @@ type Db = Pick<Pool | PoolClient, "query">;
 export interface ReadEntry {
   versionId: string;
   recordedScopeId: string;
-  /** `request`: a proposal shown while its declassification is open, or a source of it (REQ-SEC-070 item 5). Counts as a read; never shown as a source. */
-  kind?: "read" | "request";
+  /**
+   * `request`: a proposal shown while its declassification is open, or a source of it (REQ-SEC-070 item 5). Counts as a read; never shown as a source.
+   * `listed`: only the title was shown (REQ-SEC-084). It is no read: a later version keeps its scope alone (`items/listed.ts`).
+   */
+  kind?: "read" | "request" | "listed";
   /** A source that was removed already when the page was made: nothing of it is shown, and an erase of it has nothing left to wait for. */
   removed?: boolean;
 }
@@ -48,14 +51,14 @@ export async function record(db: Db, person: string, entries: readonly ReadEntry
 /**
  * The versions returned to this person within W (the database clock and the setting row, never an argument): each version read, with the scope it was
  * recorded against the last time, and besides it every scope a version was recorded under with the kind `request`. Through any agent: the log is keyed by the
- * person (REQ-SEC-035). An unknown kind counts as `read` (REQ-SEC-070 items 1 and 5).
+ * person (REQ-SEC-035). An unknown kind counts as `read` (REQ-SEC-070 items 1 and 5); a `listed` entry is left out and takes no part (REQ-SEC-084 item 2).
  */
-export async function recentReads(db: Db, person: string): Promise<Array<Required<Omit<ReadEntry, "removed">>>> {
+export async function recentReads(db: Db, person: string): Promise<Array<{ versionId: string; recordedScopeId: string; kind: "read" | "request" }>> {
   const { rows } = await db.query<{ version_id: string; recorded_scope_id: string; request: boolean }>(
     `with recent as materialized (
        select e.version_id, e.recorded_scope_id, e.read_at, e.kind = 'request' as request
          from readlog.entries e, read_log_state s
-        where e.person_handle = $1 and e.read_at > now() - make_interval(secs => s.window_seconds)
+        where e.person_handle = $1 and e.kind <> 'listed' and e.read_at > now() - make_interval(secs => s.window_seconds)
      )
      (select distinct on (version_id) version_id, recorded_scope_id, request from recent where not request order by version_id, read_at desc)
      union all
@@ -63,6 +66,16 @@ export async function recentReads(db: Db, person: string): Promise<Array<Require
     [person],
   );
   return rows.map((r) => ({ versionId: r.version_id, recordedScopeId: r.recorded_scope_id, kind: r.request ? "request" : "read" }));
+}
+
+/** The versions of which this person saw the title alone within W, with every scope each was recorded under (REQ-SEC-084 item 3 (a)). */
+export async function recentListed(db: Db, person: string): Promise<Array<{ versionId: string; recordedScopeId: string }>> {
+  const { rows } = await db.query<{ version_id: string; recorded_scope_id: string }>(
+    `select distinct e.version_id, e.recorded_scope_id from readlog.entries e, read_log_state s
+      where e.person_handle = $1 and e.kind = 'listed' and e.read_at > now() - make_interval(secs => s.window_seconds)`,
+    [person],
+  );
+  return rows.map((r) => ({ versionId: r.version_id, recordedScopeId: r.recorded_scope_id }));
 }
 
 /** The server runs both every 15 minutes: an entry then leaves the storage files at most 45 minutes after it passes W. */

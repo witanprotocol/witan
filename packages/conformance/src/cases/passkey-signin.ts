@@ -19,6 +19,7 @@ import { uniq } from "./approval-support.js";
 import { auditReader } from "./audit-read.js";
 import { fixtureSanity } from "./leak.js";
 import { answer, strangerAuthenticator } from "./passkey-support.js";
+import { lateAlerts } from "./support.js";
 import type { World } from "./world.js";
 
 const pwOf = (u: string): string => `${u}-conformance-pw`;
@@ -206,7 +207,7 @@ export function passkeySignInCases(w: World): void {
         expect(await acc.signedIn(r.browser), `${label}: no session`).toBe(false);
         expect(answer(r), `${label}: the response equals the response for an unknown credential`).toBe(unknown);
       }
-      expect(await alerts(), "no content-free integrity alert is raised").toBe(alertsBefore);
+      expect(await lateAlerts(alerts), "no content-free integrity alert is raised").toBe(alertsBefore);
       expect((await acc.signInWithPasskey({ as: "frank", bend: frank() })).signedIn, "control: frank's own handle signs him in").toBe(true);
     });
 
