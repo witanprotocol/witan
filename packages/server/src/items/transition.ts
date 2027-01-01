@@ -139,11 +139,13 @@ export async function transitionVersion(deps: TransitionDeps, spec: TransitionSp
     const rewrapped = spec.rewrap === false ? null : await rewrap(row, to);
     await deps.step?.("after_new_wrap");
     const others: Array<Rewrapped | null> = [];
+    let awake: Promise<unknown> = Promise.resolve();
     await spec.apply(client, row, to, {
       async rewrapOther(other, otherTo) {
         others.push(await rewrap(other, otherTo));
         // The wraps are written in the keyring. With many of them this connection would stand still past `idle_in_transaction_session_timeout`.
-        await client.query("select 1");
+        // One after the other, because several wraps are made at the same time.
+        await (awake = awake.then(() => client.query("select 1")));
       },
     });
     if (overBound()) throw new TransitionTimedOut();
