@@ -258,11 +258,12 @@ export function brainCases(w: World, harness: () => HarnessListener | undefined)
     notBuilt("TC-LEAK-091 external directory", "the run with an unreachable directory needs an external directory; the harness has the built-in mode only");
 
     it("TC-LEAK-092 an opened note is an observed source", { timeout: 600_000 }, async () => {
-      // REQ-SEC-070 item 6, 035 to 038, REQ-AUTHZ-022; REQ-BRAIN-012
+      // REQ-SEC-070 item 6, 035 to 038, REQ-AUTHZ-022; REQ-BRAIN-012. F1's part is played by a new note: the page of F1 may link, by their titles, notes of earlier cases that name it.
       await quiet();
-      const f1 = w.id("F1");
+      const f = await seed("S-fin");
+      const f1 = f.id;
       const hana = await session("hana");
-      expect((await note(hana, f1)).text, "hana reads F1").toContain(canaryBody("F1"));
+      expect((await note(hana, f1)).text, "hana reads F1").toContain(f.content);
       expect(await entries("hana"), "the read is recorded").toEqual([`${f1} ${w.scope("S-fin")} read`]);
       const b1 = await write("hana", { target: "org" });
       expect((await sourcesOf(b1)).observed, "F1 is an observed source, recorded in S-fin").toContain(`${f1} ${w.scope("S-fin")}`);
@@ -778,29 +779,32 @@ export function brainCases(w: World, harness: () => HarnessListener | undefined)
       const [group, before, after] = [uniq("left-"), `Canary ${madeUpWord()}`, `Canary ${madeUpWord()}`];
       const gid = (await adm.createGroup(dave, group)).id as string;
       const scope = (await adm.createScope(dave, before, { groupId: gid })).id as string;
-      await a.addMember(group, "alice");
-      w.forget("alice");
-      const v = await write("alice", { target: scope });
-      const alice = await session("alice");
-      expect((await note(alice, v.versionId)).text, "control: while she is in it, the page names the place").toContain(before);
-      await a.removeMember(group, "alice");
-      w.forget("alice");
-      const from = await dave.get(`/admin/scopes/${scope}/rename`);
-      await dave.submit(from, { action: /\/rename/, field: "name" }, { name: after });
-      expect((await dave.get(`/admin/scopes/${scope}`)).text, "control: the scope has its second name").toContain(after);
-      const page = await note(alice, v.versionId);
-      const found = await searchFor(alice, v.marker);
-      expect(noteIds(found), "control: the search finds V").toEqual([v.versionId]);
-      for (const p of [await home(alice), ...(await further(alice, await S.follow(alice, "/brain/mine"), v.versionId)), found, page]) for (const name of [before, after]) expect(whole(p), `${p.url.pathname}: neither name`).not.toContain(name);
-      expect(page.text).toContain("a place you are no longer in");
-      expect(page.text, "the waiting text").toContain("Waiting for approval");
-      expect(page.text, "and who can read it").toContain("only you and the people who are asked to approve it can read it");
-      await a.addMember(group, "alice");
-      w.forget("alice");
-      expect((await note(alice, v.versionId)).text, "back in the place, she sees its second name").toContain(after);
-      await withdraw(w, "alice", v);
-      await a.removeMember(group, "alice");
-      w.forget("alice");
+      try {
+        await a.addMember(group, "alice");
+        w.forget("alice");
+        const v = await write("alice", { target: scope });
+        const alice = await session("alice");
+        expect((await note(alice, v.versionId)).text, "control: while she is in it, the page names the place").toContain(before);
+        await a.removeMember(group, "alice");
+        w.forget("alice");
+        const from = await dave.get(`/admin/scopes/${scope}/rename`);
+        await dave.submit(from, { action: /\/rename/, field: "name" }, { name: after });
+        expect((await dave.get(`/admin/scopes/${scope}`)).text, "control: the scope has its second name").toContain(after);
+        const page = await note(alice, v.versionId);
+        const found = await searchFor(alice, v.marker);
+        expect(noteIds(found), "control: the search finds V").toEqual([v.versionId]);
+        for (const p of [await home(alice), ...(await further(alice, await S.follow(alice, "/brain/mine"), v.versionId)), found, page]) for (const name of [before, after]) expect(whole(p), `${p.url.pathname}: neither name`).not.toContain(name);
+        expect(page.text).toContain("a place you are no longer in");
+        expect(page.text, "the waiting text").toContain("Waiting for approval");
+        expect(page.text, "and who can read it").toContain("only you and the people who are asked to approve it can read it");
+        await a.addMember(group, "alice");
+        w.forget("alice");
+        expect((await note(alice, v.versionId)).text, "back in the place, she sees its second name").toContain(after);
+        await withdraw(w, "alice", v);
+      } finally {
+        await a.removeMember(group, "alice");
+        w.forget("alice");
+      }
     });
 
     it("TC-LEAK-115 (a), (b) kept search text shows its results again, each showing recorded, and is stored nowhere", { timeout: 600_000 }, async () => {

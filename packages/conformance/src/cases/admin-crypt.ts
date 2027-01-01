@@ -380,8 +380,10 @@ export function adminCryptCases(w: World): void {
       await D.stopped();
       await setName(flipped);
       await D.started();
+      let twin: string | undefined;
       try {
         const made = await adm.createGroup(await S.fresh("dave"), "G-sales");
+        twin = made.id;
         expect(made.id, `a group named G-sales is created (${made.out.text.slice(0, 160)})`).toBeDefined();
         const page = await (await S.fresh("dave")).get(ADMIN_PATH.groups);
         expect(page.html, "the page lists the damaged group").toContain(gSales);
@@ -393,6 +395,12 @@ export function adminCryptCases(w: World): void {
         await D.stopped();
         await setName(original);
         await D.started();
+        // With both names readable again two groups are called G-sales, and the harness finds a group by its name: cases after this one would change the members of either.
+        if (twin !== undefined) {
+          const d = await S.fresh("dave");
+          await d.submit(await d.get(`${ADMIN_PATH.group(twin)}/delete`), { action: /\/delete$/ });
+          expect(await adm.groupIds(d), "cleanup: the second G-sales is deleted").not.toContain(twin);
+        }
       }
     });
   });
