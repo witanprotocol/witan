@@ -101,7 +101,7 @@ describe("the way back that another site's link to sign-in names is never the ap
     await w.stop();
   });
 
-  it("a signed-in person: the step-up, factors and notice pages lead to the start page too", async () => {
+  it("a signed-in person: the step-up, factors and notice pages lead to Home of the Brain pages too", async () => {
     await w.mkUser("wendy");
     const b = w.browser();
     await b.signin("wendy", PASSWORD);
@@ -110,17 +110,17 @@ describe("the way back that another site's link to sign-in names is never the ap
       expect((await b.req("GET", url, undefined, { "sec-fetch-site": "cross-site" })).body, url).not.toMatch(/(?:href|value)="\/approvals"[^>]*>(?:Cancel|Skip)|name="return_to" value="\/approvals"/);
       expect((await b.req("GET", url)).body, url).toMatch(/"\/approvals"/);
     }
-    expect((await b.req("GET", "/notices?return_to=/approvals", undefined, { "sec-fetch-site": "cross-site" })).headers["location"]).toBe("/");
+    expect((await b.req("GET", "/notices?return_to=/approvals", undefined, { "sec-fetch-site": "cross-site" })).headers["location"]).toBe("/brain");
     expect((await b.req("GET", "/notices?return_to=/approvals")).headers["location"]).toBe("/approvals");
   });
 
-  it("goes to the start page instead, also through a page with a way back of its own", async () => {
+  it("goes to Home of the Brain pages instead, also through a page with a way back of its own", async () => {
     const back = async (to: string, headers: Record<string, string>, path = "/signin") =>
       /name="return_to" value="([^"]*)"/.exec((await w.app.inject({ url: `${path}?return_to=${encodeURIComponent(to)}`, headers })).body)?.[1];
     const nested = (to: string) => `/notices?return_to=${encodeURIComponent(to)}`;
     for (const to of ["/approvals", "/%61pprovals", "/approvals?order=newest", nested("/approvals"), nested(nested("/approvals"))]) {
-      for (const path of ["/signin", "/signin/refused"]) expect(await back(to, { "sec-fetch-site": "cross-site" }, path), to).toBe("/");
-      expect(await back(to, {}), to).toBe("/");
+      for (const path of ["/signin", "/signin/refused"]) expect(await back(to, { "sec-fetch-site": "cross-site" }, path), to).toBe("/brain");
+      expect(await back(to, {}), to).toBe("/brain");
       for (const site of ["same-origin", "none"]) expect(await back(to, { "sec-fetch-site": site }), to).toBe(to);
     }
     for (const to of ["/approvals/x", "/declassifications", "/admin", nested("/approvals/x")]) expect(await back(to, { "sec-fetch-site": "cross-site" }), to).toBe(to);
