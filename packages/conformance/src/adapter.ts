@@ -554,9 +554,9 @@ export interface ServerAdapter {
   /**
    * TC-AUD-007: the fault points of the local operator's signing key command, which runs in its own process where the seam's faults do not reach. With the
    * deployment's administrative storage credentials: `audit_append` makes every audit record insert fail, `signing_key_change` every change of a signing key
-   * row in the keyring. The returned function removes the fault.
+   * row in the keyring, `integrity_alerts` (TC-CRYPT-023 a) every write to the alert store. The returned function removes the fault.
    */
-  operatorFault(target: "audit_append" | "signing_key_change"): Promise<() => Promise<void>>;
+  operatorFault(target: "audit_append" | "signing_key_change" | "integrity_alerts"): Promise<() => Promise<void>>;
   /**
    * TC-AUD-007 (c): runs a local operator command in the server container, holds every signing key change in the keyring, and kills the command's process
    * (SIGKILL) as soon as `stopWhen` holds (polled every 200 ms, at most 60 s); the hold is released after the kill. Answers whether the command was killed
@@ -1226,9 +1226,13 @@ export class HttpAdapter implements ServerAdapter {
       return { code: typeof x.code === "number" ? x.code : 1, stdout: x.stdout ?? "", stderr: x.stderr ?? "" };
     }
   }
-  async operatorFault(target: "audit_append" | "signing_key_change"): Promise<() => Promise<void>> {
+  async operatorFault(target: "audit_append" | "signing_key_change" | "integrity_alerts"): Promise<() => Promise<void>> {
     // A trigger that raises, made with the administrative credentials: it refuses the owner's writes as well as the serving role's.
-    const [db, table, when] = target === "audit_append" ? (["item", "audit_records", "insert"] as const) : (["keyring", "signing_keys", "update or delete"] as const);
+    const [db, table, when] = {
+      audit_append: ["item", "audit_records", "insert"],
+      signing_key_change: ["keyring", "signing_keys", "update or delete"],
+      integrity_alerts: ["item", "integrity_alerts", "insert or update"],
+    }[target] as ["item" | "keyring", string, string];
     await this.sql(db, `create function conf_operator_fault() returns trigger language plpgsql as $$ begin raise exception 'conformance fault: ${target}'; end $$;
       create trigger conf_operator_fault before ${when} on ${table} for each row execute function conf_operator_fault();`);
     return async () => void (await this.sql(db, `drop trigger if exists conf_operator_fault on ${table}; drop function if exists conf_operator_fault();`));

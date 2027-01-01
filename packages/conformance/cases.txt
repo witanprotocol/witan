@@ -461,6 +461,7 @@ TC-CRYPT-023 the read audit TC-CRYPT-023 (a) brain pages [not built yet: the Bra
 TC-CRYPT-023 the read audit TC-CRYPT-023 (a) one sealed record for each request that opened a version, read only by the local operator; a changed row is damaged; without a record nothing is given out
 TC-CRYPT-023 the read audit TC-CRYPT-023 (b) the records expire after 90 days and their period key a week later
 TC-CRYPT-023 the read audit TC-CRYPT-023 (c) [not built yet: the harness cannot load a backup into a deployment whose clock has moved 98 days plus the erasure bound; a server test covers a loaded record whose period key is gone]
+TC-CRYPT-023 the read audit TC-CRYPT-023 (d) a period key that does not open: reads go on with one alert, and the repaired key opens its record again
 TC-CRYPT-032 interrupted and concurrent transitions TC-CRYPT-032 (a) the confirm stopped at after_new_wrap by an error
 TC-CRYPT-032 interrupted and concurrent transitions TC-CRYPT-032 (a) the confirm stopped at after_new_wrap by stopping the process
 TC-CRYPT-032 interrupted and concurrent transitions TC-CRYPT-032 (b) the confirm stopped at before_old_wrap_removal by an error
@@ -550,6 +551,7 @@ TC-LEAK TC-LEAK-015 citing a hidden item as a source fails like a nonexistent on
 TC-LEAK TC-LEAK-015 supersede [not built yet: brain_supersede is not built (REQ-TOOL-001)]
 TC-LEAK TC-LEAK-016 proposing into a non-member scope fails like a nonexistent scope (propose)
 TC-LEAK TC-LEAK-016 proposing into a non-member scope fails like a nonexistent scope (remember)
+TC-LEAK TC-LEAK-017 a scope the writer has left is not named in her pending version
 TC-LEAK TC-LEAK-017 scope listing shows only member scopes
 TC-LEAK TC-LEAK-018 [not built yet: change events and subscriptions/listen are not built]
 TC-LEAK TC-LEAK-019 MCP resources are filtered like tools

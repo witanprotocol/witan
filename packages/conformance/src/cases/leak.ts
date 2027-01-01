@@ -314,6 +314,30 @@ export function leakCases(w: World): void {
       // Control: alice, a member, is given S-fin.
       expect(listed(await w.call("alice", "claude", "brain_list_scopes", { limit: 50 }))).toContain(w.scope("S-fin"));
     });
+    it("TC-LEAK-017 a scope the writer has left is not named in her pending version", async () => {
+      // REQ-ITEM-012, 013; REQ-AUTHZ-035
+      const marker = `leftscope${randomBytes(6).toString("hex")}`;
+      const made = await w.call("alice", "claude", "brain_remember", { title: marker, content: `${marker} body.`, target_scope_id: w.scope("S-fin") });
+      expect(made.isError, made.text).toBe(false);
+      const id = itemIdOf(made);
+      const target = (r: ToolResult): unknown => (r.structured as { item: { target_scope?: { id: string } } }).item.target_scope?.id;
+      await w.adapter.removeMember("G-fin", "alice");
+      try {
+        const got = await getItem(w, "alice", "claude", id);
+        expect(got.structured, got.text).toMatchObject({ item: { id, status: "pending" } });
+        expect(target(got), "no target_scope").toBeUndefined();
+        const all = await pendingList(w, "alice");
+        expect(all.ids, "control: the list holds W").toContain(id);
+        const inFin = await w.call("alice", "claude", "brain_list_pending", { scope_id: w.scope("S-fin") });
+        expectNxEq(inFin, await w.call("alice", "claude", "brain_list_pending", { scope_id: randomId() }), "the filter by S-fin");
+        const found = await search(w, "alice", "claude", marker);
+        expect(idsWithMarker(found, marker), "control: the search finds W").toContain(id);
+        for (const body of [got.captured.body, ...all.bodies, inFin.captured.body, found.captured.body]) for (const h of [w.scope("S-fin"), "S-fin"]) expect(body, `${h} appears nowhere`).not.toContain(h);
+      } finally {
+        await w.adapter.addMember("G-fin", "alice");
+      }
+      expect(target(await getItem(w, "alice", "claude", id)), "a member again: the target is named").toBe(w.scope("S-fin"));
+    });
     notBuilt("TC-LEAK-018", "change events and subscriptions/listen are not built");
 
     it("TC-LEAK-019 MCP resources are filtered like tools", async () => {
