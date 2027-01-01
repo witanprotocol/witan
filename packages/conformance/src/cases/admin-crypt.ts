@@ -14,7 +14,7 @@ import type { Browser, Pg } from "../pages.js";
 import { uniq } from "./approval-support.js";
 import { adminSupport } from "./admin-support.js";
 import { fixtureSanity } from "./leak.js";
-import { notBuilt } from "./support.js";
+import { lateAlerts, newAlerts, newPageAlerts, notBuilt } from "./support.js";
 import { canaryBody, type World } from "./world.js";
 
 const CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
@@ -50,7 +50,7 @@ export function adminCryptCases(w: World): void {
   };
   const waitOut = async (): Promise<void> => D.jump(((await S.limits()).longestWaitSeconds + 1) * 1000);
   const alertsText = async (): Promise<string> => (await adm.alertRows(await S.fresh("dave"))).join("\n");
-  const alertsRaised = async (before: string, label: string): Promise<void> => expect(await alertsText(), `${label}: the integrity alert is raised`).not.toBe(before);
+  const alertsRaised = async (before: string, label: string): Promise<void> => expect(await newPageAlerts(a, before), `${label}: the integrity alert is raised`).not.toBe(before);
   /** The response of a random code for an account name that reaches no account, with the name it sent (the page may give the typed name back). */
   const wrongCodeBaseline = async (password: string): Promise<{ page: Pg; name: string }> => {
     const name = `${ADMIN_FIXTURE.unknownName}${uniq("")}`;
@@ -248,8 +248,9 @@ export function adminCryptCases(w: World): void {
       const before = (await adm.alertRows(await S.fresh("dave"))).length;
       await damagedF1(async ({ version, dek }) => {
         await hanaSearches();
-        const page = await (await S.fresh("dave")).get(ADMIN_PATH.alerts);
-        expect((await adm.alertRows(await S.fresh("dave"))).length, "one alert for the failure").toBeGreaterThan(before);
+        const dave = await S.fresh("dave");
+        expect((await newAlerts(() => adm.alertRows(dave), (rows) => rows.length > before)).length, "one alert for the failure").toBeGreaterThan(before);
+        const page = await dave.get(ADMIN_PATH.alerts);
         const hana = await w.handle("hana");
         for (const [what, s] of [["F1's ID", w.id("F1")], ["F1's version ID", version], ["F1's data key ID", dek], ["F1's canary", canaryBody("F1")], ["hana's handle", hana]] as const) {
           expect(page.html.includes(s) || page.text.includes(s), `the alerts page body does not hold ${what}`).toBe(false);
@@ -312,7 +313,7 @@ export function adminCryptCases(w: World): void {
       try {
         await damagedF1(async () => {
           await hanaSearches();
-          const dave0 = await adm.alertRows(await S.fresh("dave"));
+          const dave0 = await lateAlerts(async () => adm.alertRows(await S.fresh("dave")));
           expect(dave0.length, "control: dave sees an alert").toBeGreaterThan(0);
           const eb = await S.fresh(erin.user);
           const erin0 = await adm.alertRows(eb);

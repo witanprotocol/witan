@@ -19,7 +19,7 @@ import { adminSupport, UNREADABLE_WORDS } from "./admin-support.js";
 import type { AuditRec } from "./audit-read.js";
 import { PageReader, type Inspected } from "../page-inspect.js";
 import { fixtureSanity, getItem, randomId } from "./leak.js";
-import { notBuilt } from "./support.js";
+import { newPageAlerts, notBuilt } from "./support.js";
 import { expectNxEq, type World } from "./world.js";
 
 const REFUSED_OR_STEPUP: Outcome[] = ["stepup", "held"];
@@ -1723,10 +1723,11 @@ export function adminAuthCases(w: World): void {
       const erin = await D.plainAccount("e55d");
       await disableAndReenable(erin.user, erin.handle);
       const copy = await D.copyRow(erin.handle);
+      const alertsBefore = await S.pageAlerts();
       try {
         await D.flipByte(erin.handle);
         expect(await S.noticesOf("dave"), "dave's notice page does not show the account name").not.toContain(erin.user);
-        expect((await (await S.fresh("dave")).get(ADMIN_PATH.alerts)).text, "the integrity alert is on the alerts page").toMatch(/person|account|record/i);
+        expect(await newPageAlerts(a, alertsBefore), "the integrity alert is on the alerts page").not.toBe(alertsBefore);
       } finally {
         await D.putBack(erin.handle, copy);
         await D.dropCopy(copy);

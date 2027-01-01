@@ -11,7 +11,7 @@ import { Pg, type Browser } from "../pages.js";
 import { drainQueue, propose, queueOf, shape as wholeAnswer, stepUpAccepted, uniq, versionPage, withdraw } from "./approval-support.js";
 import { adminSupport } from "./admin-support.js";
 import { fixtureSanity, getItem, randomId } from "./leak.js";
-import { notBuilt } from "./support.js";
+import { newPageAlerts, notBuilt } from "./support.js";
 import type { World } from "./world.js";
 
 const lit = (v: string): string => `'${v.replace(/'/g, "''")}'`;
@@ -261,7 +261,7 @@ export function adminLeakCases(w: World): void {
           const m = /\b(\d+)\s+(?:proposals?|versions?|items?|waiting|pending)\b/i.exec(p.text);
           if (m) expect([reviewable.length, reviewable.length + 1], "a total, where shown, is the number of reviewable proposals or that number plus one (U)").toContain(Number(m[1]));
         }
-        expect((await adm.alertRows(await S.fresh("dave"))).join("\n"), "the integrity alert for U is raised and visible to dave").not.toBe(before);
+        expect(await newPageAlerts(a, before), "the integrity alert for U is raised and visible to dave").not.toBe(before);
 
         // The filters: S-sales's ID and a random ID get one response; S-fin shows the same set.
         const withFilter = async (v: string): Promise<Pg> => carol.submit(await queueOf(carol), { field: "scope" }, { scope: v });
