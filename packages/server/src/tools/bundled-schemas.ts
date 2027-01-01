@@ -946,7 +946,7 @@ export const BUNDLED_SCHEMAS = {
      },
      "allOf": [
       {
-       "description": "REQ-ITEM-012: a pending version names its target scope and is still held in the writer's private scope.",
+       "description": "REQ-ITEM-012: a pending version is still held in the writer's private scope. It names its target scope only to a caller who may see that scope (REQ-ITEM-013), so the property is optional here.",
        "if": {
         "properties": {
          "status": {
@@ -955,9 +955,6 @@ export const BUNDLED_SCHEMAS = {
         }
        },
        "then": {
-        "required": [
-         "target_scope"
-        ],
         "properties": {
          "scope": {
           "properties": {
@@ -2035,7 +2032,7 @@ export const BUNDLED_SCHEMAS = {
      },
      "allOf": [
       {
-       "description": "REQ-ITEM-012: a pending version names its target scope and is still held in the writer's private scope.",
+       "description": "REQ-ITEM-012: a pending version is still held in the writer's private scope. It names its target scope only to a caller who may see that scope (REQ-ITEM-013), so the property is optional here.",
        "if": {
         "properties": {
          "status": {
@@ -2044,9 +2041,6 @@ export const BUNDLED_SCHEMAS = {
         }
        },
        "then": {
-        "required": [
-         "target_scope"
-        ],
         "properties": {
          "scope": {
           "properties": {
@@ -3100,7 +3094,7 @@ export const BUNDLED_SCHEMAS = {
      },
      "allOf": [
       {
-       "description": "REQ-ITEM-012: a pending version names its target scope and is still held in the writer's private scope.",
+       "description": "REQ-ITEM-012: a pending version is still held in the writer's private scope. It names its target scope only to a caller who may see that scope (REQ-ITEM-013), so the property is optional here.",
        "if": {
         "properties": {
          "status": {
@@ -3109,9 +3103,6 @@ export const BUNDLED_SCHEMAS = {
         }
        },
        "then": {
-        "required": [
-         "target_scope"
-        ],
         "properties": {
          "scope": {
           "properties": {
@@ -4171,7 +4162,7 @@ export const BUNDLED_SCHEMAS = {
      },
      "allOf": [
       {
-       "description": "REQ-ITEM-012: a pending version names its target scope and is still held in the writer's private scope.",
+       "description": "REQ-ITEM-012: a pending version is still held in the writer's private scope. It names its target scope only to a caller who may see that scope (REQ-ITEM-013), so the property is optional here.",
        "if": {
         "properties": {
          "status": {
@@ -4180,9 +4171,6 @@ export const BUNDLED_SCHEMAS = {
         }
        },
        "then": {
-        "required": [
-         "target_scope"
-        ],
         "properties": {
          "scope": {
           "properties": {
@@ -5237,7 +5225,7 @@ export const BUNDLED_SCHEMAS = {
      },
      "allOf": [
       {
-       "description": "REQ-ITEM-012: a pending version names its target scope and is still held in the writer's private scope.",
+       "description": "REQ-ITEM-012: a pending version is still held in the writer's private scope. It names its target scope only to a caller who may see that scope (REQ-ITEM-013), so the property is optional here.",
        "if": {
         "properties": {
          "status": {
@@ -5246,9 +5234,6 @@ export const BUNDLED_SCHEMAS = {
         }
        },
        "then": {
-        "required": [
-         "target_scope"
-        ],
         "properties": {
          "scope": {
           "properties": {
@@ -6913,7 +6898,7 @@ export const BUNDLED_SCHEMAS = {
      },
      "allOf": [
       {
-       "description": "REQ-ITEM-012: a pending version names its target scope and is still held in the writer's private scope.",
+       "description": "REQ-ITEM-012: a pending version is still held in the writer's private scope. It names its target scope only to a caller who may see that scope (REQ-ITEM-013), so the property is optional here.",
        "if": {
         "properties": {
          "status": {
@@ -6922,9 +6907,6 @@ export const BUNDLED_SCHEMAS = {
         }
        },
        "then": {
-        "required": [
-         "target_scope"
-        ],
         "properties": {
          "scope": {
           "properties": {
@@ -7978,7 +7960,7 @@ export const BUNDLED_SCHEMAS = {
      },
      "allOf": [
       {
-       "description": "REQ-ITEM-012: a pending version names its target scope and is still held in the writer's private scope.",
+       "description": "REQ-ITEM-012: a pending version is still held in the writer's private scope. It names its target scope only to a caller who may see that scope (REQ-ITEM-013), so the property is optional here.",
        "if": {
         "properties": {
          "status": {
@@ -7987,9 +7969,6 @@ export const BUNDLED_SCHEMAS = {
         }
        },
        "then": {
-        "required": [
-         "target_scope"
-        ],
         "properties": {
          "scope": {
           "properties": {

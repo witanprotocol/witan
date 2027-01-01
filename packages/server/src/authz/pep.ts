@@ -158,6 +158,8 @@ export interface ReadableScopes {
   scopeIds: string[];
   /** The caller's private scope is in the intersection, so the agent may read the caller's own private and pending versions. */
   privateReadable: boolean;
+  /** The user's half of the search alone: the places the person is in, whatever the agent may read (REQ-ITEM-013). */
+  memberScopeIds: ReadonlySet<string>;
 }
 
 /** REQ-AUTHZ-020: two Resource Searches, the intersection, and nothing else. Never passes counts on. */
@@ -177,7 +179,7 @@ export async function readableScopes(c: PepContext): Promise<ReadableScopes> {
     }
     scopeIds.push(id);
   }
-  return { scopeIds: scopeIds.sort(), privateReadable };
+  return { scopeIds: scopeIds.sort(), privateReadable, memberScopeIds: new Set(user) };
 }
 
 const propsOf = (v: VersionRef): EvaluationRequest["resource"]["properties"] => ({

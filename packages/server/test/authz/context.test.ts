@@ -7,6 +7,7 @@ import type { PersonHandle } from "../../src/directory/types.js";
 import type { TokenContext } from "../../src/oauth/tokens.js";
 import { addAgent, addGrant, makeWorld, type World } from "../helpers/authz.js";
 import { insertBareUser } from "../helpers/accounts.js";
+import { noReadAudit } from "../helpers/items.js";
 import { ManualClock } from "../helpers/keys.js";
 import { startTestDb, type TestDb } from "../helpers/testdb.js";
 
@@ -18,7 +19,7 @@ describe("request context", () => {
   const clock = new ManualClock();
 
   const token = (handle: string, clientId: string, orgId = w.orgId): TokenContext => ({ handle: handle as PersonHandle, clientId, sessionId: "sess-1", orgId, tokenId: "jti" });
-  const deps = (over: Partial<ContextDeps> = {}): ContextDeps => ({ pool: db.app, directory: w.directory, keys: { serving: () => serving }, clock, ...over });
+  const deps = (over: Partial<ContextDeps> = {}): ContextDeps => ({ pool: db.app, directory: w.directory, keys: { serving: () => serving }, clock, readAudit: noReadAudit, ...over });
 
   beforeAll(async () => {
     db = await startTestDb();
@@ -54,7 +55,7 @@ describe("request context", () => {
   it("a new agent reads nothing but the private scope, so no group or org scope is readable", async () => {
     const ctx = await establishContext(deps(), token(w.alice, "ag-new"));
     try {
-      expect(ctx.readable).toEqual({ scopeIds: [], privateReadable: true });
+      expect(ctx.readable).toMatchObject({ scopeIds: [], privateReadable: true });
     } finally {
       await ctx.abort();
     }
@@ -167,9 +168,9 @@ describe("request context", () => {
   it("commit and abort release the connection once, and either may follow the other", async () => {
     const before = db.app.totalCount;
     const ctx = await establishContext(deps(), token(w.alice, "ag-org"));
-    await ctx.commit();
+    await ctx.commit(null);
     await ctx.abort();
-    await ctx.commit();
+    await ctx.commit(null);
     expect(db.app.idleCount).toBe(db.app.totalCount);
     expect(db.app.totalCount).toBeGreaterThanOrEqual(before);
   });
@@ -202,7 +203,7 @@ describe("request context", () => {
     it("when the commit fails", async () => {
       const { pool, releases } = stalling((sql) => sql === "commit");
       const ctx = await establishContext(deps({ pool }), token(w.alice, "ag-org"));
-      await expect(ctx.commit()).rejects.toThrow("Query read timeout");
+      await expect(ctx.commit(null)).rejects.toThrow("Query read timeout");
       expect(releases).toHaveLength(1);
       expect(releases[0]).toBeTruthy();
     });
@@ -235,7 +236,7 @@ describe("request context", () => {
     it("a connection that finished cleanly is returned as it was", async () => {
       const { pool, releases } = stalling(() => false);
       const ctx = await establishContext(deps({ pool }), token(w.alice, "ag-org"));
-      await ctx.commit();
+      await ctx.commit(null);
       expect(releases).toEqual([undefined]);
     });
   });

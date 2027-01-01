@@ -68,7 +68,7 @@ async function searchInTurn(d: ToolDeps, token: TokenContext, args: unknown, tur
 
     await record(ctx.client, ctx.person, entries);
     const next_cursor = page.next === null ? undefined : sealCursor(d.keys, d.clock, binding, page.next);
-    await ctx.commit();
+    await ctx.commit({ ids: entries.map((e) => e.versionId), as: "content" });
     try {
       await withNames(d, results);
     } catch (e) {
@@ -77,7 +77,7 @@ async function searchInTurn(d: ToolDeps, token: TokenContext, args: unknown, tur
     }
     return success({ results, ...(next_cursor !== undefined ? { next_cursor } : {}) });
   } catch {
-    // The index not ready, the embedder or a database failing, the key service, a read log that cannot be written: nothing is returned.
+    // The index not ready, the embedder or a database failing, the key service, a read log or a read audit that cannot be written: nothing is returned.
     return UNAVAILABLE;
   } finally {
     await ctx.abort().catch(() => undefined);
