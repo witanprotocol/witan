@@ -12,10 +12,10 @@ import { EXIT } from "./audit.js";
 import { reasonOf, validConfig } from "./backup.js";
 
 /**
- * The tables of the item store whose deleted rows can still be read: the search index holds words, and the read audit is sealed under a key that outlives a
- * row. A test holds the decision on every other table with sealed or word content.
+ * The tables of the item store whose deleted rows can still be read: the search index holds words, the read audit is sealed under a key that outlives a
+ * row, and the two that say which note was built on which. A test holds the decision on every other table with sealed or word content.
  */
-export const ITEM_TABLES = ["search.entries", "public.read_audit"] as const;
+export const ITEM_TABLES = ["search.entries", "public.read_audit", "public.version_sources", "public.erased_sources"] as const;
 /** The keyring tables without a `bytea` column that are cleaned too: a deleted record floor names a person. */
 const KEYRING_ALSO = ["record_floors"];
 
