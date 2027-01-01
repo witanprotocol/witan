@@ -3,7 +3,7 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Browser } from "../helpers/factors.js";
-import { formFields, startApprovalEnv, type ApprovalEnv } from "../helpers/approval.js";
+import { formFields, overtakeReads, startApprovalEnv, type ApprovalEnv } from "../helpers/approval.js";
 import { rewrapForState } from "../../src/items/sealing.js";
 import { loadSealedRows } from "../../src/items/store.js";
 import { CSRF_COOKIE } from "../../src/web/signin.js";
@@ -68,6 +68,34 @@ describe("the declassification page", () => {
     const bad = await carol.req("GET", "/declassifications?cursor=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA");
     expect(bad.statusCode).toBe(200);
     expect(bad.body).toContain("This page of the list is out of date. Start again from the first page.");
+  });
+
+  it("a page that a change of the proposal overtakes is tried once more, on what is there then: nothing of the first try is shown or recorded", async () => {
+    const { id, src } = await laundering();
+    const url = `/declassifications/${(await requirement(id, fin())).id}`;
+    const reads = async () =>
+      (await pool().query<{ r: string }>("select concat_ws(' ', version_id, recorded_scope_id, kind) as r from readlog.entries where person_handle = $1 order by 1", [a.e.w.carol])).rows.map((x) => x.r);
+    const overtakenBy = async (change: () => Promise<unknown>, times = 1) => {
+      await pool().query("delete from readlog.entries");
+      const o = overtakeReads(change, times);
+      const res = await carol.req("GET", url);
+      o.restore();
+      return { res, tries: o.tries(), reads: await reads() };
+    };
+    await carol.req("GET", url);
+    const usual = await reads();
+    expect(usual.join()).toContain(src);
+    const touch = () => pool().query(`begin; select 1 from item_versions where id = '${id}' for update; update item_versions set status = status where id = '${id}'; commit`);
+    const same = await overtakenBy(touch);
+    expect([same.res.statusCode, same.tries, same.res.body.includes("Company note"), same.reads]).toEqual([200, 2, true, usual]);
+    const twice = await overtakenBy(touch, 2);
+    expect([twice.res.statusCode, twice.tries, twice.res.body.includes("Company note"), twice.reads]).toEqual([503, 2, false, []]);
+    const other = await a.browserFor(a.e.w.carol);
+    const form = formFields((await other.req("GET", url)).body, `${url}/reject`);
+    const gone = await overtakenBy(async () => {
+      expect((await other.req("POST", `${url}/reject`, form)).statusCode).toBe(303);
+    });
+    expect([gone.res.statusCode, gone.tries, gone.res.body, gone.reads]).toEqual([404, 1, (await carol.req("GET", `/declassifications/${randomUUID()}`)).body, []]);
   });
 
   it("offers the request to a steward of the recorded scope: the proposal in full, the target's name, the sources in the steward's scope; the read is under the target scope", async () => {
