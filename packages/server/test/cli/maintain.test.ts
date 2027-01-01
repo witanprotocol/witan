@@ -14,7 +14,7 @@ import { systemClock } from "../../src/clock.js";
 import { ITEM_SCHEMAS, ITEM_TABLES, keyringTables, runMaintainCli, sampledColumns, spaceNeeded, spaceTried, spaceWritten, type MaintainDeps } from "../../src/cli/maintain.js";
 import { loadConfig, type Config } from "../../src/config.js";
 import { runKeyringMigrations, runMigrations } from "../../src/db/migrate.js";
-import { rewriteProven } from "../../src/upgrade/physical.js";
+import { relationSizes, rewriteProven } from "../../src/upgrade/physical.js";
 import { PGVECTOR_IMAGE, PGVECTOR_PG17_IMAGE, startPostgres } from "../helpers/db.js";
 import { APP_TEST_PASSWORD, INDEXER_TEST_PASSWORD, startTestDb, type TestDb } from "../helpers/testdb.js";
 
@@ -387,16 +387,29 @@ describe("witan maintain", () => {
 
   it("says before the first rewrite how much free space it needs: the largest table twice, or the log of all of them, and a reserve", async () => {
     const mb = 1024 * 1024;
-    expect(spaceWritten([{ bytes: 100 * mb, logged: true }, { bytes: 10 * mb, logged: true }]) / mb).toBe(100 + 110);
-    expect(spaceTried([{ bytes: 100 * mb, logged: true }, { bytes: 10 * mb, logged: true }]) / mb).toBeCloseTo(210 * 1.05 + 64, 3);
-    expect(spaceNeeded([{ bytes: 100 * mb, logged: true }, { bytes: 10 * mb, logged: true }]) / mb).toBeCloseTo(210 * 1.05 + 256, 3);
-    expect(spaceNeeded([{ bytes: 700 * mb, logged: false }, { bytes: 10 * mb, logged: true }]) / mb).toBeCloseTo(1400 * 1.05 + 256, 3);
+    expect(spaceWritten([{ bytes: 100 * mb, logged: true, unmarked: 0 }, { bytes: 10 * mb, logged: true, unmarked: 0 }]) / mb).toBe(100 + 110);
+    expect(spaceWritten([{ bytes: 100 * mb, logged: true, unmarked: 80 * mb }, { bytes: 10 * mb, logged: true, unmarked: 0 }]) / mb, "the old pages go to the log too").toBe(100 + 190);
+    expect(spaceTried([{ bytes: 100 * mb, logged: true, unmarked: 0 }, { bytes: 10 * mb, logged: true, unmarked: 0 }]) / mb).toBeCloseTo(210 * 1.05 + 64, 3);
+    expect(spaceNeeded([{ bytes: 100 * mb, logged: true, unmarked: 0 }, { bytes: 10 * mb, logged: true, unmarked: 0 }]) / mb).toBeCloseTo(210 * 1.05 + 256, 3);
+    expect(spaceNeeded([{ bytes: 700 * mb, logged: false, unmarked: 700 * mb }, { bytes: 10 * mb, logged: true, unmarked: 0 }]) / mb).toBeCloseTo(1400 * 1.05 + 256, 3);
     // The same server under two names is still one disk, for which both databases count.
     const keyring = new URL(db.cfg.keyringDatabaseUrl);
     expect(keyring.hostname).toBe("localhost");
     keyring.hostname = "127.0.0.1";
     const lines = (await maintain({ ...db.cfg, keyringDatabaseUrl: keyring.toString() })).text.split("\n").filter((l) => l.startsWith("the largest table"));
     expect(lines).toEqual([expect.stringMatching(/^the largest table is \S+ with \d+ MB\. This needs about \d+ MB of free space on the disk of the database$/)]);
+  });
+
+  it("counts the pages that PostgreSQL may log when it reads them: those no VACUUM has seen since they were written", async () => {
+    const unmarked = async (): Promise<number> => (await relationSizes(ring, ["public.fresh_rows"]))[0]!.unmarked;
+    await ring.query("create table fresh_rows with (autovacuum_enabled = off) as select g from generate_series(1, 10000) g");
+    try {
+      expect(await unmarked()).toBe(Number((await ring.query<{ b: string }>("select pg_relation_size('fresh_rows') as b")).rows[0]!.b));
+      await ring.query("vacuum fresh_rows");
+      expect(await unmarked()).toBe(0);
+    } finally {
+      await ring.query("drop table fresh_rows");
+    }
   });
 
   it("names only a session of the same database that holds the statistics, and one without a name by its pid", async () => {

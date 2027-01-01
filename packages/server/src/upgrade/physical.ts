@@ -382,13 +382,30 @@ export async function hasRoom(owner: Owner, bytes: number): Promise<boolean> {
   }
 }
 
-/** The size of each relation with its indexes and TOAST, and whether PostgreSQL writes it to the WAL too. */
-export async function relationSizes(db: Db, relations: readonly string[]): Promise<Array<{ name: string; bytes: number; logged: boolean }>> {
-  const { rows } = await db.query<{ name: string; bytes: string; logged: boolean }>(
-    "select r as name, pg_total_relation_size(c.oid)::text as bytes, c.relpersistence = 'p' as logged from unnest($1::text[]) r join pg_class c on c.oid = to_regclass(r)",
+export interface RelationSize {
+  name: string;
+  /** With the indexes and TOAST. */
+  bytes: number;
+  /** Whether PostgreSQL writes it to the WAL too. */
+  logged: boolean;
+  /**
+   * The old pages that may go to the WAL as well: with data checksums, the first read of a row after its transaction marks the row, and the whole page is
+   * logged. Counts every page that no VACUUM has found all visible since it was written, as after a load; after a rewrite that is more than will be logged.
+   */
+  unmarked: number;
+}
+
+/** The size of each relation that exists. */
+export async function relationSizes(db: Db, relations: readonly string[]): Promise<RelationSize[]> {
+  const { rows } = await db.query<{ name: string; bytes: string; logged: boolean; unmarked: string }>(
+    `select r as name, pg_total_relation_size(c.oid)::text as bytes, c.relpersistence = 'p' as logged,
+            case when current_setting('data_checksums') = 'on' or current_setting('wal_log_hints') = 'on' then
+              (select coalesce(sum(greatest(0, pg_relation_size(h.oid) - h.relallvisible::bigint * current_setting('block_size')::bigint)), 0) from pg_class h where h.oid in (c.oid, c.reltoastrelid))
+            else 0 end::text as unmarked
+       from unnest($1::text[]) r join pg_class c on c.oid = to_regclass(r)`,
     [relations],
   );
-  return rows.map((r) => ({ ...r, bytes: Number(r.bytes) }));
+  return rows.map((r) => ({ ...r, bytes: Number(r.bytes), unmarked: Number(r.unmarked) }));
 }
 
 /**

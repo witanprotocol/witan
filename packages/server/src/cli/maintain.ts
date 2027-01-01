@@ -6,7 +6,7 @@ import { takeBackupLock } from "../backup/lock.js";
 import { BackupError } from "../backup/seal.js";
 import { systemClock, type Clock } from "../clock.js";
 import { loadConfig, type Config } from "../config.js";
-import { filesWithoutOwner, hasRoom, moveWalOn, relationSizes, rewriteProven, rewriteRightsMissing, RewriteStopped, STATISTICS_CATALOGS, type ProvenRewriteOptions } from "../upgrade/physical.js";
+import { filesWithoutOwner, hasRoom, moveWalOn, relationSizes, type RelationSize, rewriteProven, rewriteRightsMissing, RewriteStopped, STATISTICS_CATALOGS, type ProvenRewriteOptions } from "../upgrade/physical.js";
 import { exitAfterFlush } from "../util/exit.js";
 import { EXIT } from "./audit.js";
 import { reasonOf, validConfig } from "./backup.js";
@@ -38,17 +38,17 @@ const inMb = (bytes: number): string => `${String(Math.ceil(bytes / MB))} MB`;
 /** On top of what the check tries: sorting for the indexes, and what the server writes meanwhile. */
 const RESERVE_BYTES = 192 * MB;
 
-/** What a run writes before it frees anything: the copy of the largest table, and the write-ahead log, which gets a copy of every logged table and may be freed only at the end. */
-export function spaceWritten(sizes: ReadonlyArray<{ bytes: number; logged: boolean }>): number {
+/** What a run writes before it frees anything: the copy of the largest table, and the write-ahead log, which gets a copy of every logged table, and of the old pages that PostgreSQL marks as read, and may be freed only at the end. */
+export function spaceWritten(sizes: readonly Omit<RelationSize, "name">[]): number {
   const largest = Math.max(0, ...sizes.map((s) => s.bytes));
-  return largest + Math.max(largest, sizes.reduce((n, s) => n + (s.logged ? s.bytes : 0), 0));
+  return largest + Math.max(largest, sizes.reduce((n, s) => n + (s.logged ? s.bytes + s.unmarked : 0), 0));
 }
 
 /** The free space without which no table is written. With only the calculated space the disk of a real file system filled up, and the database stopped. */
-export const spaceTried = (sizes: ReadonlyArray<{ bytes: number; logged: boolean }>): number => Math.ceil(spaceWritten(sizes) * 1.05) + 64 * MB;
+export const spaceTried = (sizes: readonly Omit<RelationSize, "name">[]): number => Math.ceil(spaceWritten(sizes) * 1.05) + 64 * MB;
 
 /** The free space to ask the operator for. */
-export const spaceNeeded = (sizes: ReadonlyArray<{ bytes: number; logged: boolean }>): number => spaceTried(sizes) + RESERVE_BYTES;
+export const spaceNeeded = (sizes: readonly Omit<RelationSize, "name">[]): number => spaceTried(sizes) + RESERVE_BYTES;
 
 /** Every keyring table that holds a key, a MAC or another sealed value, from the catalog, and the few others that are cleaned too. */
 export async function keyringTables(db: Pick<pg.Pool, "query">): Promise<string[]> {
