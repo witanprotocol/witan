@@ -813,6 +813,7 @@ export function brainCases(w: World, harness: () => HarnessListener | undefined)
 
     it("TC-LEAK-123 the writer's page of a correction does not tell what became of a note the writer cannot read", { timeout: 600_000 }, async () => {
       // REQ-AUTHZ-030, 033; REQ-ERA-011; REQ-RET-007; REQ-BRAIN-011, 012, 030 item 8. No tool can withhold a note yet: the harness sets that status in the item store.
+      await quiet(); // what bob read in an earlier case would send his notes to other stewards first
       const colleague = await S.person(["G-sales"]);
       const n = await seed("S-sales", { writer: colleague });
       const state = (s: string): Promise<string> => sql(`update item_versions set status = ${lit(s)} where id = ${lit(n.id)}`);
