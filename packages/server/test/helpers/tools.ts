@@ -99,8 +99,9 @@ export interface ToolEnv extends SearchEnv {
   /** One `version_sources` row of a seeded version (owner pool). */
   source(versionId: string, sourceId: string, kind: "declared" | "observed" | "chain" | "request", recordedScope: string, via?: string): Promise<void>;
   /**
-   * `id` was built on `source`, with the rows a real write stores (REQ-SEC-059): one direct row, and a chain row through `source` for all that `source` itself names, except
-   * what was recorded in a private place or is a direct source of `id` in the same scope. So the sources of `source` must be there first.
+   * `id` was built on `source`, with the rows a real write stores (REQ-SEC-059): one direct row, and a chain row for all that `source` itself names, through what `source`
+   * has it from, or through `source`. Not what was recorded in a private place or is a direct source of `id` in the same scope. So the sources of `source` must be there
+   * first. Not for a source in the writer's own private place: a real write makes the direct sources of such a note direct ones of `id`.
    */
   builtOn(id: string, source: string, kind?: "declared" | "observed" | "request"): Promise<string>;
   /** Empties the item store, the projection and the read log, and marks the projection ready. */
@@ -238,7 +239,7 @@ export async function startToolEnv(): Promise<ToolEnv> {
       await pool.query("insert into version_sources (version_id, source_version_id, recorded_scope_id, kind) select $1, id, coalesce(target_scope_id, scope_id), $3 from item_versions where id = $2", [id, source, kind]);
       await pool.query(
         `insert into version_sources (version_id, source_version_id, recorded_scope_id, via_version_id, kind)
-         select distinct $1, s.source_version_id, s.recorded_scope_id, $2, 'chain' from version_sources s
+         select distinct $1, s.source_version_id, s.recorded_scope_id, coalesce(s.via_version_id, $2), 'chain' from version_sources s
           where s.version_id = $2 and not exists (select 1 from scopes c where c.id = s.recorded_scope_id and c.kind = 'private')
             and not exists (select 1 from version_sources d where d.version_id = $1 and d.kind <> 'chain' and d.source_version_id = s.source_version_id and d.recorded_scope_id = s.recorded_scope_id)`,
         [id, source],

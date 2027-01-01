@@ -4,6 +4,7 @@
 // delete link), TC-POIS-016, 028 (delete), 030 (separate run), 036, 037, 039, 041 (runs 1, 3 and 4), 042, 045 (f), 072 (a) to (j), 073 (c), (d) (spec/security/conformance-cases.md), TC-CRYPT-022
 // (spec/security/crypto/conformance-cases.md) and the system reject of TC-AUD-001 (spec/audit-log.md). Written from the spec text. Every case deletes notes
 // that it published itself, so F1, SA1 and the other fixture items stay as they are. The parts that need the admin page of hidden notes or a rollback are open.
+import { randomUUID } from "node:crypto";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { FIXTURE_AGENT_GRANTS } from "../fixture.js";
 import type { Browser, Pg } from "../pages.js";
@@ -495,7 +496,7 @@ export function deleteSharedCases(w: World): void {
       const recorded = [queue, page].flatMap((p) => [p.url.href, ...p.references(), ...p.forms().flatMap((f) => [f.action, ...f.fields.flat()])]);
       for (const r of recorded) for (const s of [f1.itemId, f1.versionId]) expect(r, "no URL and no form field carries F1's ID").not.toContain(s);
       // As in (a) to (c): what was recorded gives others the answer for a request that nobody made.
-      const fake = randomId().replace(/^[a-z]+_/, `${id.split("_")[0]}_`);
+      const fake = randomUUID();
       for (const user of ["hana", "bob", "frank", "dave"]) {
         const b = await session(user);
         const at = `/declassifications/${id}`;
@@ -505,7 +506,8 @@ export function deleteSharedCases(w: World): void {
         expect(csrf, `${user} has a token of their own`).toBeTruthy();
         for (const f of forms) {
           const fields = f.fields.map(([name, value]): [string, string] => [name, value === page.csrf() ? csrf : value]);
-          const [did, not] = [await b.postForm(f.action, fields, { manual: true }), await b.postForm(f.action.replace(id, fake), fields, { manual: true })];
+          const none = fields.map(([name, value]): [string, string] => [name, value.replaceAll(id, fake)]);
+          const [did, not] = [await b.postForm(f.action, fields, { manual: true }), await b.postForm(f.action.replace(id, fake), none, { manual: true })];
           expect(shape(did, [id, fake]), `${user} posts ${f.action}`).toBe(shape(not, [id, fake]));
           expect(did.html).not.toContain(n2.marker);
         }
