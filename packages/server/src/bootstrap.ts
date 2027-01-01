@@ -49,6 +49,7 @@ import type { CimdDeps } from "./oauth/cimd.js";
 import type { Embedder } from "./search/embedder.js";
 import { createEmbedder } from "./search/embedder-factory.js";
 import { createProjection, type Projection } from "./search/projection.js";
+import { SearchQueue } from "./search/queue.js";
 import type { ToolDeps } from "./tools/shared.js";
 import { checkBeforeMigrations, directoryGate } from "./upgrade/gate.js";
 
@@ -259,6 +260,7 @@ export async function createServer(
   const readAudit = createReadAuditSink({ pool, ring, keys, clock, onFailure: (e) => log(`read audit: a record could not be written: ${e instanceof PeriodKeyUnusable ? "period_key" : failureClass(e)}`) });
   const tools: ToolDeps = {
     changePool,
+    accounts,
     audit,
     ...(extra.readStep ? { readStep: extra.readStep } : {}),
     transition: { pool: transitionPool, bounds: cfg.transition, report: makeIntegrityReporter({ pool, ring, clock }), ...(extra.transitionStep ? { step: extra.transitionStep } : {}) },
@@ -276,6 +278,7 @@ export async function createServer(
     ring,
     clock,
     embedder,
+    searches: new SearchQueue(),
     labels: cfg.labels,
     ...(projection ? { rebuild: () => projection.ensure() } : {}),
     alarm: (a) => log(`tools: a version was filtered in and then denied (${a.kind}) ${a.versionId}`),
@@ -353,10 +356,10 @@ export async function createServer(
   const maintenance = startReadLogMaintenance(pool, extra.log ?? (() => undefined));
   // The read audit's retention (REQ-CRYPT-073, 074), first before the server listens: a restore brings back records and keys that were gone.
   const readAuditMaintenance = await startReadAuditMaintenance({ pool, ring, clock }, (e) => log(`read audit retention failed; will retry: ${failureClass(e)}`));
-  // First rebuild in the background as soon as the server is up; `healthy()` starts another whenever a search finds the index not ready.
+  // An index that is ready and agrees with the item store is kept (#192); any other is rebuilt in the background, now and whenever a search finds it not ready.
   // The model is loaded first, so the projection is compared with the model ID the embedder will really report.
   if (!(await Promise.resolve(embedder.healthy?.() ?? true))) log("search: the embedding provider is not ready; search and writes are unavailable until it is");
-  projection?.ensure();
+  await projection?.start();
   app.addHook("onClose", async () => {
     stopLimiter();
     await toolLimiter.flush();

@@ -12,6 +12,7 @@ import { hashSecret, OAuthError, type OAuthStore } from "./refresh.js";
 import { recordRedemption } from "../agents/registry.js";
 import type { CimdDeps } from "./cimd.js";
 import { resolveClient, UnknownClient } from "./clients.js";
+import { matchRedirectUri } from "./redirect.js";
 import { getOrgId, OrgNotInitialised } from "../directory/org.js";
 import { InvalidToken, OAUTH_SCOPE, type TokenService } from "./tokens.js";
 
@@ -134,6 +135,9 @@ export function registerToken(app: FastifyInstance, deps: TokenDeps): void {
       if (e instanceof UnknownClient) throw new OAuthError("invalid_client", "The client is not known.", 401);
       throw e;
     }
+    // The client as it stands now must still list this address and declare the method the code was issued under.
+    if (!matchRedirectUri(client.redirectUris, redirectUri).ok) throw bad();
+    if (client.tokenEndpointAuthMethod !== row.auth_method) throw new OAuthError("invalid_client", "Client authentication does not match.", 401);
     await recordRedemption(pool, orgId, client, { now: clock.now(), ...(deps.audit ? { audit: deps.audit } : {}) });
     const consumed =await pool.query("update oauth_codes set used_at = $2 where code_hash = $1 and used_at is null", [
       hashSecret(code),

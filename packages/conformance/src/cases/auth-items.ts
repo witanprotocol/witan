@@ -3,6 +3,7 @@
 // TC-AUTH cases that need items and tools (spec/security/conformance-cases.md section 5): 006, 011, 013, 020, 021, 025
 // (tools), 033 (org claim). Registered before `authCases`, which reseeds the directory and would orphan the items.
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { outcomeOf } from "../admin-driver.js";
 import { fixtureSanity, getItem, randomId, search } from "./leak.js";
 import { notBuilt } from "./support.js";
 import { canaryBody, expectNoCanary, expectNxEq, resultIds, type AgentName, type WireItem, type World } from "./world.js";
@@ -106,8 +107,35 @@ export function authItemCases(w: World): void {
     });
 
     describe("TC-AUTH-058 over-long names", () => {
-      // (a) applies where the server lets an admin set a display name (REQ-PRIN-026); this server has no display name for a built-in account (known-skips.txt).
-      it.skip("TC-AUTH-058 (a) display name set on the admin page", () => undefined);
+      it("TC-AUTH-058 (a) display name set on the admin page", async () => {
+        // REQ-PRIN-026 item 5, REQ-PROV-009. dave sets each value on alice's name page; alice reads PA after each.
+        const E = "\u{1F600}";
+        const alice = await w.handle("alice");
+        const dave = await w.adapter.admin.fresh("dave");
+        const shown = async (label: string): Promise<unknown> => {
+          const r = await getItem(w, "alice", "claude", w.id("PA"));
+          expect(r.isError, `${label}: alice reads PA (${r.text.slice(0, 200)})`).toBe(false);
+          return ((r.structured as { item: WireItem }).item.provenance as { writer: { display_name?: unknown } }).writer.display_name;
+        };
+        expect(await shown("before"), "control: no display name yet").toBeUndefined();
+        try {
+          const runs: [label: string, typed: string, outcome: "ok" | "invalid", name: string][] = [
+            ["(a1)", E.repeat(200), "ok", E.repeat(200)],
+            ["(a2)", E.repeat(201), "invalid", E.repeat(200)],
+            ["(a3)", `${"a".repeat(199)}e\u0301`, "ok", `${"a".repeat(199)}\u00e9`],
+            ["(a4)", `${E.repeat(50)}\u200e`.repeat(4), "ok", E.repeat(200)],
+            ["(a5)", "\u200e  ", "invalid", E.repeat(200)],
+          ];
+          for (const [label, typed, outcome, name] of runs) {
+            const { out } = await w.adapter.admin.setDisplayName(dave, alice, typed);
+            expect(outcomeOf(out), `${label}: ${out.text.slice(0, 200)}`).toBe(outcome);
+            expect(await shown(label), `${label}: the name returned`).toBe(name);
+          }
+        } finally {
+          await w.adapter.admin.removeDisplayName(await w.adapter.admin.fresh("dave"), alice);
+        }
+        expect(await shown("removed"), "removed: no display name").toBeUndefined();
+      }, 180_000);
       it("TC-AUTH-058 (b) a client_name keeps its first 200 code points, and a blank one is absent (N1 to N3, (b2), (b4), (b5))", async () => {
         // REQ-PRIN-034 items 3 and 4, REQ-PRIN-013; REQ-PROV-013. E is U+1F600: two UTF-16 code units, so a cut at 200 code units would differ.
         const E = "\u{1F600}";
@@ -147,6 +175,10 @@ export function authItemCases(w: World): void {
       it.skip("TC-AUTH-058 (b3) over-long host", () => undefined);
       // (c) applies to a server that takes display names from an external directory; this server has none (built-in directory only, known-skips.txt).
       it.skip("TC-AUTH-058 (c) external directory display name", () => undefined);
+    });
+    // It applies to a server with an external directory; this server has the built-in directory only (known-skips.txt).
+    describe("TC-AUTH-061 with the directory down, an admin can still narrow access and nothing else", () => {
+      it.skip("TC-AUTH-061", () => undefined);
     });
     describe("TC-AUTH-059 the approval page shows where an agent comes from beside its name", () => {
       notBuilt("TC-AUTH-059", "the harness serves client documents from one origin, and the case needs a second origin O other than that of claude's document (#105)");

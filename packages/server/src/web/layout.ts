@@ -137,9 +137,13 @@ export const notAFormPage = (reply: FastifyReply): FastifyReply =>
 export const notFoundPage = (reply: FastifyReply): FastifyReply =>
   sendHtml(reply, 404, page("Not found", html`<h1>Not found</h1><p>There is nothing at this address, or you may not see it.</p>${WAY_BACK}`));
 
-/** A page that a browser asked for on its own, or that something other than a page load asked for: refused with nothing in it (REQ-BRAIN-009). */
+/** The answer to a request for a page that no person asked for (`opened-by.ts`): nothing of the page. */
 export const notOpenedPage = (reply: FastifyReply): FastifyReply =>
   sendHtml(reply, 403, page("Not opened", html`<h1>Not opened</h1><p>Your browser asked for this page before you did. Open it yourself to see it.</p>`));
+
+/** The approval queue for a browser that does not say where the request came from (REQ-WRT-029 item 7): the same page for everyone, with what a decision just did. */
+export const queueNotOpenedPage = (reply: FastifyReply, query: unknown): FastifyReply =>
+  sendHtml(reply, 403, page("Approval queue not opened", html`<h1>This browser cannot open the approval queue</h1>${doneLine(query)}<p>Your browser did not say where this request came from, and Witan needs that to open the queue. Update your browser or use another one. If that does not help, ask an administrator. A link to a single request still opens in this browser.</p>${WAY_BACK}`));
 
 /** For the end of every page that shows a day without a time: the server knows no time zone of the person. */
 export const DATES_LINE = html`<p class="fine">Dates follow world time (UTC), so a date can be one day off from yours.</p>`;

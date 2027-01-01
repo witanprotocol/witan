@@ -10,12 +10,15 @@ import { parseReadAuditArgs, ReadAuditUsage, runReadAudit } from "../../src/cli/
 import { runtimeConfig } from "../../src/db/roles.js";
 import { ReadAudit, createReadAuditSink, expireReadAudit, startReadAuditMaintenance, weekOf, type ReadRecord } from "../../src/items/read-audit.js";
 import { createKeyringStore } from "../../src/keyring/store.js";
+import { ContextRejected } from "../../src/authz/context.js";
 import { brainGet } from "../../src/tools/get.js";
 import { UNAVAILABLE } from "../../src/tools/result.js";
+import { brainSearch } from "../../src/tools/search.js";
 import { addAgent, addGrant } from "../helpers/authz.js";
 import { startApprovalEnv, type ApprovalEnv } from "../helpers/approval.js";
 import { Browser } from "../helpers/factors.js";
 import { APP_TEST_PASSWORD } from "../helpers/testdb.js";
+import { SESSION } from "../helpers/tools.js";
 
 const NOW = "2026-12-03T10:00:00.000Z";
 
@@ -54,6 +57,7 @@ describe("the read audit", () => {
   const mine = (title = "Draft") => a.e.put({ scope: a.e.w.scopes.priv.alice, kind: "private", writer: a.e.w.alice, title, content: "mine" });
   const reject = (id: string) => a.e.call("brain_reject", { item_id: id }, { person: a.e.w.carol, agent: "ag-rej" });
   const withdraw = (id: string) => a.e.call("brain_withdraw", { item_id: id }, { person: a.e.w.alice });
+  const listPending = (limit: number) => a.e.call("brain_list_pending", { limit }, { person: a.e.w.carol });
   const get = (id: string) => a.e.call("brain_get", { item_id: id }, { person: a.e.w.bob });
 
   /** `witan read-audit` in this process, with the owner's configuration. */
@@ -82,7 +86,7 @@ describe("the read audit", () => {
       expect((await get(id)).isError).toBe(false);
       const [r, ...rest] = await records();
       expect(rest).toEqual([]);
-      expect(r).toEqual({ record_id: expect.stringMatching(/^ra_/), time: NOW, person: a.e.w.bob, agent: agRef, client_id: "ag-all", session: "sess-1", versions: [{ id, shown: "content" }], day: "2026-12-03", key_id: expect.stringMatching(/^rk_/) });
+      expect(r).toEqual({ record_id: expect.stringMatching(/^ra_/), time: NOW, person: a.e.w.bob, agent: agRef, client_id: "ag-all", session: SESSION, versions: [{ id, shown: "content" }], day: "2026-12-03", key_id: expect.stringMatching(/^rk_/) });
     });
 
     it("a request that decrypts nothing records nothing", async () => {
@@ -108,14 +112,6 @@ describe("the read audit", () => {
       expect(await records()).toMatchObject([{ person: a.e.w.alice, agent: agRef, versions: [{ id, shown: "content" }] }]);
     });
 
-    it("brain_list_pending: the versions of the page, not the one after it", async () => {
-      const id = await a.proposal();
-      await pool().query("update item_versions set created_at = created_at - interval '1 minute' where id = $1", [id]);
-      await a.proposal({ title: "Second" });
-      expect((await a.e.call("brain_list_pending", { limit: 1 }, { person: a.e.w.alice })).isError).toBe(false);
-      expect(await records()).toMatchObject([{ person: a.e.w.alice, agent: agRef, versions: [{ id, shown: "content" }] }]);
-    });
-
     it("brain_reject: the version it returns; one it refuses to open is not recorded", async () => {
       const id = await a.proposal();
       expect((await reject(id)).isError).toBe(false);
@@ -124,10 +120,28 @@ describe("the read audit", () => {
       expect(await rows()).toHaveLength(1);
     });
 
-    it("brain_withdraw: the version it returns", async () => {
-      const id = await a.proposal();
+    it("brain_withdraw: the version it returns; one whose content does not open is taken back without a record", async () => {
+      const [id, damaged] = [await a.proposal(), await a.proposal()];
       expect((await withdraw(id)).isError).toBe(false);
+      await pool().query("update item_versions set body = set_byte(body, length(body) - 1, get_byte(body, length(body) - 1) # 1) where id = $1", [damaged]);
+      expect((await withdraw(damaged)).isError).toBe(true);
+      expect((await a.stateOf(damaged)).status).toBe("private");
       expect(await records()).toMatchObject([{ person: a.e.w.alice, agent: agRef, versions: [{ id, shown: "content" }] }]);
+    });
+
+    it("brain_list_pending: what is on the page as content, what was opened and left out as none, and nothing of the rest of the queue", async () => {
+      const [hidden, shown] = [await a.proposal(), await a.proposal({ writer: a.e.w.carol, target: a.e.w.scopes.org, kind: "org" })];
+      const rest = await a.proposal({ writer: a.e.w.carol, target: a.e.w.scopes.org, kind: "org" });
+      for (const [i, id] of [hidden, shown, rest].entries()) await pool().query("update item_versions set created_at = timestamptz '2026-12-01T10:00:00Z' + make_interval(mins => $2) where id = $1", [id, i]);
+      const good = (await pool().query<{ sealed_name: Buffer }>("select sealed_name from scopes where id = $1", [fin()])).rows[0]?.sealed_name;
+      // The text of the first one is opened, and then its place has no name to show.
+      await pool().query("update scopes set sealed_name = set_byte(sealed_name, 30, get_byte(sealed_name, 30) # 255) where id = $1", [fin()]);
+      try {
+        expect((await listPending(1)).structured).toMatchObject({ items: [{ item: { id: shown } }], next_cursor: expect.any(String) });
+      } finally {
+        await pool().query("update scopes set sealed_name = $2 where id = $1", [fin(), good]);
+      }
+      expect(await records()).toMatchObject([{ person: a.e.w.carol, agent: agRef, versions: [{ id: hidden, shown: "none" }, { id: shown, shown: "content" }] }]);
     });
 
     it("the approval queue shows titles, the version page content; neither names an agent, and both name the page session by its record ID", async () => {
@@ -175,14 +189,18 @@ describe("the read audit", () => {
       } } as unknown as typeof deps.context.pool;
       const o = await brainGet({ ...deps, context: { ...deps.context, pool: failing, readAudit: { write: async (r, db) => void written.push({ inTransaction: db !== undefined, ...r }) } } }, a.e.token(a.e.w.bob), { item_id: id });
       expect(o).toBe(UNAVAILABLE);
-      const who = { person: a.e.w.bob, agent: { ref: agRef, clientId: "ag-all" }, session: "sess-1" };
+      const who = { person: a.e.w.bob, agent: { ref: agRef, clientId: "ag-all" }, session: SESSION };
       expect(written).toEqual([
         { inTransaction: true, ...who, versions: [{ id, shown: "content" }] }, // gone with the transaction
         { inTransaction: false, ...who, versions: [{ id, shown: "none" }] },
       ]);
     });
 
-    it("the record of an answer goes with the request's own commit: no second connection and no second commit", async () => {
+    it.each([
+      ["brain_get", ["begin", "record", "commit"]],
+      // It may have waited for its turn: whether it may read at all is decided again in the transaction that reads and records (REQ-TOOL-014 item 5).
+      ["brain_search", ["begin", "decision", "record", "commit"]],
+    ])("the record of an answer of %s goes with the request's own commit: no second connection and no second commit", async (tool, expected) => {
       const id = await org();
       const app = a.e.k.db.app;
       const connections: string[] = [];
@@ -190,6 +208,7 @@ describe("the read audit", () => {
         const query = c.query.bind(c) as (...x: unknown[]) => unknown;
         (c as unknown as { query: unknown }).query = (sql: unknown, ...rest: unknown[]) => {
           if (typeof sql === "string" && (/^(begin|commit)/.test(sql) || sql.includes("into read_audit"))) connections.push(sql.includes("read_audit") ? "record" : sql.slice(0, 6).trim());
+          if (typeof sql === "string" && sql.startsWith("select status, ref from agents")) connections.push("decision");
           return query(sql, ...rest);
         };
       };
@@ -202,8 +221,24 @@ describe("the read audit", () => {
           : Reflect.get(t, k),
       });
       const deps = a.e.depsFor();
-      expect((await brainGet({ ...deps, context: { ...deps.context, pool: pooled } }, a.e.token(a.e.w.bob), { item_id: id })).isError).toBe(false);
-      expect(connections).toEqual(["begin", "record", "commit"]);
+      const d = { ...deps, context: { ...deps.context, pool: pooled } };
+      expect((await (tool === "brain_get" ? brainGet(d, a.e.token(a.e.w.bob), { item_id: id }) : brainSearch(d, a.e.token(a.e.w.bob), { query: "policy" }))).isError).toBe(false);
+      expect(connections).toEqual(expected);
+    });
+
+    it("a search whose agent is blocked while it waits for its turn opens nothing and records nothing", async () => {
+      await org();
+      const deps = a.e.depsFor();
+      const turn = async () => {
+        await pool().query("update agents set return_status = status, status = 'blocked' where client_id = 'ag-all'");
+        return () => undefined;
+      };
+      try {
+        await expect(brainSearch({ ...deps, searches: { turn } as unknown as typeof deps.searches }, a.e.token(a.e.w.bob), { query: "policy" })).rejects.toBeInstanceOf(ContextRejected);
+      } finally {
+        await pool().query("update agents set status = 'approved', return_status = null where client_id = 'ag-all'");
+      }
+      expect(await rows()).toEqual([]);
     });
 
     it("reads go on, and are recorded, while writes are paused after a restore", async () => {
@@ -219,7 +254,7 @@ describe("the read audit", () => {
   });
 
   describe("no record, no text (REQ-AUTHZ-043)", () => {
-    it("each tool answers unavailable, and a proposal is neither made, taken back nor rejected", async () => {
+    it("each tool answers unavailable, and a proposal is neither made, rejected nor taken back", async () => {
       const [id, draft, proposal] = [await org(), await mine(), await a.proposal()];
       await breakWrites();
       expect(await get(id)).toBe(UNAVAILABLE);
@@ -228,6 +263,7 @@ describe("the read audit", () => {
       expect((await a.stateOf(draft)).status).toBe("private");
       expect(await reject(proposal)).toBe(UNAVAILABLE);
       expect(await withdraw(proposal)).toBe(UNAVAILABLE);
+      expect(await listPending(10)).toBe(UNAVAILABLE);
       expect((await a.stateOf(proposal)).status).toBe("pending");
     });
 
@@ -277,7 +313,7 @@ describe("the read audit", () => {
       expect(cols).toEqual(["record_id", "person_handle", "day", "key_id", "sealed"]);
       const [row] = await rows();
       expect(row).toMatchObject({ person_handle: a.e.w.bob, day: "2026-12-03" });
-      for (const secret of [id, "ag-all", "sess-1", "10:00:00", "content", "Policy"]) expect(row?.sealed.includes(Buffer.from(secret)), secret).toBe(false);
+      for (const secret of [id, "ag-all", SESSION, "10:00:00", "content", "Policy"]) expect(row?.sealed.includes(Buffer.from(secret)), secret).toBe(false);
       for (const sql of ["select * from read_audit", "delete from read_audit", "update read_audit set day = day", "select witan_read_audit_expire_at('2030-01-01')"]) {
         await expect(a.e.k.db.app.query(sql), sql).rejects.toMatchObject({ code: "42501" });
       }

@@ -5,6 +5,7 @@
 // recorded as listed again.
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import type { PageSession } from "../auth/sessions.js";
+import { ContextUnavailable } from "../authz/context.js";
 import { commitBrainReads } from "../authz/page.js";
 import type { ItemBody } from "../items/sealing.js";
 import { ranked } from "../search/query.js";
@@ -49,13 +50,17 @@ ${o.note ?? ""}${searchForm(csrf, { q: o.q ?? "", scope: o.scope ?? "", places, 
 
   /** What a request to show results needs, found before the page takes a database connection: the kept search and its vector. */
   const ready = new WeakMap<FastifyRequest, { search: KeptSearch; vector: number[] }>();
-  const prepare = async (req: FastifyRequest, session: PageSession): Promise<void> => {
+  const prepare = async (req: FastifyRequest, session: PageSession): Promise<(() => void) | undefined> => {
     const key = (req.query as Record<string, unknown>)["s"];
     const search = typeof key === "string" ? kept.get(session.id, key) : null;
-    if (search === null) return;
+    if (search === null) return undefined;
     const vector = (await b.deps.tools.embedder.embed([search.q]))[0];
     if (!vector) throw new Error("the embedder returned no vector");
     ready.set(req, { search, vector });
+    // The queue of `brain_search` (#194), last: who waits for a turn holds no connection, and who waits for the embedder keeps no turn from others.
+    const end = await b.deps.tools.searches.enter(session.handle);
+    if (end === null) throw new ContextUnavailable("search_queue");
+    return end;
   };
 
   b.route(

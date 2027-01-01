@@ -5,6 +5,7 @@ import pg from "pg";
 import { writeAlertNow } from "../alerts/raise.js";
 import type { Clock } from "../clock.js";
 import type { Config } from "../config.js";
+import { surviveLostConnections } from "../db/lost-connection.js";
 import { runtimeConfig } from "../db/roles.js";
 import { AuditUnavailable, UnknownAuditEpoch } from "../audit/errors.js";
 import { startMarkerTag } from "../audit/mac.js";
@@ -592,7 +593,7 @@ export async function unlockKeys(cfg: Config, clock: Clock, opts: UnlockOptions 
 function makeService(cfg: Config, clock: Clock, provider: KeyProvider, log: (m: string) => void, ev: Evaluation, orgId: string | null): KeyService {
   const ring = createKeyringStore(cfg);
   const itemPool = new pg.Pool({ connectionString: cfg.databaseUrl, max: 1, connectionTimeoutMillis: 2000 });
-  itemPool.on("error", () => undefined);
+  surviveLostConnections(itemPool);
   const ks = new KeyService({
     clock,
     provider,

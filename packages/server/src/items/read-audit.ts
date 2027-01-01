@@ -247,7 +247,7 @@ export function readAuditOpener(d: { ring: Pick<KeyringStore, "readAuditKey">; k
   };
 }
 
-/** The rows one call of the retention function deletes at most (migration 0085). */
+/** The rows one call of the retention function deletes at most (migration 0086). */
 const EXPIRE_BATCH = 50_000;
 
 /**

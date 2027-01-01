@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
 // The read log store (schema `readlog`), as startup recreates it when it is missing (REQ-SEC-071 item 4: the marker check comes first, then a missing
-// store is created, and a pause has already started if versions exist). This is the DDL of migrations 0010, 0011, 0014, 0082 and 0086 for that schema, in one place
+// store is created, and a pause has already started if versions exist). This is the DDL of migrations 0010, 0011, 0014, 0082 and 0087 for that schema, in one place
 // the startup can run; `test/items/restore-pause.test.ts` compares a recreated store with the migrated one, so the two cannot drift apart unseen.
 import type pg from "pg";
 
@@ -80,7 +80,7 @@ export async function readLogStoreExists(c: pg.ClientBase): Promise<boolean> {
 /**
  * Adds the kind of an entry to a store that has none: an earlier release that starts on a database which already records migration 0082 creates the store
  * as it knew it, and the migration does not run again. The entries that are there count as reads. In the same way a store that knows no `listed` entry gets the
- * check of migration 0086. Runs as the owner role.
+ * check of migration 0087. Runs as the owner role.
  */
 export async function ensureEntryKind(c: pg.ClientBase): Promise<void> {
   const { rowCount } = await c.query("select 1 from pg_attribute where attrelid = 'readlog.entries'::regclass and attname = 'kind' and not attisdropped");

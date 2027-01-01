@@ -11,6 +11,7 @@ import type { TokenService } from "../oauth/tokens.js";
 import { newToolServer, SERVER_INFO, type RequestState } from "../tools/register.js";
 import type { ToolDeps } from "../tools/shared.js";
 import { OAUTH_SCOPE } from "../oauth/tokens.js";
+import { leaveWhenDone, RETRY_AFTER_SECONDS } from "../search/queue.js";
 import { calledTools, type ToolCallLimiter } from "./limits.js";
 import { challengeOf, requestContext, requireToken } from "./auth.js";
 
@@ -65,30 +66,51 @@ export function mountMcp(app: FastifyInstance, deps: McpDeps): void {
     const state = ctx.authInfo?.extra?.["witan"] as RequestState | undefined;
     return deps.tools && state ? newToolServer(deps.tools, state) : new McpServer(SERVER_INFO, { capabilities: { tools: {} } });
   });
+  app.addHook("preClose", async () => deps.tools?.searches.close());
   app.addHook("onClose", async () => {
     await handler.close();
   });
 
   app.post("/mcp", { onRequest: guard }, async (req: FastifyRequest, reply: FastifyReply) => {
-    const state: RequestState = { token: requestContext(req), rejected: false };
+    const state: RequestState = { token: requestContext(req), rejected: false, calls: [] };
     if (Array.isArray(req.body) && req.body.length > MAX_MESSAGES) {
       return reply.code(400).header("cache-control", "no-store").send({ jsonrpc: "2.0", error: { code: -32600, message: `Invalid Request: at most ${MAX_MESSAGES} messages in one request` }, id: null });
     }
     // REQ-TOOL-014: after the token is verified and before anything of the call is looked at but the tool names. One answer, whatever the call names.
-    const wait = deps.limiter.take(state.token, calledTools(req.body));
-    if (wait !== null) return reply.code(429).header("retry-after", String(wait)).header("cache-control", "no-store").send({ error: "rate_limited" });
+    const called = calledTools(req.body);
+    const limited = (seconds: number) => reply.code(429).header("retry-after", String(seconds)).header("cache-control", "no-store").send({ error: "rate_limited" });
+    // The places in the search queue first: a call refused for want of one counts on no limit.
+    const leave = deps.tools ? deps.tools.searches.take(state.token.handle, called.filter((t) => t === "brain_search").length) : () => undefined;
+    if (!leave) return limited(RETRY_AFTER_SECONDS);
+    const wait = deps.limiter.take(state.token, called);
+    if (wait !== null) {
+      leave();
+      return limited(wait);
+    }
     const authInfo: AuthInfo = { token: "", clientId: state.token.clientId, scopes: [OAUTH_SCOPE], extra: { witan: state } };
-    const res = await handler.fetch(toWebRequest(req, deps.cfg), { parsedBody: req.body, authInfo });
+    let res: Response;
+    try {
+      res = await handler.fetch(toWebRequest(req, deps.cfg), { parsedBody: req.body, authInfo });
+    } catch (e) {
+      leaveWhenDone(leave, state.calls)();
+      throw e;
+    }
+    const done = leaveWhenDone(leave, state.calls);
     // A context that is established but no longer valid (a blocked agent, another org) is HTTP 401 whatever the call was (REQ-TOOL-013).
     if (state.rejected) {
       await res.body?.cancel().catch(() => undefined);
+      done();
       return reply.code(401).header("www-authenticate", challengeOf(deps.cfg)).header("cache-control", "no-store").send({ error: "unauthorized" });
     }
     reply.code(res.status);
     res.headers.forEach((value, key) => void reply.header(key, value));
     // Every response of this endpoint may carry item data (REQ-RET-010, REQ-AUTHZ-039).
     reply.header("cache-control", "private, no-store");
-    return reply.send(res.body ? Readable.fromWeb(res.body as NodeReadableStream) : undefined);
+    if (!res.body) {
+      done();
+      return reply.send(undefined);
+    }
+    return reply.send(Readable.fromWeb(res.body as NodeReadableStream).once("close", done));
   });
 
   const notAllowed = { onRequest: guard };

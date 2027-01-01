@@ -23,6 +23,8 @@ export const FRESHNESS: Readonly<Record<FreshnessKind, FreshnessRule>> = {
   "account.enable": "fresh",
   // Granting or removing the admin role (one's own included) and creating or removing a steward role: all required (first and second rows).
   "account.roles": "fresh",
+  // Setting, changing and removing it (REQ-PRIN-026 item 2).
+  "account.display_name": "fresh",
   "account.sessions_revoke": "fresh_if_target_admin",
   "account.password_reenable": "fresh",
   "account.reset": "fresh",

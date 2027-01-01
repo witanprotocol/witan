@@ -28,7 +28,7 @@ import { humanRoute } from "./pages.js";
 import { shellFor } from "./shell.js";
 import { qrSvg } from "./qr.js";
 import { oneValue } from "./refs.js";
-import { csrfOk, issueCsrf, MAX_PASSWORD_LENGTH, safeReturnTo } from "./signin.js";
+import { csrfOk, issueCsrf, MAX_PASSWORD_LENGTH, returnToOf } from "./signin.js";
 import { whenText } from "./time.js";
 
 export interface EnrolPageDeps {
@@ -175,7 +175,7 @@ ${!recovery && !binding && bound ? html`<h2>Password</h2>
     const session = await sessionOf(req);
     if (!session) return toSignin(req, reply);
     const q = req.query as Record<string, unknown>;
-    const returnTo = q["return_to"] !== undefined ? safeReturnTo(q["return_to"], cfg.publicBaseUrl) : undefined;
+    const returnTo = q["return_to"] !== undefined ? returnToOf(req, cfg.publicBaseUrl) : undefined;
     // A binding or recovery session that tried an admin address is sent here with a fixed key and told why (REQ-SEC-082 item 3; Uma I1).
     const adminNote = q["notice"] === "admin" ? html`<p class="notice" role="note">${FIXED.afterSignin}</p>\n` : "";
     return factorsPage(reply, session, { prompt: q["prompt"] === "1", done: html`${adminNote}${doneLine(q)}`, ...(returnTo ? { returnTo } : {}) });

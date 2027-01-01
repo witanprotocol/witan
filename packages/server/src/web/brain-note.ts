@@ -3,6 +3,8 @@
 // One note of the Brain pages (REQ-BRAIN-011): where it is and who can read it, the note in full, and what the server knows about it. Read only.
 import type { FastifyInstance } from "fastify";
 import { checkVersionsForBrain, commitBrainReads, establishPageContext } from "../authz/page.js";
+import { KeyServiceUnavailable } from "../crypto/key-service.js";
+import type { PersonHandle } from "../directory/types.js";
 import { loadVersionMeta, type VersionMeta } from "../items/store.js";
 import { requestFor, worseLevel } from "./approval.js";
 import { linksHtml, loadLinks, titlesOf } from "./brain-links.js";
@@ -21,6 +23,7 @@ const WRITER_EVENTS: Record<string, string> = { ...EVENTS, propose: "Sent for ap
 
 interface AppEntry {
   status: string;
+  registration: string;
   level: string;
   redirect_hosts: string[];
 }
@@ -43,18 +46,19 @@ const levelOf = (l: string | null): keyof typeof APP_LEVEL => (l !== null && Obj
 /**
  * The app a note was written with (REQ-PRIN-013, REQ-WRT-021): first what the server knows (where it runs and returns to, how it is known, the warning, what the
  * admin decided), and last, in a block of its own, the name the app chose. When its level changed, one line says both; the warning is for the weaker one.
+ * Whose name it is, the registration in the registry says and never the shape of the client ID, as on the approval page (#128).
  */
 function appFact(meta: VersionMeta, entry: AppEntry | undefined, own: boolean, show: (s: string) => Html): Html {
   if (meta.agentClientId === null) return html`<dd class="wide">None: written by a person.</dd>`;
-  const registered = !meta.agentClientId.startsWith("https://");
-  let host = meta.agentClientId;
+  const registered = entry?.registration === "pre_registered";
+  let host: string | null = null;
   try {
-    host = new URL(meta.agentClientId).host || host;
+    if (meta.agentClientId.startsWith("https://")) host = new URL(meta.agentClientId).host;
   } catch {
     // shown as the whole client ID
   }
   const returns = (entry?.redirect_hosts ?? []).map((h) => h.replace(/^https:\/\//, "")).join(", ");
-  const from = registered ? html`${show(meta.agentName ?? meta.agentClientId)}, an app registered with this server` : html`An AI app at ${show(host)}`;
+  const from = registered ? html`${show(meta.agentName ?? meta.agentClientId)}, an app registered with this server` : host !== null ? html`An AI app at ${show(host)}` : html`An AI app with client ID ${show(meta.agentClientId)}`;
   const then = levelOf(meta.agentLevel);
   const now = entry ? levelOf(entry.level) : then;
   const known = then === now ? APP_LEVEL[now].alone : `When it wrote this, ${APP_LEVEL[then].then}. Now ${APP_LEVEL[now].now}.`;
@@ -65,11 +69,25 @@ ${known === null ? "" : html`<dd class="wide">${known}</dd>\n`}${warning === nul
 <dd class="wide">${nameBlock(show(meta.agentName), CHOSEN_MARK_APP)}</dd>`}`;
 }
 
+/**
+ * The display names of these people, each from that person's own record. As in the tools (`withNames`): a record that does not open gives no name, an outage gives
+ * no page, and it is asked only when the page has given its connection back.
+ */
+async function displayNames(b: BrainPages, handles: readonly string[]): Promise<Map<string, string>> {
+  const opened = (await b.deps.tools.accounts?.openRecords(handles.map((h) => h as PersonHandle))) ?? new Map<PersonHandle, never>();
+  const names = new Map<string, string>();
+  for (const [handle, o] of opened) {
+    if (o.kind === "unavailable") throw new KeyServiceUnavailable();
+    if (o.kind === "ok" && o.record.displayName !== undefined) names.set(handle, o.record.displayName);
+  }
+  return names;
+}
+
 /** Who approved a note, so that two people do not read as one and one does not read as two (decision #381). */
-function approver(meta: VersionMeta, viewer: string): string {
+function approver(meta: VersionMeta, viewer: string, names: ReadonlyMap<string, string>): Html | string {
   if (meta.approverHandle === null) return "No one yet";
   const same = meta.approverHandle === meta.writerHandle;
-  return personName(meta.approverHandle, viewer, same ? "The same colleague" : meta.writerHandle === viewer ? "A colleague" : "Another colleague");
+  return personName(meta.approverHandle, viewer, names, same ? "The same colleague" : meta.writerHandle === viewer ? "A colleague" : "Another colleague");
 }
 
 /**
@@ -108,9 +126,10 @@ export function registerNote(app: FastifyInstance, b: BrainPages): void {
     const events = (await ctx.client.query<{ event: string; at: Date }>("select event, at from version_events where version_id = $1 order by id", [id])).rows;
     const back = own ? (await ctx.client.query<{ decided_at: Date | null }>("select decided_at from proposals where version_id = $1 and state = 'rejected'", [id])).rows[0]?.decided_at : null;
     const entry =
-      meta.agentClientId === null ? undefined : (await ctx.client.query<AppEntry>("select status, level, redirect_hosts from agents where client_id = $1", [meta.agentClientId])).rows[0];
+      meta.agentClientId === null ? undefined : (await ctx.client.query<AppEntry>("select status, registration, level, redirect_hosts from agents where client_id = $1", [meta.agentClientId])).rows[0];
     const sides = [await loadLinks(b, r, ref, "based", body, null), await loadLinks(b, r, ref, "used", null, null)];
     await commitBrainReads(ctx, { content: [ref], titles: titlesOf(sides) });
+    const names = await displayNames(b, [meta.writerHandle, ...(meta.approverHandle !== null ? [meta.approverHandle] : [])]);
 
     let markers = 0;
     const show = (s: string): Html => {
@@ -143,7 +162,7 @@ export function registerNote(app: FastifyInstance, b: BrainPages): void {
 <p>Returned to you on ${day(back)}. Not shared.</p>` : ""}`;
     const words = mine ? WRITER_EVENTS : EVENTS;
     const history = events.flatMap((e) => (words[e.event] === undefined ? [] : [html`<li>${words[e.event]} <time datetime="${e.at.toISOString()}">${day(e.at)}</time></li>`]));
-    const approval = html`${approver(meta, ctx.person)}${meta.approverHandle !== null && meta.approvedAt ? `, ${day(meta.approvedAt)}` : ""}${meta.approverHandle === meta.writerHandle ? ". No second person reviewed it." : ""}`;
+    const approval = html`${approver(meta, ctx.person, names)}${meta.approverHandle !== null && meta.approvedAt ? `, ${day(meta.approvedAt)}` : ""}${meta.approverHandle === meta.writerHandle ? ". No second person reviewed it." : ""}`;
     // Of a private note that waits for nobody, nobody was asked, or it came back: the page says nothing about an approval.
     const asked = !own || meta.status === "pending";
     return {
@@ -159,7 +178,7 @@ ${content}
 </section>
 <section class="about-version" aria-label="About this note">
 <dl class="facts">
-<dt>Written by</dt><dd>${personName(meta.writerHandle, ctx.person)}</dd>
+<dt>Written by</dt><dd>${personName(meta.writerHandle, ctx.person, names)}</dd>
 ${asked ? html`<dt>Approved by</dt><dd>${approval}</dd>\n` : ""}<dt>Review</dt><dd>${meta.trustLevel === "reviewed" ? "A person approved it for sharing" : "No one has approved it for sharing"}</dd>
 ${label ? html`<dt>Label</dt><dd>${label}</dd>\n` : ""}${history.length === 0 ? "" : html`<dt>History</dt><dd><ul class="history" role="list">${history}</ul></dd>\n`}<dt class="wide">Written with</dt>
 ${appRows}

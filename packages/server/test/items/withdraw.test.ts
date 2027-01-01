@@ -109,6 +109,8 @@ describe("withdraw (T15)", () => {
     const records = await audited();
     expect(records.map((r) => [r.action, r.actor_kind])).toEqual([["version.system_reject", "system"], ["version.system_reject", "system"]]);
     for (const id of [z7, y]) expect(JSON.stringify(records)).toContain(id);
+    // The log says it was a withdraw that sent them back, and names no note (REQ-AUD-070).
+    expect(records.map((r) => r.attrs)).toEqual([{ cause: "source_withdrawn" }, { cause: "source_withdrawn" }]);
     ok(await get(z7, a.e.w.carol));
   });
 

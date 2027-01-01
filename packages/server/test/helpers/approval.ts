@@ -76,7 +76,7 @@ export async function startApprovalEnv(): Promise<ApprovalEnv> {
     clock: e.k.clock,
     throttle: NO_WAIT,
     audit: audit.audit,
-    tools: e.depsFor(),
+    tools: { ...e.depsFor(), accounts: store },
     log: (m) => logs.push(m),
   });
   await app.ready();

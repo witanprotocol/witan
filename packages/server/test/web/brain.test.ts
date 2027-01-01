@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import type { PersonHandle } from "../../src/directory/types.js";
 import { ReadAudit } from "../../src/items/read-audit.js";
+import { MAX_SEARCHES_PER_PERSON, SEARCHES_AT_ONCE, SearchQueue } from "../../src/search/queue.js";
 import { HUMAN_PAGES } from "../../src/web/pages.js";
 import { startApprovalEnv, type ApprovalEnv } from "../helpers/approval.js";
 import { Browser } from "../helpers/factors.js";
@@ -387,7 +389,7 @@ describe("the Brain pages", () => {
     });
 
     it("puts the note with the rarest word first, and small words decide nothing; codes, prices and other scripts are found as typed (decision #381)", async () => {
-      for (const t of ["Delivery times", "Late arrival", "Late deliveries", "Order AB-1234", "Rate 19.95 per unit", "हिन्दी नोट"]) await shared(w().scopes.fin, t, w().carol, "-");
+      for (const t of ["Delivery times", "Late arrival", "Late deliveries", "Order AB-1234", "Rate 19.95 per unit", "Next.js upgrade", "हिन्दी नोट"]) await shared(w().scopes.fin, t, w().carol, "-");
       for (let i = 1; i <= 26; i++) await shared(w().scopes.fin, `The office ${i}00 for a unit`, w().carol, "the office");
       const found = async (q: string) => {
         await later(1);
@@ -400,6 +402,7 @@ describe("the Brain pages", () => {
         "late delivery": ["Late deliveries", "Late arrival", "Delivery times"], // two equally rare words: the first typed
         "the ab-1234": ["Order AB-1234", "The office"],
         "unit 19.95": ["Rate 19.95 per unit", "The office"],
+        "arrival next.js": ["Late arrival", "Next.js upgrade"], // a short form of ordinary writing decides nothing (#198)
       };
       for (const [q, want] of Object.entries(first)) expect((await found(q)).slice(0, want.length).map((t) => t?.replace(/^(The office) .*/, "$1")), q).toEqual(want);
       for (const [q, want] of Object.entries({ "AB-1234": "Order AB-1234", "(ab-1234),": "Order AB-1234", "1234": "Order AB-1234", "€19.95": "Rate 19.95 per unit", हिन्दी: "हिन्दी नोट" })) expect(await found(q), q).toEqual([want]);
@@ -473,17 +476,47 @@ describe("the Brain pages", () => {
       expect(text((await get(alice, "/brain")).body)).not.toContain(stopped);
     });
 
-    it("a session that ends while the search is prepared gets no title", async () => {
+    it("a search waits for its turn: who is signed out or disabled meanwhile gets no title, without a place it is unavailable, and every place comes back (REQ-BRAIN-008)", async () => {
       await shared(w().scopes.fin, "Zebra list");
       const at = (await send(alice, { q: "zebra" })).headers["location"] as string;
-      const embed = vi.spyOn(a.e.embedder, "embed").mockImplementationOnce(async (texts) => {
-        await a.sessions.revokeSessionsFor(w().alice as never);
-        return texts.map(() => [1]);
-      });
-      const res = await get(alice, at);
-      embed.mockRestore();
-      expect([res.statusCode, res.headers["location"]]).toEqual([303, `/signin?return_to=${encodeURIComponent(at)}`]);
-      expect(await logged()).toEqual([]);
+      const enter = vi.spyOn(SearchQueue.prototype, "enter");
+      try {
+        expect((await get(alice, at)).body).toContain("Zebra list");
+        const queue = enter.mock.contexts[0] as SearchQueue;
+        const free = () => {
+          const leave = queue.take(w().alice, MAX_SEARCHES_PER_PERSON);
+          leave?.();
+          return leave !== null;
+        };
+        expect(free()).toBe(true);
+        await pool().query("delete from readlog.entries");
+        const during = async (change: () => Promise<unknown>) => {
+          const ends = await Promise.all(Array.from({ length: SEARCHES_AT_ONCE }, () => queue.turn("others")));
+          const calls = enter.mock.calls.length;
+          const answer = get(alice, at);
+          await expect.poll(() => enter.mock.calls.length).toBe(calls + 1);
+          await change();
+          ends.forEach((end) => end());
+          const res = await answer;
+          expect(free()).toBe(true);
+          return res;
+        };
+        const status = (to: string) => pool().query("update users set status = $2 where person_id = (select id from persons where person_handle = $1)", [w().alice, to]);
+        const signIn = [303, `/signin?return_to=${encodeURIComponent(at)}`];
+        const disabled = await during(() => status("disabled"));
+        await status("active");
+        expect([disabled.statusCode, disabled.headers["location"]]).toEqual(signIn);
+        const leave = queue.take(w().alice, MAX_SEARCHES_PER_PERSON);
+        const refused = await get(alice, at);
+        leave?.();
+        expect(refused.statusCode).toBe(503);
+        expect(text(refused.body)).toBe("Witan Unavailable Try again in a few minutes. Back to Brain");
+        const ended = await during(() => a.sessions.revokeSessionsFor(w().alice as never));
+        expect([ended.statusCode, ended.headers["location"]]).toEqual(signIn);
+        expect(await logged()).toEqual([]);
+      } finally {
+        enter.mockRestore();
+      }
     });
 
     it("gives 25 at a time, exact words first; a note that does not open takes no place; the next page belongs to this search (TC-LEAK-097)", async () => {
@@ -527,7 +560,7 @@ describe("the Brain pages", () => {
       expect(t).toContain("Written by A colleague Approved by Another colleague, 28 November Review A person approved it for sharing Label");
       for (const name of ["bob", "carol"]) expect(t).not.toContain(name);
       expect(t).toContain("Label handbook");
-      expect(t).toMatch(/History Written \d+ \w+ Approved \d+ \w+ Written with An AI app at app\.example/);
+      expect(t).toMatch(/History Written \d+ \w+(?: \d{4})? Approved \d+ \w+(?: \d{4})? Written with An AI app at app\.example/);
       for (const hidden of ["Sent for approval", "Returned", "steward", "scope"]) expect(t).not.toContain(hidden);
       expect(t).toContain("Warning: another program on the writer&#39;s computer could pretend to be this app. Not known to this server any more. Name chosen by the app Allowed by your admin Dates follow world time (UTC), so a date can be one day off from yours. Based on");
       expect(await logged()).toEqual([`${id} ${w().scopes.fin} read`]);
@@ -549,6 +582,27 @@ describe("the Brain pages", () => {
       }
     });
 
+    it("names the writer and the approver by display name where they have one, and gives no page when the names cannot be read (REQ-BRAIN-011, REQ-PRIN-026)", async () => {
+      const id = await shared(w().scopes.fin, "The note");
+      await pool().query("update item_versions set approver_handle = $2, approved_at = '2026-11-28T10:00:00Z', trust_level = 'reviewed' where id = $1", [id, w().carol]);
+      const show = (h: string, name?: string) => a.store.changeRecord(h as PersonHandle, (r) => (name === undefined ? void delete r.displayName : void (r.displayName = name)));
+      const names = vi.spyOn(a.store, "openRecords");
+      try {
+        await show(w().bob, "Bob <i>Jones</i>");
+        const body = (await get(alice, note(id))).body;
+        expect(body).toContain("<bdi>Bob &#60;i&#62;Jones&#60;/i&#62;</bdi>");
+        expect(text(body)).toMatch(/Written by Bob \S+Jones\S+ Approved by Another colleague, 28 November/);
+        await show(w().carol, "Carol Smith");
+        expect(text((await get(alice, note(id))).body)).toContain("Approved by Carol Smith , 28 November");
+        names.mockImplementation(async (hs) => new Map(hs.map((h) => [h, { kind: "unavailable" } as never])));
+        const res = await get(alice, note(id));
+        expect([res.statusCode, res.body.includes("The note text")]).toEqual([503, false]);
+      } finally {
+        names.mockRestore();
+        for (const h of [w().bob, w().carol]) await show(h);
+      }
+    });
+
     it("says in plain words how the app is known, once, and both levels when that changed (REQ-WRT-021)", async () => {
       const app = async (then: string, now: string, writer = w().bob) => {
         const clientId = `https://${then}${now}.example/client`.toLowerCase();
@@ -565,6 +619,14 @@ describe("the Brain pages", () => {
       expect(await app("A2", "A3")).toBe("When it wrote this, its identity was tied to its own website. Now it runs on a computer where another program could pretend to be it. Warning: another program on the writer's computer could pretend to be this app.");
       expect(await app("A4", "A1")).toBe("When it wrote this, Witan could not confirm which app it was. Now it proves its identity with a key or secret. Warning: Witan cannot confirm which app this is.");
       expect(await app("A1", "A2")).toBe("When it wrote this, it proved its identity with a key or secret. Now its identity is tied to its own website.");
+      // Whose name it is, the registration says and never the shape of the client ID (#128): only a name the deployment gave stands first.
+      const named = async (clientId: string, registration: string | null) => {
+        if (registration !== null) await pool().query("insert into agents (client_id, org_id, registration, auth_method, redirect_hosts, level, status) values ($1, $2, $3, 'none', '{app.example}', 'A1', 'approved') on conflict do nothing", [clientId, w().orgId, registration]);
+        const id = await a.e.put({ scope: w().scopes.fin, kind: "group", status: "published", writer: w().bob, title: "The note", content: "x", agent: { clientId, level: "A1", name: "Helper" } });
+        return /Written with (.*) Dates follow/.exec(text((await get(alice, note(id))).body))?.[1];
+      };
+      expect(await named("https://given.example/client", "pre_registered")).not.toContain("Name chosen by the app");
+      expect(await named("gone-app", null)).toMatch(/^An AI app with client ID gone-app.* Name chosen by the app Helper$/);
     });
 
     it("the person's own notes: waiting says the fixed line, returned says when and gives no cause, and nobody else opens them (TC-LEAK-088)", async () => {

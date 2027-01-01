@@ -30,7 +30,7 @@ export async function listedScopesForWrite(db: Db, a: { person: string; privateS
   return [...scopes].sort();
 }
 
-/** The listed scopes of these versions of the person's own, whichever of them the agent of this request may read (migration 0086). */
+/** The listed scopes of these versions of the person's own, whichever of them the agent of this request may read (migration 0087). */
 async function ownListedScopes(db: Db, ids: readonly string[]): Promise<string[]> {
   if (ids.length === 0) return [];
   const { rows } = await db.query<{ s: string }>("select witan_own_listed_scopes($1::text[]) as s", [[...new Set(ids)]]);

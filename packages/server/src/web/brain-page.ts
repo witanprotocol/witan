@@ -42,6 +42,7 @@ export interface BrainGoTo {
   goTo: string;
 }
 type Answer = BrainView | BrainGoTo | null;
+type Prepare = (req: FastifyRequest, session: PageSession) => Promise<(() => void) | undefined>;
 
 export interface BrainRequest {
   ctx: PageCtx;
@@ -71,9 +72,9 @@ export class BrainPages {
 
   /**
    * Registers one Brain page. Every one goes through `#serve`, and every answer says `private, no-store`. `prepare` does slow work before the page takes a
-   * database connection.
+   * database connection, the wait for a turn last; what it returns ends that turn.
    */
-  route(app: FastifyInstance, method: "GET" | "POST", path: string, kind: BrainKind, view: (r: BrainRequest, req: FastifyRequest) => Promise<Answer>, prepare?: (req: FastifyRequest, session: PageSession) => Promise<void>): void {
+  route(app: FastifyInstance, method: "GET" | "POST", path: string, kind: BrainKind, view: (r: BrainRequest, req: FastifyRequest) => Promise<Answer>, prepare?: Prepare): void {
     humanRoute(app, { method, path, session: "page", privateCache: true }, async (req, reply) => this.#serve(req, reply, kind, (r) => view(r, req), prepare));
   }
 
@@ -81,7 +82,7 @@ export class BrainPages {
    * Answers one request: the checks that do not depend on what it names, then `view` with the person's own page request. `view` returns null for what the person
    * may not see, whatever the reason: one answer, the same as for a random ID (REQ-BRAIN-010). Any failure is the one "unavailable" page.
    */
-  async #serve(req: FastifyRequest, reply: FastifyReply, kind: BrainKind, view: (r: BrainRequest) => Promise<Answer>, prepare?: (req: FastifyRequest, session: PageSession) => Promise<void>): Promise<FastifyReply> {
+  async #serve(req: FastifyRequest, reply: FastifyReply, kind: BrainKind, view: (r: BrainRequest) => Promise<Answer>, prepare?: Prepare): Promise<FastifyReply> {
     if (kind !== "home" && isPreload(req)) return notOpenedPage(reply);
     if (kind === "list" && req.method === "GET" && !isOwnNavigation(req)) return reply.code(303).header("location", HOME).send();
     if (kind !== "home" && isBackground(req)) return notOpenedPage(reply);
@@ -101,10 +102,11 @@ export class BrainPages {
     }
     const laters: Array<() => Promise<void>> = [];
     let ctx: PageCtx | undefined;
+    let endTurn: (() => void) | undefined;
     try {
       if (prepare) {
-        await prepare(req, session);
-        // That took time: a session that ended meanwhile gets no page.
+        endTurn = await prepare(req, session);
+        // That took time: a session that ended meanwhile gets no page (REQ-BRAIN-008). The page request below decides everything else from the facts of now.
         if (!(await signedIn())) return toSignin();
       }
       ctx = await establishPageContext(this.deps.tools.context, session.handle, session.id, { brain: kind === "home" ? "home" : "notes" });
@@ -114,11 +116,13 @@ export class BrainPages {
       if (shown !== null && "goTo" in shown) return reply.code(303).header("location", shown.goTo).send();
       return shown === null ? notFoundPage(reply) : await this.#send(reply, session, shown);
     } catch (e) {
-      if (e instanceof ContextRejected) return notFoundPage(reply);
+      // A person who was disabled while the request waited is answered as somebody who is not signed in (REQ-BRAIN-008).
+      if (e instanceof ContextRejected) return endTurn ? toSignin() : notFoundPage(reply);
       this.deps.log?.(`brain page unavailable: ${e instanceof ContextUnavailable ? "context" : e instanceof Error ? e.constructor.name : "unexpected"}`);
       return sendHtml(reply, 503, page("Unavailable", html`<h1>Unavailable</h1><p>Try again in a few minutes.</p><p><a href="/brain">Back to Brain</a></p>`));
     } finally {
       await ctx?.abort().catch(() => undefined);
+      endTurn?.();
       for (const later of laters) await later().catch(() => undefined);
     }
   }
@@ -156,10 +160,13 @@ export const notePath = (versionId: string): string => `/brain/notes/${versionId
 /** A name or title as a page shows it, bidi isolated. */
 export const nameOf = (s: string): Html => html`<bdi>${showText(s).html}</bdi>`;
 /**
- * How these pages name the writer or the approver of a note: the one place that decides it. A sign-in name is never shown here (REQ-BRAIN-011, REQ-PRIN-026). A
- * display name, once an account can have one, takes the place of `other`.
+ * How these pages name the writer or the approver of a note: the one place that decides it. A sign-in name is never shown here (REQ-BRAIN-011, REQ-PRIN-026).
+ * `names` holds the display names; whoever has none is `other`.
  */
-export const personName = (handle: string, viewer: string, other = "A colleague"): string => (handle === viewer ? "You" : other);
+export const personName = (handle: string, viewer: string, names: ReadonlyMap<string, string>, other = "A colleague"): Html | string => {
+  const name = names.get(handle);
+  return handle === viewer ? "You" : name === undefined ? other : nameOf(name);
+};
 /** Who can read a place, as the start of a sentence. */
 export const readersOf = (p: Place): Html => (p.isOrg ? html`Everyone at ${nameOf(p.name)}` : html`Everyone in ${nameOf(p.name)}`);
 

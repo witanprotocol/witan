@@ -13,7 +13,7 @@
 // THE MATCHING RULE of slice 2a: every version the caller may see that has a projection row is a candidate and a match (REQ-RET-012 lets a vector
 // ranker treat every candidate as a match). The keyword half ranks those whose text holds at least one word of the query; the rest are ranked by
 // the vector half alone. Nothing is dropped for lacking a keyword.
-// A version that holds an address or a code of the query as written ("anna.smith@example.com", "AB-1234"; `wholeForms`) comes before every version that
+// A version that holds an address or a code of the query as written ("anna.smith@example.com", "AB-1234"; `decidingForms`) comes before every version that
 // does not: its score is above anything the two ranks can add up to. The keyword rank is `ts_rank`, in which a word counts for less each time it is
 // repeated, so the parts that many addresses share do not outweigh the words a version lacks (#190).
 import type { RequestCtx } from "../authz/context.js";
@@ -68,6 +68,25 @@ function tsqueryOf(query: string): string | null {
   return words.length === 0 ? null : words.map((w) => `'${w}'`).join(" | ");
 }
 
+/**
+ * The addresses and codes of the query that decide the order: an e-mail or web address, a file name, a number such as "DIT-531", or a form with four digits or
+ * more (five without a letter: "50/50" is no code). Any other whole form is ordinary writing ("Next.js", "24/7", "yes/no/maybe", "v1.2", "covid-19"): in a
+ * question its words count like the other words and no more (#198), and it decides only when nothing but such forms was typed. A name that ends in ".js" is
+ * taken for a product, so a script's file name in a question does not decide either.
+ */
+export function decidingForms(query: string): string[] {
+  const text = keywordText(query);
+  const alone = text.split(/\s+/u).every((piece) => wordsIn(piece).length === 0 || wholeForms(piece).length > 0);
+  const decides = (form: string): boolean =>
+    alone ||
+    form.includes("@") ||
+    (form.match(/\p{N}/gu)?.length ?? 0) >= (/\p{L}/u.test(form) ? 4 : 5) ||
+    /\p{L}{2}[-/]\p{N}{3}/u.test(form) ||
+    // A letter somewhere before the dot: "scan001.pdf" is a file, "16.dezember" is a day.
+    /\p{L}[^./]+\.\p{L}{2}/u.test(form.replace(/[^./]+\.js(?![^/-])/gu, ""));
+  return wholeForms(text).filter(decides).slice(0, 32);
+}
+
 /** One word of a search on the Brain pages: what it matches, and what counts as the word itself. */
 interface PageWord {
   /** Quoted `tsquery` lexemes joined by OR. */
@@ -83,7 +102,7 @@ interface PageWord {
  * The words of a search on the Brain pages, for a person who types the word they remember (decision #381): `loose` also finds words that begin like one of the
  * search. A longer word loses its last letters, so that "deliveries" finds "delivery"; a short one or one with a digit has to be the word itself. A word of one
  * or two letters finds something only when the search has no longer one. A small word ("the", "for") finds notes and never decides their order, unless the
- * search has nothing else.
+ * search has nothing else. A short form of ordinary writing ("Next.js", "24/7") does not either: its words count like the others (`decidingForms`, #198).
  */
 function pageWordsOf(query: string): PageWord[] {
   const size = (w: string): number => [...w].length;
@@ -102,8 +121,10 @@ function pageWordsOf(query: string): PageWord[] {
   const exact = (w: string): string => `'${w}'`;
   // The form the index keeps of an address or a code, without the signs around it (`wholeForms`). It holds no quote.
   const form = (t: string): string => wholeForms(t).map((f) => `'${f.replaceAll("\\", "\\\\")}'`).join(" | ");
+  const deciding = new Set(decidingForms(query));
+  const decides = (t: string): boolean => large(t) && (wholeForms(t).length === 0 || wholeForms(t).some((f) => deciding.has(f)));
   const words = [
-    ...[...new Set(typed)].map((t) => ({ loose: form(t), exact: form(t), typed: t, counts: large(t) })),
+    ...[...new Set(typed)].map((t) => ({ loose: form(t), exact: form(t), typed: t, counts: decides(t) })),
     ...all.filter((w) => !long || size(w) > 2 || digit(w)).map((w) => ({ loose: loose(w), exact: exact(w), typed: null, counts: large(w) })),
   ].slice(0, 31); // two bits for each in the place in the ranking
   return words.some((w) => w.counts) ? words : words.map((w) => ({ ...w, counts: true }));
@@ -214,7 +235,7 @@ export async function ranked(
       words.map((w) => w.typed),
       words.map((w) => w.counts),
       // On the Brain pages the typed pieces already decide the order.
-      forPage ? [] : wholeForms(keywordText(req.query)).slice(0, 32),
+      forPage ? [] : decidingForms(req.query),
     ]);
     return rows;
   } catch (e) {

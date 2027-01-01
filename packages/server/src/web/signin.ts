@@ -58,8 +58,8 @@ export function safeReturnTo(raw: unknown, base: URL): string {
   return /^[\x21-\x7e]+$/.test(out) && !out.startsWith("//") ? out : "/";
 }
 
-/** The way back that the address of a sign-in page names. A list opens only from this server's own pages (REQ-BRAIN-009 item 2), so a link of another site cannot name one. */
-function returnToOf(req: FastifyRequest, base: URL): string {
+/** The way back that the address of a page names (sign-in, step-up, notices, factors). A list opens only from this server's own pages (REQ-WRT-029 item 7), so a link of another site cannot name one. */
+export function returnToOf(req: FastifyRequest, base: URL): string {
   const to = safeReturnTo((req.query as Record<string, unknown>)["return_to"], base);
   return !isOwnNavigation(req) && leadsToList(to, base) ? HOME : to;
 }
@@ -511,7 +511,8 @@ export function registerSignin(app: FastifyInstance, deps: SigninDeps): void {
       200,
       page(
         "Home",
-        html`<h1>Witan</h1><p class="muted">You are signed in.</p>
+        html`<h1>Witan</h1>
+<p class="muted">You are signed in.</p>
 <ul>
 ${admin ? html`<li><a href="/admin">Administration</a></li>
 ` : ""}${steward ? html`<li><a href="/approvals">Waiting for approval</a></li>
