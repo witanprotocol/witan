@@ -82,6 +82,23 @@ export function grep(target: Buffer, strings: (string | Buffer)[]): string[] {
   return hits;
 }
 
+/**
+ * The places of a page or an answer that hold a value drawn at random, by where they stand and their length: the cursor and the kept search of an address, the
+ * cursor of a tool's answer, the anti-CSRF field, the cookies, and the IDs, person handles and factor references the server mints. A new kind of random value is
+ * added here; until then it can only fail a case by chance, never hide a name.
+ */
+const RANDOM_VALUES: RegExp[] = [
+  /(?<=[?&;](?:cursor|s)=)[A-Za-z0-9_-]{22,}/g,
+  /(?<="next_cursor\\*":\s*\\*")[A-Za-z0-9_-]{22,}/g,
+  /(?<=name="csrf" value=")[A-Za-z0-9_-]{43}(?=")/g,
+  /(?<=__Host-witan_[a-z]+=)[A-Za-z0-9_-]{22,}/g,
+  /(?<![A-Za-z0-9])fac_[A-Za-z0-9_-]{22}(?![A-Za-z0-9_-])/g,
+  /(?:sc|it|iv|dk|ra|rk|act)_[0-9a-hjkmnp-tv-z]{26}(?![A-Za-z0-9])/g,
+  /(?<![A-Za-z0-9])[a-z2-7]{26}(?![A-Za-z0-9])/g,
+];
+/** The text without its random values: a short name (`S-fin`, `carol`) can stand in one of them by chance. Everything else stays, so a name is still found wherever else it is. */
+export const withoutRandom = (text: string): string => RANDOM_VALUES.reduce((t, re) => t.replace(re, "<random>"), text);
+
 /** The members of an uncompressed tar (ustar, as `pg_basebackup -Ft` writes it): name and bytes. */
 export function tarMembers(tar: Buffer): { name: string; data: Buffer }[] {
   const out: { name: string; data: Buffer }[] = [];

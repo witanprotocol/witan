@@ -7,6 +7,7 @@
 import { randomBytes } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { ADMIN_FORM, nextPageHref, rowsOf } from "../admin-driver.js";
+import { withoutRandom } from "../grep.js";
 import { Pg, type Browser } from "../pages.js";
 import { drainQueue, propose, queueOf, shape as wholeAnswer, stateOf, stepUpAccepted, uniq, versionPage, withdraw } from "./approval-support.js";
 import { adminSupport } from "./admin-support.js";
@@ -96,7 +97,7 @@ export function adminLeakCases(w: World): void {
         const versionIds = (await a.sql("item", "select id from item_versions limit 300")).trim().split(/\s+/).filter((x) => x !== "");
         for (const p of pages) {
           expect(p.text, "no total of entries or records on a page").not.toMatch(/\b(total|of \d+ (entries|records)|\d+ (entries|records) in total)\b/i);
-          expect(p.html, "no seq value on a page").not.toMatch(/\bseq\b/i);
+          expect(withoutRandom(p.html), "no seq value on a page").not.toMatch(/\bseq\b/i);
           for (const s of fin) expect(p.html.includes(s), `a page shows no ID, title or label of S-fin or ORG1 (${s.slice(0, 12)})`).toBe(false);
           for (const v of versionIds) expect(p.html.includes(v), `a page shows no version ID (${v.slice(0, 8)})`).toBe(false);
         }

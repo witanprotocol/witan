@@ -291,7 +291,8 @@ describe("test seam: seeding", () => {
         sources: { declared: [], observed: [], chain: [], request: [] }, sealed: null,
       });
       const v = await seed();
-      const text = JSON.stringify(await get(v.version_id));
+      // Without the person handles and the org ID, random base32 in which a short name can stand by chance.
+      const text = JSON.stringify(await get(v.version_id)).replace(/"[a-z2-7]{26}"/g, '"<random>"');
       for (const secret of ["CANARY-I", "S-fin", "alice", "carol", "G-fin"]) expect(text).not.toContain(secret);
     });
   });

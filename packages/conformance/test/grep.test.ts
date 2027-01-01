@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
 import { describe, expect, it } from "vitest";
-import { binaryControl, grep, grepDirectory, grepLimits, grepNear, nameCanary, nameForms, normaliseSetupCode, setupCodeHash, setupCodeStrings } from "../src/grep.js";
+import { binaryControl, grep, grepDirectory, grepLimits, grepNear, nameCanary, nameForms, normaliseSetupCode, setupCodeHash, setupCodeStrings, withoutRandom } from "../src/grep.js";
 import { base32Encode } from "../src/totp.js";
 
 const SECRET = "CANARY-F1-BODY";
@@ -28,6 +28,29 @@ describe("grep", () => {
     const noise = Buffer.from("INSERT INTO public.items VALUES ('CANARY-F2-BODY');");
     expect(grep(noise, [SECRET])).toEqual([]);
     expect(grep(Buffer.alloc(4096, 7), [SECRET])).toEqual([]);
+  });
+
+  it("withoutRandom takes out the random values that can hold a short name by chance, and nothing else", () => {
+    const cursor = (name: string): string => `AQEAmB3Tth1${name}54ORL2vL-x_9Qe0aZ`;
+    const csrf = (name: string): string => `${"k".repeat(43 - name.length)}${name}`;
+    const handle = `q2${"carol"}7xkdaveabcdefg234`.padEnd(26, "z");
+    for (const random of [
+      `<a href="/brain/mine?cursor=${cursor("S-fin")}">Next page</a>`,
+      `<a href="/brain/search?s=${handle}&amp;cursor=${cursor("dave")}">`,
+      `{"items":[],"next_cursor":"${cursor("S-fin")}"}`,
+      JSON.stringify({ text: JSON.stringify({ next_cursor: cursor("S-fin") }) }),
+      `<input type="hidden" name="csrf" value="${csrf("carol")}">`,
+      `["set-cookie","__Host-witan_csrf=${csrf("S-sales")}; Path=/"]`,
+      `{"id":"fac_${"S-fin".padEnd(22, "x")}"}`,
+      `<a href="/brain/notes/iv_0${"dave".padEnd(25, "7")}">`,
+      `["location","/signin?return_to=%2Fbrain%2Fnotes%2Fiv_0${"dave".padEnd(25, "7")}"]`,
+      `{"action_id":"act_${"dave".padEnd(26, "7")}"}`,
+      `{"subject":"${handle}"}`,
+    ]) expect(withoutRandom(random), random).not.toMatch(/S-fin|S-sales|carol|dave/i);
+    for (const real of [
+      "<h1>S-fin</h1>", '<p title="In S-fin">', '<li id="scope-S-fin-and-a-long-list-of-words">', "xS-finx", "/brain/places/S-fin", "?cursor=S-fin", "?s=S-fin", `S-fin_${"0".repeat(26)}`, '"next_cursor":"S-fin"', '<input name="csrf" value="S-fin">',
+      `<a href="/brain/mine?cursor=${cursor("x")}">S-fin</a>`, `<a href="/brain/notes/iv_${"0".repeat(26)}?from=S-fin">`, '<input type="hidden" name="scope" value="a-value-that-is-long-and-holds-S-fin-too">',
+    ]) expect(withoutRandom(real), real).toContain("S-fin");
   });
 
   it("grepNear sees two strings only when they are close", () => {

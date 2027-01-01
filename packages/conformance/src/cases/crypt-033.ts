@@ -14,6 +14,7 @@
 // serving credentials; none uses a seam route to change a record, a floor or an entry. The documentation clause is a known skip below.
 import { afterAll, afterEach, beforeAll, describe, expect, it, beforeEach } from "vitest";
 import type { Browser, Pg } from "../pages.js";
+import { withoutRandom } from "../grep.js";
 import { propose, stateOf, stepUpAccepted, uniq, versionPage, type Proposed } from "./approval-support.js";
 import { AFTER_HOLD_MS, LONG_PASSWORD, dirSupport } from "./dir-support.js";
 import { auditReader } from "./audit-read.js";
@@ -52,7 +53,7 @@ export function crypt033Cases(w: World): void {
     const now = await newPageAlerts(a, before);
     expect(now, `${label}: dave sees the content-free integrity alert on the admin page`).not.toBe(before);
     // A person alert may show the handle of the record that failed (REQ-CRYPT-130 items 1 and 2), never an account name.
-    for (const n of names) expect(now.includes(n), `${label}: the alert names no account (${n})`).toBe(false);
+    for (const n of names) expect(withoutRandom(now).includes(n), `${label}: the alert names no account (${n})`).toBe(false);
   };
   /** carol's page session, established before the change. */
   const before = async (): Promise<Browser> => (await acc.pageSession("carol")).browser;

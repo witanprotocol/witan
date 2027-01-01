@@ -9,6 +9,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { DEFAULT_CLIENT, HttpAdapter } from "../adapter.js";
 import { nxEq } from "../assertions.js";
 import { FIXTURE_DIRECTORY, FIXTURE_LEAK006 } from "../fixture.js";
+import { withoutRandom } from "../grep.js";
 import { notBuilt } from "./support.js";
 import { canaryBody, expectNoCanary, expectNxEq, knownOwnNotes, nextCursor, resultIds, type AgentName, type ToolResult, type World } from "./world.js";
 
@@ -364,7 +365,10 @@ export function leakCases(w: World): void {
         expectNxEq(inFin, await w.call("alice", "claude", "brain_list_pending", { scope_id: randomId() }), "the filter by S-fin");
         const found = await search(w, "alice", "claude", marker);
         expect(idsWithMarker(found, marker), "control: the search finds W").toContain(id);
-        for (const body of [got.captured.body, ...all.bodies, inFin.captured.body, found.captured.body]) for (const h of [w.scope("S-fin"), "S-fin"]) expect(body, `${h} appears nowhere`).not.toContain(h);
+        for (const body of [got.captured.body, ...all.bodies, inFin.captured.body, found.captured.body]) {
+          expect(body, "the ID of S-fin appears nowhere").not.toContain(w.scope("S-fin"));
+          expect(withoutRandom(body), "the name S-fin appears nowhere").not.toContain("S-fin");
+        }
       } finally {
         await w.adapter.addMember("G-fin", "alice");
       }

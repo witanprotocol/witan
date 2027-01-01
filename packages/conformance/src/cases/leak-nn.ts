@@ -99,8 +99,14 @@ export function leakNnCases(w: World, which: "quarterly" | "ranking"): void {
       expect(w.code(asBob)).toBe("invalid_input");
       expectNoCanary([asBob.text, asNewbie.text], keys("Q-fin", 25), keys("Q-fin", 25).map((k) => w.id(k)));
       // Decoding yields no ID, query, offset or scope.
-      const decoded = [Buffer.from(cursor as string, "base64url").toString("latin1"), Buffer.from(cursor as string, "base64").toString("latin1"), cursor as string].join("\n");
-      for (const needle of [QUARTERLY, "offset", "S-fin", w.scope("S-fin"), w.scope("S-nn"), ...Object.values(w.items).flatMap((i) => [i.itemId, i.versionId])]) expect(decoded, `the cursor holds no "${needle}"`).not.toContain(needle);
+      // A short needle can stand in one sealed cursor by chance, so two cursors of the same page are read: a name in the clear is in both. A long one counts in either.
+      const again = nextCursor(await search(w, "alice", "claude", QUARTERLY, { limit: 5 }));
+      expect(again, "control: the second token of the same page is another one").not.toBe(cursor);
+      const decoded = [cursor as string, again as string].map((c) => [Buffer.from(c, "base64url").toString("latin1"), Buffer.from(c, "base64").toString("latin1"), c].join("\n"));
+      for (const needle of [QUARTERLY, "offset", "S-fin", w.scope("S-fin"), w.scope("S-nn"), ...Object.values(w.items).flatMap((i) => [i.itemId, i.versionId])]) {
+        const holds = decoded.filter((d) => d.includes(needle)).length;
+        expect(holds, `the cursor holds no "${needle}"`).toBeLessThan(needle.length < 8 ? decoded.length : 1);
+      }
       // Control: alice's own token continues her own query.
       const own = await w.call("alice", "claude", "brain_search", { query: QUARTERLY, limit: 5, cursor });
       expect(own.isError, "alice's own cursor works").toBe(false);
