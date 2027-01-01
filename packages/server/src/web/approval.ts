@@ -426,9 +426,14 @@ ${requests.map((r) => html`<li><a href="${declassPath(r.id)}">Content of <bdi>${
       if (!body || !meta) return notFoundPage(reply);
       const replaced = await replacedBy(ctx, meta);
       laters.push(replaced.later);
-      const { view, confirm } = await versionView(ctx, meta, body, replaced.note);
+      const facts = await versionFacts(ctx, meta);
       // The text of the proposal, and the title alone of the version it corrects, each recorded as what it is.
       await commitPageReads(ctx, [request.ref, ...(replaced.note?.body ? [replaced.note.ref] : [])], (v) => (v.id === id ? "content" : "title"));
+      // The writer's name is read from the writer's own sealed record, never from a column (REQ-PRIN-026, TC-POIS-051). A record that does not open shows the
+      // writer as unknown, and the open raises the alert once; an outage shows unknown and raises none. It takes a connection of its own, so it waits until the
+      // commit has given the page's connection back: ten pages that each held one while waiting for a second would starve the pool.
+      const writer = await deps.accounts.openRecord(meta.writerHandle as PersonHandle);
+      const { view, confirm } = versionView(session.handle, meta, body, replaced.note, facts, writer);
       const csrf = issueCsrf(reply);
       await ctx.abort().catch(() => undefined);
       return sendHtml(reply, 200, page("Approval", html`${steppedLine(req.query, confirm !== null ? `Now choose ${confirm}, or Reject.` : "Now choose Reject.")}${view(csrf, request.proposalRef)}`, { shell: await shellFor(reply, session.handle, "approvals", csrf) }));
@@ -462,18 +467,12 @@ ${requests.map((r) => html`<li><a href="${declassPath(r.id)}">Content of <bdi>${
     return { note: { ref, body: opened.bodies.get(ref.id) ?? null }, later: opened.later };
   }
 
-  /** What a version page shows, built from the opened body and the plaintext columns. Every value goes through `show`. `confirm`: the words of its confirm button, or null without one. */
-  async function versionView(ctx: PageCtx, meta: VersionMeta, body: ItemBody, replaced: ReplacedNote | null): Promise<{ confirm: string | null; view: (csrf: string, proposalRef: string) => Html }> {
+  /** What a version page shows besides the body and the columns of the version, read on the page's own connection. */
+  async function versionFacts(ctx: PageCtx, meta: VersionMeta) {
     const q = ctx.client.query.bind(ctx.client) as PageCtx["client"]["query"];
-    // The writer's name is read from the writer's own sealed record, never from a column (REQ-PRIN-026, TC-POIS-051). A record that does not open shows the
-    // writer as unknown, and the open raises the alert once; an outage shows unknown and raises none.
-    const opened = await deps.accounts.openRecord(meta.writerHandle as PersonHandle);
-    // By display name where the record holds one, always with the account name, labelled as the sign-in name (REQ-WRT-021, decision #386).
-    const writer = opened.kind === "ok" ? opened.record : undefined;
     const entry = meta.agentClientId
       ? (await q<{ status: string; registration: string; redirect_hosts: string[]; level: string }>("select status, registration, redirect_hosts, level from agents where client_id = $1", [meta.agentClientId])).rows[0]
       : undefined;
-    const agent = entry?.status;
     const names = await openScopeNames(tools.keys, ctx.client, meta.targetScopeId ? [meta.targetScopeId] : []);
     const sources = (
       await q<{ id: string; kind: string }>(
@@ -485,6 +484,24 @@ ${requests.map((r) => html`<li><a href="${declassPath(r.id)}">Content of <bdi>${
         [meta.id, meta.supersedes],
       )
     ).rows;
+    // A confirm the writer check would refuse is not offered. The sentence names no cause: the spec does not say a steward may learn it (#168).
+    const kind = (await q<{ kind: "group" | "org" | "private" }>("select kind from scopes where id = $1", [meta.targetScopeId])).rows[0]?.kind;
+    const held = kind === undefined || !(await writerMayPublish(ctx.client, tools.context.directory, { id: meta.targetScopeId ?? "", kind }, meta.writerHandle));
+    return { entry, names, sources, held };
+  }
+
+  /** What a version page shows, built from the opened body, the plaintext columns and the facts. Every value goes through `show`. `confirm`: the words of its confirm button, or null without one. */
+  function versionView(
+    person: PersonHandle,
+    meta: VersionMeta,
+    body: ItemBody,
+    replaced: ReplacedNote | null,
+    { entry, names, sources, held }: Awaited<ReturnType<typeof versionFacts>>,
+    opened: OpenOutcome,
+  ): { confirm: string | null; view: (csrf: string, proposalRef: string) => Html } {
+    // By display name where the record holds one, always with the account name, labelled as the sign-in name (REQ-WRT-021, decision #386).
+    const writer = opened.kind === "ok" ? opened.record : undefined;
+    const agent = entry?.status;
     let markers = 0;
     const show = (s: string): Html => {
       const r = showText(s);
@@ -529,9 +546,6 @@ ${requests.map((r) => html`<li><a href="${declassPath(r.id)}">Content of <bdi>${
     const oldLabel = replaced?.body ? { shown: labelled(replaced.body.label), lost: replaced.body.label !== null && body.label === null, same: replaced.body.label === body.label } : null;
     const note = markerNote(markers);
     const blocked = agent === "blocked";
-    // A confirm the writer check would refuse is not offered. The sentence names no cause: the spec does not say a steward may learn it (#168).
-    const kind = (await q<{ kind: "group" | "org" | "private" }>("select kind from scopes where id = $1", [meta.targetScopeId])).rows[0]?.kind;
-    const held = kind === undefined || !(await writerMayPublish(ctx.client, tools.context.directory, { id: meta.targetScopeId ?? "", kind }, meta.writerHandle));
     // A correction of a version that is replaced already is never published: no confirm is offered, and the server refuses one that is sent (REQ-WRT-023).
     const confirm = held || blocked || late ? null : replaced ? "Confirm and replace the old note" : "Confirm and publish";
     const LATE = "This correction cannot be published now. You can reject it, which returns it to its writer.";
@@ -554,7 +568,7 @@ ${requests.map((r) => html`<li><a href="${declassPath(r.id)}">Content of <bdi>${
           ? html`<p class="warning" role="note"><strong>Warning:</strong> the note it replaces has ${oldLabel.shown}. This correction has no label, so the label is gone once you confirm.</p>\n`
           : html`<p>The note it replaces has ${oldLabel.shown}. This correction has ${labelled(body.label)}.</p>\n`;
     const reset = agent === "new";
-    const own = meta.writerHandle === ctx.person;
+    const own = meta.writerHandle === person;
     // At A3 and A4 the queue's warning block opens the sheet, so it is met before the content and the buttons (the facts margin keeps its own rows).
     const warnTop = meta.agentClientId !== null ? warningBlock(worseLevel(meta.agentLevel, entry?.level)) : null;
     // In the source the facts come first and the written sheet second; from 60rem the sheet is on the left and the facts in a margin on the right.

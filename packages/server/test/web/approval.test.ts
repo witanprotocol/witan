@@ -525,6 +525,38 @@ describe("the approval page", () => {
       expect([...bodies][0]).not.toContain('class="skip"');
     });
 
+    it("as many pages at once as the server has connections, of any kind, are all answered: no page waits for a second connection while it holds one", async () => {
+      const id = await a.proposal();
+      const asked = await a.proposal({ target: a.e.w.scopes.org, kind: "org", requires: [a.e.w.scopes.fin] });
+      const requirement = (await pool().query<{ id: string }>("select id from declassifications where proposal_version_id = $1", [asked])).rows[0]?.id ?? "";
+      const base = await a.e.put({ scope: a.e.w.scopes.fin, kind: "group", writer: a.e.w.alice, title: "Base", content: "x" });
+      await a.e.source(asked, base, "declared", a.e.w.scopes.fin);
+      await a.e.cite(await a.e.put({ scope: a.e.w.scopes.fin, kind: "group", writer: a.e.w.alice, title: "User", content: "x" }), [base]);
+      const size = a.e.k.db.app.options.max ?? 10;
+      const { context } = a.tools;
+      try {
+        for (const url of ["/approvals", `/approvals/${id}`, "/declassifications", `/declassifications/${requirement}`, "/brain", `/brain/scopes/${a.e.w.scopes.fin}`, `/brain/notes/${base}`, `/brain/notes/${base}/used`, `/brain/notes/${id}`]) {
+          // Every page that has its connection waits here until the pool has none left.
+          let holding = 0;
+          let full!: () => void;
+          const all = new Promise<void>((r) => (full = r));
+          context.wrapPdp = (pdp) => ({
+            ...pdp,
+            health: async () => {
+              if (++holding === size) full();
+              await all;
+              return pdp.health();
+            },
+          });
+          const answers = await Promise.all(Array.from({ length: size + 2 }, () => carol.req("GET", url, undefined, { "sec-fetch-site": "same-origin" })));
+          // The address of a waiting note leads its approver to the request, with a page request of its own.
+          expect(answers.map((r) => r.statusCode), url).toEqual(answers.map(() => (url === `/brain/notes/${id}` ? 303 : 200)));
+        }
+      } finally {
+        delete context.wrapPdp;
+      }
+    });
+
     it("another steward of the same target sees the same version through the same URL (REQ-WRT-024)", async () => {
       const id = await a.proposal();
       const other = await a.browserFor(a.admin);
