@@ -76,12 +76,22 @@ if [ "${CHECK_NO_BUILD:-0}" != 1 ]; then
   docker build -q --build-arg WITAN_TEST_SEAM=1 -f packages/server/Dockerfile -t "$SEAM" . >/dev/null
 fi
 
-# The runtime, the search code and the model are the same bytes in both images.
+# The runtime, the search code and the model are the same bytes in both images. A path that holds no file, or a file that cannot be read, fails: two empty lists are the same too.
 tree_hash() {
   docker run --rm --entrypoint sh "$1" -c \
-    'find /app/node_modules/.pnpm/onnxruntime-node@* /app/node_modules/.pnpm/@huggingface+tokenizers@* /app/dist/search /opt/witan/models -type f | LC_ALL=C sort | xargs sha256sum | sha256sum'
+    'set -eu
+     all=
+     for p in /app/node_modules/.pnpm/onnxruntime-node@* /app/node_modules/.pnpm/@huggingface+tokenizers@* /app/dist/search /opt/witan/models; do
+       files="$(find "$p" -type f)"
+       [ -n "$files" ] || { echo "no file in $p" >&2; exit 1; }
+       all="$all$files
+"
+     done
+     sums="$(printf %s "$all" | LC_ALL=C sort | xargs sha256sum)"
+     printf %s "$sums" | sha256sum'
 }
-[ "$(tree_hash "$REL")" = "$(tree_hash "$SEAM")" ] || fail "the runtime, the search code or the model differ between the release image and the test image, so this check would say nothing about the release image"
+{ rel_tree="$(tree_hash "$REL")" && seam_tree="$(tree_hash "$SEAM")"; } || fail "the runtime, the search code or the model could not be read in both images, so they cannot be compared"
+[ "$rel_tree" = "$seam_tree" ] || fail "the runtime, the search code or the model differ between the release image and the test image, so this check would say nothing about the release image"
 
 # --- Network, database, key file, setup ---------------------------------------------------------------------------------------------------------------
 docker network create --internal "$NET" >/dev/null

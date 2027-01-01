@@ -3,7 +3,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { fileURLToPath, URL } from "node:url";
 
 // The detector of scripts/check-no-egress.sh is a filter over tcpdump lines. This pins it to lines taken from real captures: what a clean server shows must
@@ -145,4 +147,49 @@ test("the control needs both the capture filter and the proxy listener", () => {
   assert.equal(control("a packet", ...telemetry).status, 0);
   assert.match(control("", ...telemetry).stdout, /FAIL: control did not fire: the capture filter/);
   assert.match(control("a packet", "PROXYCONN").stdout, /FAIL: control did not fire: the proxy listener/);
+});
+
+test("the server's own file changes: a list that cannot be read or filtered fails the check", () => {
+  const block = /^changed=.*\n(?:.*\n)*?fi$/m.exec(script)?.[0];
+  assert.ok(block);
+  const run = (docker, more = "") => bash(`APP=app\n${parts[0]}\ndocker() { ${docker}; }\n${more}\n${block}`);
+  assert.equal(run("echo 'C /tmp'; echo 'A /tmp/go'").status, 0);
+  assert.equal(run(":").status, 0);
+  assert.match(run("echo 'C /tmp'; echo 'A /app/offline.db'").stdout, /^FAIL: the server added or changed files/);
+  for (const r of [run("echo 'C /tmp'; return 1"), run("echo 'C /tmp'", "grep() { return 2; }")]) assert.match(r.stdout, /^FAIL: the server's filesystem changes could not be read/);
+});
+
+test("the two images are compared only when each of the four paths was read in both", () => {
+  const block = /^tree_hash\(\) \{[\s\S]*?^\}\n(?:.*\n)*?(?=\n)/m.exec(script)?.[0];
+  assert.ok(block);
+  const root = mkdtempSync(join(tmpdir(), "witan-tree-"));
+  const paths = ["app/node_modules/.pnpm/onnxruntime-node@1", "app/node_modules/.pnpm/@huggingface+tokenizers@1", "app/dist/search", "opt/witan/models"];
+  const image = (name) => {
+    for (const p of paths) {
+      mkdirSync(join(root, name, p), { recursive: true });
+      writeFileSync(join(root, name, p, "file"), p);
+    }
+  };
+  // The script of the container runs here, on a folder that stands for the image.
+  const run = (more = "") => bash(`REL=rel; SEAM=seam; cd '${root}'\ndocker() { (cd "$5" && sh -c "$(sed -E 's# /(app|opt)/# \\1/#g' <<<"$7")"); }\n${more}\n${block}`);
+  try {
+    for (const name of ["rel", "seam"]) image(name);
+    assert.equal(run().status, 0, run().stdout + run().stderr);
+    writeFileSync(join(root, "seam", paths[0], "file"), "other");
+    assert.match(run().stdout, /^FAIL: the runtime, the search code or the model differ/);
+    image("seam");
+    const unread = /^FAIL: the runtime, the search code or the model could not be read/;
+    for (const p of paths) {
+      for (const name of ["rel", "seam"]) renameSync(join(root, name, p, "file"), join(root, name, `${paths.indexOf(p)}`));
+      assert.match(run().stdout, unread, `${p} is empty in both`);
+      for (const name of ["rel", "seam"]) renameSync(join(root, name, p), join(root, name, "gone"));
+      assert.match(run().stdout, unread, `${p} is missing in both`);
+      for (const name of ["rel", "seam"]) renameSync(join(root, name, "gone"), join(root, name, p));
+      for (const name of ["rel", "seam"]) image(name);
+    }
+    assert.match(run("docker() { return 1; }").stdout, unread);
+    assert.match(run("sha256sum() { return 1; }; export -f sha256sum").stdout, unread);
+  } finally {
+    rmSync(root, { recursive: true });
+  }
 });
