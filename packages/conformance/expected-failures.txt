@@ -148,6 +148,7 @@ TC-POIS-049 history	TC-POIS approval page TC-POIS-049 history [not built yet: th
 TC-POIS-051 notices	TC-POIS-051 the writer's sign-in name on the approval page comes from the sealed record TC-POIS-051 notices [not built yet: the Grep of every notice of the run: the run produces no notice the harness can read]	the Grep of every notice of the run: the run produces no notice the harness can read
 TC-CRYPT-041	TC-CRYPT TC-CRYPT-041 [not built yet: the Brain pages are not built]	the Brain pages are not built
 TC-LEAK-015 supersede	TC-LEAK TC-LEAK-015 supersede [not built yet: brain_supersede is not built (REQ-TOOL-001)]	brain_supersede is not built (REQ-TOOL-001)
+TC-LEAK-100 listed	TC-LEAK declassification and laundering TC-LEAK-100 listed [not built yet: the server keeps no listed scopes yet (REQ-SEC-084 item 3), so it cannot be checked that X has none]	the server keeps no listed scopes yet (REQ-SEC-084 item 3), so it cannot be checked that X has none
 TC-LEAK-087 listed	TC-LEAK-087 the approval list pages over the reviewable set only TC-LEAK-087 listed [not built yet: the read log has no kind listed yet, so the first run cannot check it]	the read log has no kind listed yet, so the first run cannot check it
 TC-LEAK-088	TC-LEAK TC-LEAK-088 [not built yet: the Brain pages are not built]	the Brain pages are not built
 TC-LEAK-089	TC-LEAK TC-LEAK-089 [not built yet: the Brain pages are not built]	the Brain pages are not built
@@ -161,7 +162,6 @@ TC-LEAK-096	TC-LEAK TC-LEAK-096 [not built yet: the Brain pages are not built]	t
 TC-LEAK-097	TC-LEAK TC-LEAK-097 [not built yet: the Brain pages are not built]	the Brain pages are not built
 TC-LEAK-098	TC-LEAK TC-LEAK-098 [not built yet: the Brain pages are not built]	the Brain pages are not built
 TC-LEAK-099	TC-LEAK TC-LEAK-099 [not built yet: the read log has no kind listed yet]	the read log has no kind listed yet
-TC-LEAK-100	TC-LEAK TC-LEAK-100 [not built yet: not automated yet, neither its approval list run nor its check of listed scopes, which needs the read log kind listed (not built)]	not automated yet, neither its approval list run nor its check of listed scopes, which needs the read log kind listed (not built)
 TC-LEAK-101	TC-LEAK TC-LEAK-101 [not built yet: the Brain pages are not built]	the Brain pages are not built
 TC-LEAK-104	TC-LEAK TC-LEAK-104 [not built yet: the Brain pages are not built]	the Brain pages are not built
 TC-LEAK-105	TC-LEAK TC-LEAK-105 [not built yet: the Brain pages are not built]	the Brain pages are not built

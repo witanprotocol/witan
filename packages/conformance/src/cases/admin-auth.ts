@@ -1905,9 +1905,10 @@ export function adminAuthCases(w: World): void {
 
     it("TC-AUTH-057 (a3) changed by someone else during the step-up: the form shows the other admin's deny, says that the agent changed, and applies nothing of his", async () => {
       const claude = await entryOf(await S.fresh("dave"), "claude");
-      const other = await scratchAdmin("e57");
-      expect(outcomeOf((await adm.setAccess(await S.notFresh("dave"), claude, { "org:read": "unset" })).out), "setup: read on org removed").toBe("ok");
+      let other: Awaited<ReturnType<typeof scratchAdmin>> | undefined;
       try {
+        other = await scratchAdmin("e57");
+        expect(outcomeOf((await adm.setAccess(await S.notFresh("dave"), claude, { "org:read": "unset" })).out), "setup: read on org removed").toBe("ok");
         const stale = await S.notFresh("dave");
         const form = await stale.get(ADMIN_PATH.agentAction(claude, "access"));
         const cells = cellOverrides(form.form({ action: /access/ }), { "org:read": "allow" });
@@ -1924,7 +1925,7 @@ export function adminAuthCases(w: World): void {
         expect(await S.records(m, "agent.grant"), "no grant by dave").toEqual([]);
       } finally {
         await restoreClaude();
-        await S.unmakeAdmin("dave", [other.handle]);
+        await S.unmakeAdmin("dave", other ? [other.handle] : []);
       }
     }, 600_000);
 

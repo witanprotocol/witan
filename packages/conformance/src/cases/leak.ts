@@ -267,11 +267,15 @@ export function leakCases(w: World): void {
       expectNoCanary([hidden.text], ["F1"], [w.id("F1")]);
       expect((await w.call("bob", "claude", "brain_remember", cite(w.id("SA1")))).isError, "control: a readable source is accepted").toBe(false);
       // carol may read PF only to review it, so it is no source for her either.
+      expect((await getItem(w, "carol", "claude", w.id("PF"))).isError, "control: carol reads PF to review it").toBe(false);
+      const stored = async (): Promise<string> => w.adapter.sql("item", "select count(*) from item_versions");
+      const held = await stored();
       const review = await w.call("carol", "claude", "brain_remember", cite(w.id("PF")));
       const carolRandom = await w.call("carol", "claude", "brain_remember", cite(randomId()));
       expect(w.code(carolRandom)).toBe("not_found");
       expectNxEq(review, carolRandom, "NX-EQ(PF as source) for carol");
       expectNoCanary([review.text], ["PF"], [w.id("PF")]);
+      expect(await stored(), "nothing is stored for the refused citations").toBe(held);
     });
 
     notBuilt("TC-LEAK-015 supersede", "brain_supersede is not built (REQ-TOOL-001)");
@@ -591,7 +595,6 @@ export function leakCases(w: World): void {
     notBuilt("TC-LEAK-114", "the Brain pages are not built");
     notBuilt("TC-LEAK-115", "the Brain pages are not built");
     notBuilt("TC-LEAK-099", "the read log has no kind listed yet");
-    notBuilt("TC-LEAK-100", "not automated yet, neither its approval list run nor its check of listed scopes, which needs the read log kind listed (not built)");
 
     it("TC-LEAK-079 rate limiting does not depend on what a call names", { timeout: 120_000 }, async () => {
       // REQ-TOOL-014; REQ-AUTHZ-030

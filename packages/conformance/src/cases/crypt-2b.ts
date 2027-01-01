@@ -454,6 +454,7 @@ export function crypt2bCases(w: World): void {
         await readF1();
         // The server does not wait for the write of an alert.
         await expect.poll(async () => (await alerts())[1], { timeout: 10_000 }).toBeGreaterThan(ours);
+        await new Promise((r) => setTimeout(r, 1000));
         expect(await alerts(), "the two reads raised one alert, with no subject").toEqual([all + 1, ours + 1]);
         const during = await command();
         expect(during.code).toBe(1);

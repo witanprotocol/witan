@@ -7,7 +7,7 @@
 // records (`audit-read.ts`). The history clause of TC-LEAK-032 is checked where the server returns `provenance.history` (REQ-EXT-007), which is the case's own condition.
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { Browser, Pg } from "../pages.js";
-import { confirmDeclass, confirmOnPage, declassPage, declassQueueOf, historyOf, propose, queueLists, readQueue, differ, rejectDeclass, rejectOnPage, shape, stateOf, stepUpAccepted, uniq, versionPage, withdraw, type Proposed } from "./approval-support.js";
+import { confirmDeclass, confirmOnPage, declassPage, declassQueueOf, drainQueue, historyOf, propose, queueLists, readQueue, differ, rejectDeclass, rejectOnPage, shape, stateOf, stepUpAccepted, uniq, versionPage, withdraw, type Proposed } from "./approval-support.js";
 import { FIXTURE_AGENT_GRANTS, canary } from "../fixture.js";
 import { outcomeOf } from "../admin-driver.js";
 import { notBuilt } from "./support.js";
@@ -49,6 +49,51 @@ export function declassificationCases(w: World): void {
     afterAll(async () => {
       await fixtureSanity(w, "end");
     }, 120_000);
+
+    notBuilt("TC-LEAK-100 listed", "the server keeps no listed scopes yet (REQ-SEC-084 item 3), so it cannot be checked that X has none");
+
+    it("TC-LEAK-100 a declassification request in a list shows no title and binds nobody", { timeout: 300_000 }, async () => {
+      // REQ-WRT-024, REQ-WRT-029 item 3, REQ-SEC-070 item 5, 037
+      // What earlier cases left for frank is rejected first, so that each list holds one request and no title of another proposal.
+      const first = await session("frank");
+      await drainQueue(first);
+      for (let i = 0; i < 50; i++) {
+        const queue = await declassQueueOf(first);
+        const link = queue.links().find((l) => /\/declassifications\/[^/]+$/.test(l.href));
+        if (!link) break;
+        await first.submit(await first.get(new URL(link.href, queue.url)), { action: /reject/ });
+      }
+      await w.quiesceReads(600);
+      const handle = await w.handle("frank");
+      const reads = async (): Promise<string> => (await a.sql("item", `select count(*) from readlog.entries where person_handle = '${handle}'`)).trim();
+      let y: Proposed | undefined;
+      let x: Proposed | undefined;
+      await a.addMember("G-sales", "alice");
+      w.forget();
+      try {
+        expect((await getItem(w, "alice", "claude", w.id("SA1"))).isError, "alice reads SA1").toBe(false);
+        y = await propose(w, "alice", "S-fin");
+        const id = (await a.sql("item", `select id from declassifications where proposal_version_id = '${y.versionId}'`)).trim();
+        expect(id, "control: Y waits for one declassification").toMatch(/^\S+$/);
+        const frank = await session("frank");
+        expect(await reads(), "control: frank has read nothing within W").toBe("0");
+        const lists = { "the approval list": await readQueue(frank), "the list of requests": await declassQueueOf(frank) };
+        for (const [name, list] of Object.entries(lists)) {
+          const requests = list.links().filter((l) => /\/declassifications\/[^/]+$/.test(l.href));
+          expect(requests.map((l) => l.href), `${name} shows the one request`).toEqual([`/declassifications/${id}`]);
+          for (const scope of ["S-sales", "S-fin"]) expect(requests[0]!.text, `${name} names ${scope}`).toContain(scope);
+          expect(list.html, `${name} shows no title and no content of Y`).not.toContain(y.marker);
+        }
+        expect(await reads(), "no read log entry for frank from these pages").toBe("0");
+        x = await propose(w, "frank", "org");
+        expect(await queueLists(await session("dave"), x.marker), "X is in dave's queue at once").toBe(true);
+      } finally {
+        await a.removeMember("G-sales", "alice");
+        w.forget();
+        if (x) await withdraw(w, "frank", x);
+        if (y) await withdraw(w, "alice", y);
+      }
+    });
 
     it("TC-LEAK-010 a pending item is invisible to other members of the target scope (get and search)", async () => {
       // REQ-AUTHZ-002, 031; REQ-WRT-004

@@ -7,10 +7,10 @@
 import { randomBytes } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { ADMIN_FORM, nextPageHref, rowsOf } from "../admin-driver.js";
-import type { Browser, Pg } from "../pages.js";
-import { drainQueue, propose, queueOf, stepUpAccepted, uniq } from "./approval-support.js";
+import { Pg, type Browser } from "../pages.js";
+import { drainQueue, propose, queueOf, shape as wholeAnswer, stepUpAccepted, uniq, versionPage, withdraw } from "./approval-support.js";
 import { adminSupport } from "./admin-support.js";
-import { fixtureSanity, randomId } from "./leak.js";
+import { fixtureSanity, getItem, randomId } from "./leak.js";
 import { notBuilt } from "./support.js";
 import type { World } from "./world.js";
 
@@ -133,6 +133,91 @@ export function adminLeakCases(w: World): void {
     }, 240_000);
 
     notBuilt("TC-LEAK-087 listed", "the read log has no kind listed yet, so the first run cannot check it");
+
+    it("TC-LEAK-087 opened on purpose: another site's link, a prefetch, a request that does not say its site and HEAD show and record nothing (REQ-WRT-029 item 7)", { timeout: 600_000 }, async () => {
+      // Every request states its own `Sec-Fetch-*` headers, as the browser would for the step it stands for.
+      const OWN = { "sec-fetch-site": "same-origin" };
+      const OTHER_SITE = { "sec-fetch-site": "cross-site", "sec-fetch-dest": "document" };
+      const signedIn = async (user: string): Promise<Browser> => {
+        const b = (await acc.pageSession(user)).browser;
+        if (acc.holder(user).totp) expect(stepUpAccepted(await acc.stepUpTotp(b, user)), `${user} steps up`).toBe(true);
+        return b;
+      };
+      const first = await signedIn("carol");
+      await drainQueue(first);
+      await w.quiesceReads(600);
+      // P waits in carol's queue; Z waits for carol's declassification.
+      const p = await propose(w, "alice", "S-fin");
+      expect((await getItem(w, "alice", "claude", w.id("F1"))).isError).toBe(false);
+      const z = await propose(w, "alice", "org");
+      const ids = (await a.sql("item", `select id from declassifications where proposal_version_id = ${lit(z.versionId)}`)).trim();
+      const found = await versionPage(first, p.marker);
+      expect(found, "control: carol's queue lists P").toBeDefined();
+      const onePage = (found as NonNullable<typeof found>).page.url.pathname;
+      const declass = `/declassifications/${ids}`;
+      await w.quiesceReads(600);
+
+      const carol = await signedIn("carol");
+      const handle = await w.handle("carol");
+      const reads = async (): Promise<string> => (await a.sql("item", `select count(*) || ' ' || coalesce(max(read_at)::text, '-') from readlog.entries where person_handle = ${lit(handle)}`)).trim();
+      const before = await reads();
+      const nothing = async (answer: Pg, label: string): Promise<void> => {
+        const all = answer.html + JSON.stringify(answer.trail);
+        for (const marker of [p.marker, z.marker]) expect(all, `${label}: no item data`).not.toContain(marker);
+        expect(await reads(), `${label}: no new read log entry for carol`).toBe(before);
+      };
+
+      // (a) A page on another site links to the list.
+      const linked = await carol.get("/approvals", { headers: OTHER_SITE });
+      await nothing(linked, "(a)");
+
+      // (b) It links to the step-up page with the list as the way back, and carol presses Cancel, on the server's own page.
+      const stepup = await carol.get("/stepup?return_to=%2Fapprovals", { headers: OTHER_SITE });
+      await nothing(stepup, "(b) the step-up page");
+      const cancel = stepup.links().find((l) => /cancel/i.test(l.text));
+      expect(cancel, "(b) the step-up page offers Cancel").toBeDefined();
+      await nothing(await carol.get(new URL((cancel as { href: string }).href, stepup.url), { headers: OWN }), "(b) Cancel");
+
+      // (c) The browser asks on its own: a prefetch, and then a request whose answer is no page.
+      for (const extra of [{ "sec-purpose": "prefetch;prerender" }, { "sec-fetch-dest": "empty" }] as Record<string, string>[]) {
+        for (const path of ["/approvals", onePage, declass]) {
+          const label = `(c) ${Object.keys(extra)[0]!} on ${path.split("/").slice(0, 2).join("/")}${path === "/approvals" ? "" : "/…"}`;
+          const answer = await carol.get(path, { headers: { ...OWN, ...extra } });
+          await nothing(answer, label);
+          if (path !== "/approvals") expect(answer.status, `${label}: an error status`).toBeGreaterThanOrEqual(400);
+        }
+      }
+
+      // (d) No `Sec-Fetch-Site`: one answer for carol, for erin and without a session.
+      const unsaid = async (b?: Browser): Promise<Pg> => {
+        const cookie = b?.jar.header();
+        const res = await a.request("/approvals", { headers: cookie ? { cookie } : {}, redirect: "manual" });
+        const headers: [string, string][] = [...res.headers];
+        return new Pg(res.status, res.headers, await res.text(), new URL("/approvals", carol.base), [], [{ status: res.status, location: res.headers.get("location"), headers }]);
+      };
+      const forCarol = await unsaid(carol);
+      await nothing(forCarol, "(d)");
+      expect(wholeAnswer(await unsaid(await signedIn("erin"))), "(d) erin gets carol's answer").toBe(wholeAnswer(forCarol));
+      expect(wholeAnswer(await unsaid()), "(d) so does a request without a session").toBe(wholeAnswer(forCarol));
+
+      // (e) HEAD.
+      for (const path of ["/approvals", onePage]) await nothing(await carol.request("HEAD", path, {}, { headers: OWN, manual: true }), "(e) HEAD");
+
+      // (f) Control: another site's link to the page of the proposal opens it, and the server's own link to the list opens the list; both are recorded.
+      const opened = await carol.get(onePage, { headers: OTHER_SITE });
+      expect(opened.text, "(f) the page of the proposal opens").toContain(p.marker);
+      const afterPage = await reads();
+      expect(afterPage, "(f) and is recorded").not.toBe(before);
+      const own = linked.links().find((l) => /^\/approvals(\?|$)/.test(l.href));
+      expect(own, "(f) the page another site's link led to links to the list").toBeDefined();
+      expect((await carol.get(new URL((own as { href: string }).href, linked.url), { headers: OWN })).text, "(f) the list opens").toContain(p.marker);
+      expect(await reads(), "(f) and is recorded").not.toBe(afterPage);
+
+      // (d) again, with no proposal waiting.
+      await withdraw(w, "alice", p);
+      await withdraw(w, "alice", z);
+      expect(wholeAnswer(await unsaid(carol)), "(d) the same when no proposal waits").toBe(wholeAnswer(forCarol));
+    });
 
     it("TC-LEAK-087 every reviewable S-fin proposal appears once across the pages; bob's and U appear on none, U raises the alert, the filters and a foreign cursor behave (REQ-WRT-029, 024, REQ-AUTHZ-022, 031)", { timeout: 1_800_000 }, async () => {
       const carol = (await acc.pageSession("carol")).browser;

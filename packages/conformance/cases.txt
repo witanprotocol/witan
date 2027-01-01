@@ -601,7 +601,6 @@ TC-LEAK TC-LEAK-096 [not built yet: the Brain pages are not built]
 TC-LEAK TC-LEAK-097 [not built yet: the Brain pages are not built]
 TC-LEAK TC-LEAK-098 [not built yet: the Brain pages are not built]
 TC-LEAK TC-LEAK-099 [not built yet: the read log has no kind listed yet]
-TC-LEAK TC-LEAK-100 [not built yet: not automated yet, neither its approval list run nor its check of listed scopes, which needs the read log kind listed (not built)]
 TC-LEAK TC-LEAK-101 [not built yet: the Brain pages are not built]
 TC-LEAK TC-LEAK-104 [not built yet: the Brain pages are not built]
 TC-LEAK TC-LEAK-105 [not built yet: the Brain pages are not built]
@@ -648,6 +647,8 @@ TC-LEAK declassification and laundering TC-LEAK-084 run 4 [not built yet: SA1 is
 TC-LEAK declassification and laundering TC-LEAK-084 run 5 [not built yet: M is withheld and then erased: deletion and erasure are not built (slice 5)]
 TC-LEAK declassification and laundering TC-LEAK-084 run 6: every source of Z is recorded, more than the page shows
 TC-LEAK declassification and laundering TC-LEAK-084 run 7: a read log fault shows no title or content of Z or of a source
+TC-LEAK declassification and laundering TC-LEAK-100 a declassification request in a list shows no title and binds nobody
+TC-LEAK declassification and laundering TC-LEAK-100 listed [not built yet: the server keeps no listed scopes yet (REQ-SEC-084 item 3), so it cannot be checked that X has none]
 TC-LEAK declassification and laundering TC-LEAK-102 a source steward outside the target scope reveals nothing and frees nothing
 TC-LEAK declassification and laundering TC-LEAK-102 second run: carol also reads F1 with a tool
 TC-LEAK declassification and laundering TC-LEAK-103 run 1: sent back by one scope and proposed to another, a copy waits for both
@@ -677,6 +678,7 @@ TC-LEAK-086 audit view pages count entries, never records TC-LEAK-086 pages hold
 TC-LEAK-086 audit view pages count entries, never records TC-LEAK-086 rollback [not built yet: the rollback of alice's writes in S-fin by carol, one entry whatever the number of records it writes (REQ-AUD-010, REQ-AUD-051 item 2), needs brain_rollback, which is not built (slice 5); the paging, the totals and the cursor rules below run on the entries this build writes]
 TC-LEAK-087 the approval list pages over the reviewable set only TC-LEAK-087 every reviewable S-fin proposal appears once across the pages; bob's and U appear on none, U raises the alert, the filters and a foreign cursor behave (REQ-WRT-029, 024, REQ-AUTHZ-022, 031)
 TC-LEAK-087 the approval list pages over the reviewable set only TC-LEAK-087 listed [not built yet: the read log has no kind listed yet, so the first run cannot check it]
+TC-LEAK-087 the approval list pages over the reviewable set only TC-LEAK-087 opened on purpose: another site's link, a prefetch, a request that does not say its site and HEAD show and record nothing (REQ-WRT-029 item 7)
 TC-POIS TC-POIS-001 writes are private
 TC-POIS TC-POIS-002 proposals are not visible in the target scope (state, search)
 TC-POIS TC-POIS-003 [not built yet: brain_approve is not built (REQ-TOOL-001, slice 2b)]
