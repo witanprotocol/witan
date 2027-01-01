@@ -525,8 +525,8 @@ TC-CRYPT-040 passkeys bound before passkey sign-in was offered TC-CRYPT-040 (d) 
 TC-CRYPT-040 passkeys bound before passkey sign-in was offered TC-CRYPT-040 (e) logs: no application log line written in (a) to (f) holds a credential ID of frank's or gina's passkey
 TC-CRYPT-040 passkeys bound before passkey sign-in was offered TC-CRYPT-040 (f) an entry that maps to another handle is kept: the step runs again, leaves frank's passkey entry on carol's handle, and frank's passkey is an unknown credential with no alert
 TC-LEAK Brain page links TC-LEAK-104 a hidden note that uses this one leaves no sign
-TC-LEAK Brain page links TC-LEAK-105 superseded, withheld and erased notes [not built yet: withheld and erased notes need brain_delete and erasure, which are not built (REQ-TOOL-001, REQ-ERA-001); the part on superseded notes is not written yet]
 TC-LEAK Brain page links TC-LEAK-105 which versions a link may show
+TC-LEAK Brain page links TC-LEAK-105 withheld and erased notes [not built yet: withheld and erased notes need brain_delete and erasure, which are not built (REQ-TOOL-001, REQ-ERA-001)]
 TC-LEAK Brain page links TC-LEAK-106 a link ends with the membership
 TC-LEAK Brain page links TC-LEAK-107 the number of links tells nothing
 TC-LEAK Brain page links TC-LEAK-108 opening a note ties nobody to a linked note
@@ -556,6 +556,7 @@ TC-LEAK Brain pages TC-LEAK-113 no Brain page shows a sign-in name
 TC-LEAK Brain pages TC-LEAK-114 a place the writer has left shows no name
 TC-LEAK Brain pages TC-LEAK-115 (a), (b) kept search text shows its results again, each showing recorded, and is stored nowhere
 TC-LEAK Brain pages TC-LEAK-115 (c) the address of a search gives one answer to everyone else, after 15 minutes, after a sign-out and after a restart
+TC-LEAK Brain pages TC-LEAK-123 the writer's page of a correction does not tell what became of a note the writer cannot read
 TC-LEAK S-nn extension (D5) TC-LEAK-012 counts and totals exclude hidden items
 TC-LEAK S-nn extension (D5) TC-LEAK-013 pagination tokens are sealed and bound to the context
 TC-LEAK S-nn extension (D5) TC-LEAK-077 every page re-evaluates access
@@ -579,7 +580,7 @@ TC-LEAK TC-LEAK-010 pending item is invisible to other members of the target sco
 TC-LEAK TC-LEAK-011 list pending
 TC-LEAK TC-LEAK-011 pending item is invisible to stewards of other scopes (get)
 TC-LEAK TC-LEAK-015 citing a hidden item as a source fails like a nonexistent one
-TC-LEAK TC-LEAK-015 supersede [not built yet: the repeat of the four calls with brain_supersede of a private note is not written yet; the tool is built]
+TC-LEAK TC-LEAK-015 supersede: citing a hidden item in a correction of a private note fails like a nonexistent one
 TC-LEAK TC-LEAK-016 proposing into a non-member scope fails like a nonexistent scope (propose)
 TC-LEAK TC-LEAK-016 proposing into a non-member scope fails like a nonexistent scope (remember)
 TC-LEAK TC-LEAK-017 a scope the writer has left is not named in her pending version
@@ -634,7 +635,6 @@ TC-LEAK and TC-POIS corrections TC-POIS-015 supersede flows through approval; TC
 TC-LEAK and TC-POIS corrections TC-POIS-064 (a) deleted predecessor [not built yet: the run in which carol deletes N1 through the approval page needs deletion, which is not built (slice 5)]
 TC-LEAK and TC-POIS corrections TC-POIS-064 (a), (b) a returned correction is proposed again, not corrected
 TC-LEAK and TC-POIS corrections TC-POIS-064 (c), (d) a private chain is published as version 1, and a label is never carried over
-TC-LEAK and TC-POIS corrections TC-POIS-065 (a) link and listed entry [not built yet: the link to the note page, the entry of the kind listed and the one of the kind read after the link are not checked yet; the server has them]
 TC-LEAK and TC-POIS corrections TC-POIS-065 the approval page says what a correction replaces
 TC-LEAK declassification and laundering TC-LEAK-010 a pending item is invisible to other members of the target scope (get and search)
 TC-LEAK declassification and laundering TC-LEAK-011 a pending item is invisible to stewards of other scopes (get)

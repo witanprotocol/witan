@@ -5,7 +5,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { nextPageHref } from "../admin-driver.js";
 import type { Pg } from "../pages.js";
-import { confirmOnPage, queueLists, withdraw } from "./approval-support.js";
+import { confirmOnPage, queueLists, stateOf, withdraw } from "./approval-support.js";
 import { brainSupport, notePath, side, whole, type Note } from "./brain-support.js";
 import { fixtureSanity, getItem } from "./leak.js";
 import { notBuilt } from "./support.js";
@@ -70,8 +70,17 @@ export function brainLinkCases(w: World): void {
       const hers = [await write("hana", { sources: [f.id] }), await write("hana", { target: "S-fin", sources: [f.id] })];
       const alices = [await write("alice", { sources: [f.id] }), await write("alice", { target: "S-fin", sources: [f.id] })];
       const pf3 = await write("alice");
-      const v = await write("alice", { target: "S-fin", sources: [pf3.itemId] });
+      // Two notes that are replaced: one names F1 and its successor does not, the other is a source of V.
+      const [names, source] = [await write("alice", { target: "S-fin", sources: [f.id] }), await write("alice", { target: "S-fin" })];
+      for (const p of [names, source]) await confirmOnPage(await session("carol"), p.marker);
+      expect(ids(await note(await session("hana"), f.id), "Used in"), "control: F1 is used in the note while that is published").toContain(names.versionId);
+      const v = await write("alice", { target: "S-fin", sources: [pf3.itemId, source.itemId] });
       await confirmOnPage(await session("carol"), v.marker);
+      for (const p of [names, source]) {
+        const next = await write("alice", { corrects: p.itemId });
+        await confirmOnPage(await session("carol"), next.marker);
+        expect(await stateOf(w, p), "setup: it is replaced").toBe("superseded");
+      }
       const sent = await w.call("alice", "claude", "brain_propose", { item_id: pf3.itemId, target_scope_id: w.scope("S-fin") });
       expect(sent.isError, sent.text).toBe(false);
       expect(await queueLists(await session("carol"), (alices[1] as { marker: string }).marker), "control: carol may review PF2").toBe(true);
@@ -81,17 +90,21 @@ export function brainLinkCases(w: World): void {
           const b = await session(user);
           const p = await note(b, f.id);
           expect(ids(p, "Used in").sort(), `${user}: the published note and ${user}'s own`).toEqual([published.id, ...mine].sort());
+          for (const s of [names.versionId, names.marker]) expect(whole(p), `${user}: no sign of the replaced note`).not.toContain(s);
           for (const x of [...hers, ...alices]) if (!mine.includes(x.versionId)) for (const s of [x.versionId, x.marker]) expect(whole(p), `${user}: no sign of a note of someone else`).not.toContain(s);
           const pv = await note(b, v.versionId);
-          expect(ids(pv, "Based on"), `${user}: V's sources`).toEqual(user === "alice" ? [pf3.versionId] : []);
-          if (user !== "alice") expect(whole(pv), `${user}: no sign of PF3`).not.toMatch(new RegExp(`${pf3.versionId}|${pf3.marker}|Based on`));
+          expect(ids(pv, "Based on").sort(), `${user}: V's sources`).toEqual([source.versionId, ...(user === "alice" ? [pf3.versionId] : [])].sort());
+          const row = pv.html.split("<li>").filter((li) => li.includes(source.versionId));
+          expect(row, `${user}: the replaced source stands there once`).toHaveLength(1);
+          expect(row[0], `${user}: marked as an older version`).toMatch(/\bolder version\b/i);
+          if (user !== "alice") expect(whole(pv), `${user}: no sign of PF3`).not.toMatch(new RegExp(`${pf3.versionId}|${pf3.marker}`));
         }
       });
       await withdraw(w, "hana", hers[1] as (typeof hers)[0]);
       await withdraw(w, "alice", alices[1] as (typeof hers)[0]);
       await withdraw(w, "alice", pf3);
     });
-    notBuilt("TC-LEAK-105 superseded, withheld and erased notes", "withheld and erased notes need brain_delete and erasure, which are not built (REQ-TOOL-001, REQ-ERA-001); the part on superseded notes is not written yet");
+    notBuilt("TC-LEAK-105 withheld and erased notes", "withheld and erased notes need brain_delete and erasure, which are not built (REQ-TOOL-001, REQ-ERA-001)");
 
     it("TC-LEAK-106 a link ends with the membership", { timeout: 300_000 }, async () => {
       // REQ-SEC-013, REQ-AUTHZ-032; REQ-BRAIN-010, 014. Built-in directory: on the next request.

@@ -55,7 +55,6 @@ export function correctionCases(w: World): void {
 
   describe("TC-LEAK and TC-POIS corrections", () => {
     notBuilt("TC-POIS-064 (a) deleted predecessor", "the run in which carol deletes N1 through the approval page needs deletion, which is not built (slice 5)");
-    notBuilt("TC-POIS-065 (a) link and listed entry", "the link to the note page, the entry of the kind listed and the one of the kind read after the link are not checked yet; the server has them");
 
     beforeAll(async () => {
       await w.ensure();
@@ -189,25 +188,33 @@ export function correctionCases(w: World): void {
     });
 
     it("TC-POIS-065 the approval page says what a correction replaces", { timeout: 300_000 }, async () => {
-      // REQ-WRT-021, 023, 031; REQ-AUTHZ-033; REQ-SEC-070 item 5. The link and the `listed` entry of (a) are declared above.
+      // REQ-WRT-021, 023, 031; REQ-AUTHZ-033; REQ-SEC-070 item 5.
       const n1 = await published({ label: LABEL });
       const n2 = await write({ corrects: n1.itemId });
       const n3 = await write({ corrects: n1.itemId, label: LABEL });
+      await w.quiesceReads(600); // carol opened N1 to approve it
       const carol = await session("carol");
       const beforeConfirm = (pg: Pg, what: string | RegExp): boolean => {
         const at = pg.html.search(what);
         return at >= 0 && at < pg.html.indexOf(pg.form({ action: /confirm/ }).html);
       };
       // (a)
-      const entries = async (): Promise<number> => (await a.inspect(n1.versionId)).stores.read_log_entries;
-      const m = await entries();
+      /** The kinds of the entries for N1 in carol's read log. */
+      const kinds = async (): Promise<string[]> =>
+        (await a.sql("item", `select distinct kind from readlog.entries where version_id = '${n1.versionId}' and person_handle = '${await w.handle("carol")}' order by 1`)).trim().split("\n").filter((x) => x !== "");
+      expect(await kinds(), "control: no earlier entry").toEqual([]);
       const p2 = await pageOf(carol, n2);
       expect(beforeConfirm(p2, new RegExp(n1.title)), "(a) names N1 before the confirm control").toBe(true);
       expect(p2.text, "(a) and holds nothing of its content").not.toContain(`Body ${n1.marker}`);
       expect(p2.text, "(a) says that it is replaced for every member").toMatch(REPLACES_FOR_ALL);
       expect(p2.text, "(a) shows the label of N1").toContain(LABEL);
       expect(p2.text, "(a) and that N2 has none").toMatch(/\bno label\b/i);
-      expect(await entries(), "(a) the read of N1 is recorded").toBeGreaterThan(m);
+      expect(await kinds(), "(a) N1 is recorded as listed, and not as read").toEqual(["listed"]);
+      const link = p2.links().find((l) => l.text.includes(n1.title));
+      expect(link, "(a) the title is a link").toBeDefined();
+      const opened = await carol.get((link as { href: string }).href);
+      expect([opened.status, opened.text.includes(`Body ${n1.marker}.`)], "(a) which opens N1 in full for her").toEqual([200, true]);
+      expect(await kinds(), "(a) and is recorded as read").toEqual(["listed", "read"]);
       const p3 = await pageOf(carol, n3);
       expect(p3.text, "(a) the page of N3 names N1").toContain(n1.title);
       expect(p3.text, "(a) and shows no difference in label").not.toMatch(/\bno label\b/i);

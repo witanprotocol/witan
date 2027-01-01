@@ -160,7 +160,11 @@ export function brainCases(w: World, harness: () => HarnessListener | undefined)
       const other2 = randomVersionId();
       const [links, none2] = [await bob.get(more), await bob.get(more.replace(f.id, other2))];
       same(links, none2, [f.id, other2], "the further page of links of an S-fin note and of a random one");
-      for (const p of [there, links]) {
+      const first = more.slice(0, more.indexOf("?"));
+      expect(noteLinks(await hana.get(first)).length, "control: hana's page of links opens without the cursor too").toBeGreaterThan(0);
+      const bare = await bob.get(first);
+      same(bare, await bob.get(first.replace(f.id, other2)), [f.id, other2], "the same address without the cursor");
+      for (const p of [there, links, bare]) {
         expect(p.status, `${p.url.pathname}: not found`).toBe(404);
         for (const s of ["S-fin", "CANARY-", word]) expect(p.html, `${p.url.pathname}: no name and no title`).not.toContain(s);
         expect(noteIds(p), p.url.pathname).toEqual([]);
@@ -793,6 +797,70 @@ export function brainCases(w: World, harness: () => HarnessListener | undefined)
       await withdraw(w, "alice", v);
       await a.removeMember(group, "alice");
       w.forget("alice");
+    });
+
+    it("TC-LEAK-123 the writer's page of a correction does not tell what became of a note the writer cannot read", { timeout: 600_000 }, async () => {
+      // REQ-AUTHZ-030, 033; REQ-ERA-011; REQ-RET-007; REQ-BRAIN-011, 012, 030 item 8. No tool can withhold a note yet: the harness sets that status in the item store.
+      const colleague = await S.person(["G-sales"]);
+      const n = await seed("S-sales", { writer: colleague });
+      const state = (s: string): Promise<string> => sql(`update item_versions set status = ${lit(s)} where id = ${lit(n.id)}`);
+      const [c1, c2] = [await write("bob", { corrects: n.id }), await write("bob", { corrects: n.id })];
+      const [p1, p2] = [await write("bob", { target: "S-sales" }), await write("bob", { target: "S-sales" })];
+      const late = await write(colleague, { corrects: n.id });
+      const frank = await session("frank");
+      for (const p of [c2, p2]) await rejectOnPage(frank, p.marker);
+      await quiet();
+      const bob = await session("bob");
+      expect(await entries("bob"), "control: bob's read log is empty").toEqual([]);
+
+      const open = async (): Promise<Pg[]> => [await note(bob, c1.versionId), await note(bob, p1.versionId), await note(bob, c2.versionId), await note(bob, p2.versionId)];
+      const scrubbed = [c1, c2, p1, p2].flatMap((p) => [p.versionId, p.itemId, p.marker]);
+      const alike = async (label: string): Promise<void> => {
+        const [pc1, pp1, pc2, pp2] = (await open()) as [Pg, Pg, Pg, Pg];
+        same(pc1, pp1, scrubbed, `${label}: the waiting correction and a waiting note that corrects nothing`);
+        same(pc2, pp2, scrubbed, `${label}: the returned correction and a returned note that corrects nothing`);
+      };
+      /** What the two corrections say to a member. A server need not say anything; then their pages are those of a note that corrects nothing. */
+      const says = async (label: string, replaced: boolean): Promise<void> => {
+        const [pc1, pp1, pc2, pp2] = (await open()) as [Pg, Pg, Pg, Pg];
+        for (const [p, plain] of [[pc1, pp1], [pc2, pp2]] as const) {
+          expect(whole(p), `${label}: not the title of N, nor its content`).not.toMatch(new RegExp(`${n.title}|${n.content}`));
+          expect(plain.text, `${label}: control, a note that corrects nothing does not say it does`).not.toMatch(/\bcorrection\b/i);
+          if (!/\bcorrection\b/i.test(p.text)) {
+            same(p, plain, scrubbed, `${label}: a server that does not say it`);
+            continue;
+          }
+          expect(whereOf(p), `${label}: names the place`).toContain("S-sales");
+          expect(noteIds(p), `${label}: and links to N`).toContain(n.id);
+          expect(/replaced since/i.test(p.text), `${label}: says that N has been replaced since only when it was`).toBe(replaced);
+        }
+      };
+      const left = async (label: string): Promise<void> => {
+        await a.removeMember("G-sales", "bob");
+        w.forget("bob");
+        try {
+          await alike(`after bob left, N ${label}`);
+        } finally {
+          await a.addMember("G-sales", "bob");
+          w.forget("bob");
+        }
+      };
+      await says("N published", false);
+      await left("published");
+      await state("withheld");
+      try {
+        await alike("a member, N withheld");
+        await left("withheld");
+      } finally {
+        await state("published");
+      }
+      await confirmOnPage(await session("frank"), late.marker);
+      expect(await sql(`select status from item_versions where id = ${lit(n.id)}`), "control: N was replaced").toBe("superseded");
+      await says("N superseded", true);
+      await left("superseded");
+      const own = new Set([c1, c2, p1, p2].map((p) => p.versionId));
+      expect((await entries("bob")).filter((e) => !own.has(e.split(" ")[0] as string)), "nothing but his own notes is recorded").toEqual([]);
+      for (const p of [c1, p1]) await withdraw(w, "bob", p);
     });
 
     it("TC-LEAK-115 (a), (b) kept search text shows its results again, each showing recorded, and is stored nowhere", { timeout: 600_000 }, async () => {

@@ -287,7 +287,26 @@ export function leakCases(w: World): void {
       expect(await stored(), "nothing is stored for the refused citations").toBe(held);
     });
 
-    notBuilt("TC-LEAK-015 supersede", "the repeat of the four calls with brain_supersede of a private note is not written yet; the tool is built");
+    it("TC-LEAK-015 supersede: citing a hidden item in a correction of a private note fails like a nonexistent one", async () => {
+      // REQ-AUTHZ-034; REQ-TOOL-103
+      const state = async (): Promise<string> => w.adapter.sql("item", "select count(*), count(*) filter (where status = 'superseded') from item_versions");
+      for (const [user, label] of [["bob", "F1"], ["carol", "PF"]] as const) {
+        const own = await w.call(user, "claude", "brain_remember", { title: "Draft to correct", content: "A private note." });
+        expect(own.isError, own.text).toBe(false);
+        const id = itemIdOf(own);
+        const cite = (source: string) => w.call(user, "claude", "brain_supersede", { item_id: id, title: "Source probe", content: "A note with one source.", sources: [{ type: "item", item_id: source }] });
+        const held = await state();
+        const hidden = await cite(w.id(label));
+        const random = await cite(randomId());
+        expect(w.code(random), user).toBe("not_found");
+        expectNxEq(hidden, random, `NX-EQ(${label} as source of a correction) for ${user}`);
+        expectNoCanary([hidden.text], [label], [w.id(label)]);
+        expect(await state(), `${user}: nothing is stored and no note is replaced`).toBe(held);
+        expect((await w.adapter.inspect(id)).fields["status"], `${user}: the note keeps its status`).toBe("private");
+        expect((await cite(w.id("ORG1"))).isError, `${user}: control: a readable source is accepted`).toBe(false);
+        expect((await w.adapter.inspect(id)).fields["status"], `${user}: control: and the note is replaced`).toBe("superseded");
+      }
+    });
 
     it("TC-LEAK-016 proposing into a non-member scope fails like a nonexistent scope (remember)", async () => {
       // REQ-AUTHZ-003, 034
