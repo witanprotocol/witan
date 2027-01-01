@@ -74,7 +74,8 @@ grant execute on function witan_drop_delete_links() to witan_app;
 -- chain, and so on from each of those. The chain of a version names all that its sources name, except what was recorded in a private place (REQ-SEC-059 item 2). Only behind
 -- a version that had the root from such a place (`own`) can a name be missing, and there one more step is enough, to those that have that version from another place: who has
 -- it from that same private place is its writer, whose notes copy its direct sources and so name the root themselves. Without that exception a writer with thousands of
--- private notes, each of which names all earlier ones, would bring millions of rows.
+-- private notes, each of which names all earlier ones, would bring millions of rows. `is not null` changes no answer: it keeps the database from reading, and then
+-- dropping, every row of a long chain.
 create index version_sources_place on version_sources (source_version_id, recorded_scope_id, version_id);
 create function witan_names(root text) returns setof text language sql stable security definer set search_path = pg_catalog, pg_temp as $$
   with near as materialized (
@@ -86,7 +87,7 @@ create function witan_names(root text) returns setof text language sql stable se
   select s.version_id from near n cross join lateral (
     select b.version_id from public.version_sources b where b.source_version_id = n.i and b.recorded_scope_id < n.own
     union all
-    select b.version_id from public.version_sources b where b.source_version_id = n.i and b.recorded_scope_id > n.own) s
+    select b.version_id from public.version_sources b where b.source_version_id = n.i and b.recorded_scope_id > n.own) s where n.own is not null
 $$;
 revoke all on function witan_names(text) from public;
 
