@@ -137,7 +137,7 @@ export function eraseCases(w: World): void {
         await withdraw(w, "alice", n2);
       });
 
-      it("TC-LEAK-116 run 5: a delete that cannot keep the copy of the sources changes nothing", { timeout: 180_000 }, async () => {
+      it("TC-LEAK-116 run 5: a delete whose copy of the sources cannot be stored changes nothing", { timeout: 180_000 }, async () => {
         // REQ-SEC-070 item 7, 035 to 037
         const n = await noteOnF1({ readAgain: true });
         await a.fault({ target: "erased_sources_write", mode: "error" });
@@ -151,6 +151,20 @@ export function eraseCases(w: World): void {
         await withdraw(w, "alice", n2);
       });
     });
+
+    notBuilt("TC-CRYPT-043", "the restore does not purge a row whose key is gone and counts no unexplained rows yet: the restore step of REQ-CRYPT-062 is not built (slice 5)");
+    notBuilt("TC-CRYPT-045", "not written yet: the server has the backup and the load step, and their server tests (packages/server/test/cli/backup.test.ts) refuse forged, altered and swapped files");
+    notBuilt("TC-LEAK-117", "the delete page of a shared note, withholding and the rollback preview are not built (REQ-TOOL-902, REQ-SEC-038, REQ-ERA-031)");
+    notBuilt("TC-LEAK-118", "personal-data erasure is not built (REQ-CRYPT-053, slice 5)");
+    notBuilt("TC-LEAK-121", "the delete link of a shared note is not built (REQ-TOOL-902), and the restore does not replay the erasure log yet (REQ-CRYPT-062); that no backup holds the copy and that a pause empties it are server tests");
+    notBuilt("TC-LEAK-122", "personal-data erasure is not built (REQ-CRYPT-053, slice 5)");
+    notBuilt("TC-POIS-068", "rollback, withholding, restoring a version and the delete of a shared note are not built (REQ-SEC-038, REQ-SEC-053, REQ-ERA-011)");
+    notBuilt("TC-POIS-069", "rollback, withholding, restoring a version and the delete of a shared note are not built (REQ-SEC-038, REQ-SEC-054, REQ-ERA-011)");
+    notBuilt("TC-POIS-072", "in every run a shared note is deleted or withheld, or the run is the control of one where that happens: the delete of a shared note, withholding, rollback and restoring a version are not built (REQ-ERA-011, REQ-SEC-038, REQ-SEC-053)");
+    notBuilt("TC-POIS-073", "in every run the delete of a shared note withholds the notes built on it and a steward restores them, or the run is the control for that: the delete of a shared note, withholding and restoring a version are not built (REQ-ERA-011, REQ-SEC-038, REQ-SEC-053)");
+    notBuilt("TC-CRYPT-044", "the restore does not replay the erasure log yet: the restore step of REQ-CRYPT-062 is not built (slice 5)");
+    notBuilt("TC-LEAK-119 delete link", "the page that confirms the delete of a shared note is not built (REQ-TOOL-902): brain_delete erases only the caller's own unshared notes, without a page");
+    notBuilt("TC-LEAK-119 page for withheld versions", "withholding and its page are not built (REQ-SEC-039, REQ-SEC-082)");
 
     it("TC-POIS-034 the writer deletes an own superseded private draft without a cascade", { timeout: 180_000 }, async () => {
       // REQ-SEC-056, 038

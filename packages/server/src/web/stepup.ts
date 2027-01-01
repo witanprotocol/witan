@@ -13,7 +13,7 @@ import type { Config } from "../config.js";
 import { html, type Html } from "./html.js";
 import { forbiddenPage, page, sendHtml } from "./layout.js";
 import { humanRoute } from "./pages.js";
-import { csrfOk, issueCsrf, passkeyControl, safeReturnTo } from "./signin.js";
+import { csrfOk, issueCsrf, passkeyControl, returnToOf, safeReturnTo } from "./signin.js";
 import { whenText } from "./time.js";
 
 /**
@@ -100,7 +100,7 @@ export function registerStepup(app: FastifyInstance, deps: { cfg: Config; sessio
     const session = await sessions.getPageSession(req.cookies[SESSION_COOKIE] ?? "");
     if (!session) return reply.code(302).header("location", `/signin?return_to=${encodeURIComponent(req.url)}`).send();
     const q = req.query as Record<string, unknown>;
-    const returnTo = stepupReturnTo(q["return_to"], cfg.publicBaseUrl);
+    const returnTo = stepupReturnTo(returnToOf(req, cfg.publicBaseUrl), cfg.publicBaseUrl);
     return sendHtml(reply, 200, page("Confirm it is you", form(issueCsrf(reply), returnTo, { ...(await factorsOf(session.handle)), draft: draftKeyOf(q["draft"]) }), { passkeyScript: true }));
   });
 

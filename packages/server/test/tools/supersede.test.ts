@@ -192,6 +192,24 @@ describe("brain_supersede", () => {
     expect(await direct(second.id)).toContainEqual({ id: pub, kind: "declared" });
   });
 
+  it("the titles its writer had seen count for a correction as for any other write (REQ-SEC-084)", async () => {
+    const people = a.e.w.scopes.other;
+    const [pub, title] = [await shared(), await a.e.put({ scope: people, kind: "group", writer: a.hana, title: "People note", content: "s" })];
+    const old = await draft();
+    const asked = async (id: string) => (await pool().query("select recorded_scope_id as s from declassifications where proposal_version_id = $1", [id])).rows.map((r) => r.s);
+    const kept = async (id: string) => (await pool().query("select scope_id as s from version_listed_scopes where version_id = $1", [id])).rows.map((r) => r.s);
+    await pool().query("insert into readlog.entries (person_handle, version_id, recorded_scope_id, kind) values ($1, $2, $3, 'listed')", [a.e.w.alice, title, people]);
+    const fix = itemOf(await supersede(pub));
+    expect([await kept(fix.id), await asked(fix.id)]).toEqual([[people], [people]]);
+    // A correction of a draft keeps them, also for the correction of that one after the window, and they are asked for when it is proposed.
+    const second = itemOf(await supersede(old, {}, a.e.w.alice, "ag-all"));
+    await pool().query("delete from readlog.entries");
+    const third = itemOf(await supersede(second.id, {}, a.e.w.alice, "ag-all"));
+    expect([await kept(second.id), await kept(third.id)]).toEqual([[people], [people]]);
+    expect((await a.e.call("brain_propose", { item_id: third.id, target_scope_id: fin() }, { person: a.e.w.alice })).isError).toBe(false);
+    expect(await asked(third.id)).toEqual([people]);
+  });
+
   it("carries the label the call gives, or none (REQ-TOOL-802)", async () => {
     const old = await shared({ label: "Confidential" });
     expect(itemOf(await supersede(old))).not.toHaveProperty("label");

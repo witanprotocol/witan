@@ -26,11 +26,8 @@ export const oneValue = (body: unknown, name: string): string | null => {
 /** The URL of the version page (the version ID only: the proposal reference travels in the form). */
 export const versionPath = (versionId: string): string => `/approvals/${versionId}`;
 
-/**
- * The URL of the page that shows one note, where the line "Replaces" of a correction leads (REQ-WRT-021). Null: this server has no such page yet, and the
- * title is shown without a link. The one place to change when it has.
- */
-export const notePath = (_versionId: string): string | null => null;
+/** The URL of the page that shows one note (REQ-BRAIN-010), where the title of the note that a correction replaces leads too (REQ-WRT-021). */
+export const notePath = (versionId: string): string => `/brain/notes/${versionId}`;
 
 /** The URL of one declassification request: the request's own random ID. */
 export const declassPath = (requirementId: string): string => `/declassifications/${requirementId}`;

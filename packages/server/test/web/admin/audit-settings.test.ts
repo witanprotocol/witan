@@ -125,6 +125,12 @@ describe("audit log (wireframe 19)", () => {
     expect(t).not.toContain("the scope a scope");
   });
 
+  it("a display name change says which, and for whom (#136)", async () => {
+    const act = (change: string) => entry({ actions: [{ action: "account.display_name", actorKind: "person", actor: ref(H.sam, "sam"), attrs: { change: [change] } }] });
+    const t = textOf((await (await auditApp(pageOf(["set", "changed", "removed"].map(act)))).get("/admin/audit", "admin")).body);
+    for (const change of ["set", "changed", "removed"]) expect(t).toContain(`sam ${change} the name shown to colleagues for dave.`);
+  });
+
   it("a scope is named on an access entry, and several actions of one entry are listed together", async () => {
     const a = await auditApp(
       pageOf([

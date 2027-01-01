@@ -12,7 +12,7 @@ import { grep, grepDirectory } from "../grep.js";
 import type { Browser } from "../pages.js";
 import { otpauthUris } from "../totp.js";
 import { confirmOnPage, propose, rejectOnPage, stateOf, stepUpAccepted, uniq, withdraw } from "./approval-support.js";
-import { notBuilt } from "./support.js";
+import { lateAlerts, notBuilt } from "./support.js";
 import { fixtureSanity, getItem, itemIdOf, randomId } from "./leak.js";
 import { expectNxEq, type World } from "./world.js";
 
@@ -183,7 +183,7 @@ export function cryptAuthnCases(w: World): void {
       await reads("while pending");
       await withdraw(w, "alice", p);
       await reads("after the withdraw");
-      expect(await alerts(), "no integrity alert").toBe(before);
+      expect(await lateAlerts(alerts), "no integrity alert").toBe(before);
       await a.tamper({ store: "item", versionId: p.versionId, set: { status: "pending", targetScopeId: w.scope("S-fin") } });
       for (const who of ["alice", "carol"]) {
         const got = await getItem(w, who, "claude", itemId);

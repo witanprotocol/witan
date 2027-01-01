@@ -14,6 +14,7 @@ import { checkPrivateWrite, checkTargetScope, checkVersion } from "../authz/pep.
 import { KeyServiceUnavailable } from "../crypto/key-service.js";
 import { openVersions } from "../items/sealing.js";
 import { openProposal, requirementScopes, storedSnapshot } from "../items/declass.js";
+import { storedListedScopes } from "../items/listed.js";
 import { loadSealedRows, loadVersionLinks, loadVersionMeta, insertEvents, predecessorScope } from "../items/store.js";
 import { record } from "../items/read-log.js";
 import { retryOnDeadlock } from "../items/reject.js";
@@ -21,7 +22,7 @@ import { transitionVersion, type TransitionSpec } from "../items/transition.js";
 import type { TokenContext } from "../oauth/tokens.js";
 import { INVALID_INPUT, INVALID_STATE, NOT_FOUND, REPLACED_SINCE, UNAVAILABLE, success, type ToolOutcome } from "./result.js";
 import { validInput } from "./schemas.js";
-import { establish, renderItems, reporterOf, unchangedOf, type ToolDeps } from "./shared.js";
+import { establish, renderItems, reporterOf, unchangedOf, withNames, type ToolDeps } from "./shared.js";
 
 type Refusal = "invalid_state" | "invalid_input" | "hidden" | "gone";
 
@@ -92,6 +93,14 @@ export async function brainPropose(d: ToolDeps, token: TokenContext, args: unkno
     await ctx.abort().catch(() => undefined);
   }
 
+  // Before the change and on no connection of the request: with the key service down nothing is changed.
+  try {
+    await withNames(d, [item]);
+  } catch (e) {
+    d.log?.(`brain_propose unavailable before the transition: ${failureClass(e)}`);
+    return UNAVAILABLE;
+  }
+
   const why: { refusal: Refusal | null } = { refusal: null };
   const spec: TransitionSpec = {
     versionId: itemId,
@@ -131,7 +140,7 @@ export async function brainPropose(d: ToolDeps, token: TokenContext, args: unkno
       const at = d.clock.now();
       // The proposal and its requirements are written while the version is still private: once it is pending, the writer's connection cannot change
       // either (migration 0047). The requirement is computed from the snapshot stored with the version, never from what the caller sends now (REQ-WRT-035, 037).
-      const scopes = await requirementScopes(tx, { rows: await storedSnapshot(tx, itemId), targetScopeId: targetId, ownPrivateScopeId: ctx.privateScopeId });
+      const scopes = await requirementScopes(tx, { rows: await storedSnapshot(tx, itemId), listed: await storedListedScopes(tx, itemId), targetScopeId: targetId, ownPrivateScopeId: ctx.privateScopeId });
       await openProposal(tx, { versionId: itemId, writerHandle: ctx.person, targetScopeId: targetId, scopeIds: scopes, at });
       await tx.query("update item_versions set status = 'pending', target_scope_id = $2, target_scope_kind = $3 where id = $1 and status = 'private'", [itemId, targetId, targetKind]);
       await insertEvents(tx, itemId, ["propose"], ctx.person, at);

@@ -3,7 +3,7 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Pdp } from "../../src/authz/pdp.js";
 import { wholeForms } from "../../src/search/projection.js";
-import { search, SearchUnavailable, type SearchRequest } from "../../src/search/query.js";
+import { decidingForms, search, SearchUnavailable, type SearchRequest } from "../../src/search/query.js";
 import { startSearchEnv, type SearchEnv } from "../helpers/search.js";
 
 // Search ranking and filtering (Task 6; REQ-RET-001 to 005, 012, REQ-AUTHZ-020, 021, 038, REQ-TOOL-202).
@@ -122,6 +122,29 @@ describe("search: filtering before ranking", () => {
     expect((await run(e.w.bob, { query })).ids[0]).toBe(right);
   });
 
+  // #198: a short form of ordinary writing in a question put every note that mentions it before the note that answers the question.
+  it.each([
+    ["can customers get a refund 24/7", "Refund rules for customers", "Customers can get a refund within a month.", "24/7"],
+    ["when is the refund page moved to Next.js", "Refund page", "The refund page is moved in March.", "Next.js"],
+    ["does a customer get a refund yes/no/maybe", "Refund for a customer", "A customer can get a refund within a month.", "yes/no/maybe"],
+  ])("a search for %j puts the note that answers it before notes that only hold the short form", async (query, title, content, form) => {
+    for (let i = 0; i < 4; i++) await e.put({ scope: org(), kind: "org", writer: e.w.carol, title: `Coffee machine ${i}`, content: `The hotline text says ${form} on the sticker.` });
+    const right = await e.put({ scope: org(), kind: "org", writer: e.w.carol, title, content });
+    expect((await run(e.w.bob, { query })).ids[0]).toBe(right);
+  });
+
+  it("lets addresses, codes, numbers and file names decide the order, and a short form only when nothing else is typed", () => {
+    const codes = ["anna.smith@example.com", "a@365.com", "shop.example.com/bikes/orders", "velo.io", "cdn.example.com/app.js", "inv-2026/0042", "ab-1234", "0470/12.34.56", "be0123.456.789", "budget-2026-final.xlsx", "logo.svg",
+      "budget-v2.xlsx", "offerte-2.pdf", "scan001.pdf", "re\u0301sume\u0301.pdf", "office365.com", "shop.js.org", "12-345", "dit-531", "inv/117"];
+    for (const code of codes) expect(decidingForms(`where is ${code} now`), code).toEqual([code]);
+    const short = ["next.js", "node.js", "react/next.js", "24/7", "yes/no/maybe", "v1.2", "v1.2.3", "50/50", "rb-42", "covid-19", "24-7", "16.dezember", "next.js-site"];
+    for (const form of short) {
+      expect(decidingForms(`where is ${form} now`), form).toEqual([]);
+      for (const typed of [` ${form}? `, `${form} ?`, `« ${form} »`, `- ${form}`]) expect(decidingForms(typed), typed).toEqual([form]);
+    }
+    expect(decidingForms("RB-42, AB-17")).toEqual(["rb-42", "ab-17"]);
+  });
+
   it("takes addresses and codes as whole forms, and not two words that a sign joins in ordinary writing", () => {
     expect(wholeForms("Don't and/or e.g. follow-up: <https://shop.io/>, anna@x.io. AB-1234 (v1.2) brakes/gears")).toEqual(["shop.io", "anna@x.io", "ab-1234", "v1.2"]);
     // Three words or more joined by hyphens alone are ordinary writing too (review R6).
@@ -148,7 +171,8 @@ describe("search: filtering before ranking", () => {
         if (node?.["Node Type"] === "WindowAgg") loops.push(node["Actual Loops"]);
         return node;
       });
-      expect(loops).toEqual([1, 1]);
+      // The third is how rare each word is, for a search of the Brain pages; a tool does not ask for it.
+      expect(loops).toEqual([1, 1, 0]);
     } finally {
       await ctx.abort();
     }

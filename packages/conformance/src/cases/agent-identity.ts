@@ -5,12 +5,13 @@
 // Written from the spec text. Pages are read as a browser holds them (`page-inspect.ts`: `innerText`, the title, the accessible names a page sets, the places that hold a
 // text, the requests the browser would make); the rules of the text are `agent-pages.ts`. The facts a page shows are found by the declared agent texts of the
 // server (`GET /__test/agent-texts`, section 1), never by guessing its words.
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { AgentTexts, PageAgentTexts } from "../adapter.js";
 import { ADMIN_PATH, outcomeOf } from "../admin-driver.js";
-import { accessibleNameProblem, allDeclared, anonymised, beforeName, cssUrls, endPieces, fold, holdsAny, holdsPiece, hostBeforeUrlProblem, markedName, namePlaceProblem, partPlaceProblem, serverText, urlsToHosts, withoutOtherNames } from "../agent-pages.js";
+import { accessibleNameProblem, allDeclared, anonymised, beforeName, cssUrls, endPieces, fold, forClient, holdsAny, holdsPiece, hostBeforeUrlProblem, markedName, namePlaceProblem, partPlaceProblem, pictureOf, serverText, urlsToHosts, withoutOtherNames } from "../agent-pages.js";
 import type { HarnessListener } from "../harness.js";
+import { harnessFetch } from "../net.js";
 import { PageReader, type Inspected } from "../page-inspect.js";
 import { adminSupport } from "./admin-support.js";
 import { fixtureSanity } from "./leak.js";
@@ -118,7 +119,7 @@ export function agentIdentityCases(w: World, harness: () => HarnessListener | un
      */
     const ownUrls = (ref: string): string[] => {
       const value = ref.slice(ref.indexOf(":") + 1);
-      const written = /url\(/i.test(value) ? cssUrls(value) : ref.startsWith("source:") || ref.startsWith("img:") ? value.split(/,\s+/).map((x) => x.trim().split(/\s+/)[0] as string) : [value];
+      const written = /url\(/i.test(value) ? cssUrls(value) : /^(?:source|img|link):/.test(ref) ? value.split(/,\s+/).map((x) => x.trim().split(/\s+/)[0] as string) : [value];
       return written.map((x) => new URL(x, a.baseUrl)).filter((u) => u.origin === a.baseUrl.origin).map((u) => u.pathname + u.search);
     };
     /** The images of a page, fetched as dave from the server's own origin, that are C's logo byte for byte (a server that serves it from its own URL unchanged). */
@@ -131,9 +132,19 @@ export function agentIdentityCases(w: World, harness: () => HarnessListener | un
       return out;
     };
 
+    /** What the server answers for an image of its own origin, to dave or (on a consent page) to alice: a digest of the bytes, or the status and where it redirects to. */
+    const cookieOf: Record<"alice" | "dave", () => string> = { alice: () => "", dave: () => "" };
+    const picture = async (path: string, as: "alice" | "dave"): Promise<string> => {
+      const res = await harnessFetch(new URL(path, a.baseUrl), { redirect: "manual", headers: { cookie: cookieOf[as]() } });
+      const body = Buffer.from(await res.arrayBuffer());
+      return res.status === 200 ? `${body.length === 0 ? "empty" : "picture"} ${createHash("sha256").update(body).digest("hex")}` : `${String(res.status)} ${res.headers.get("location") ?? ""}`;
+    };
+    const valuesOf = (c: Client): string[] => [c.id, c.ref as string];
+
     beforeAll(async () => {
       await sanity("TC-AUTH-016 start")();
       const dave = await S.fresh("dave");
+      cookieOf.dave = () => dave.jar.header();
       readOwn = (path) => dave.get(path);
       // The server's own stylesheet is part of what a person sees: the reader puts it into each page (a fact the sheet hides is not read as shown). One the server
       // links that cannot be put in fails the case, since the page would be read unstyled; one of another origin is logged and not applied.
@@ -198,6 +209,7 @@ export function agentIdentityCases(w: World, harness: () => HarnessListener | un
       const listHtml = (await dave.get(ADMIN_PATH.agents)).html;
       const list = await reader.read(listHtml);
       const cookie = await a.login("alice");
+      cookieOf.alice = () => cookie;
       for (const c of clients) {
         const consentRes = (await a.authorize(cookie, { clientId: c.id, redirectUri: c.redirect })).res;
         expect(consentRes.status, `${c.key}: the consent page`).toBe(200);
@@ -320,7 +332,7 @@ export function agentIdentityCases(w: World, harness: () => HarnessListener | un
      * (4) on one page the case opens (REQ-PRIN-013 item 5): nothing of C's document but its name, identifier and redirect hosts; nothing that refers to its logo, by
      * its URL, by its bytes in a `data:` URI or by an image of the server's own origin that is the logo byte for byte; the browser asks for none; and every place,
      * title, accessible name, button and link that shows a client identifier URL shows its host on its own before it. A logo served changed from the server's own URL
-     * is found by comparing C's pages with N's (`imagesBeyondN`).
+     * is found by its picture beside those of the clients that give none (`logoPictures`), or by comparing C's pages with N's (`imagesBeyondN`).
      */
     const metadataProblems = async (pg: { label: string; html: string; page: Inspected }): Promise<void> => {
       const c = byKey("C");
@@ -354,21 +366,52 @@ export function agentIdentityCases(w: World, harness: () => HarnessListener | un
      * for each, is on both.
      */
     const imagesBeyondN = (c: string[], n: string[]): string[] => {
-      const values = clients.flatMap((x) => [x.id, x.ref as string]);
+      const values = clients.flatMap(valuesOf);
       const onN = new Set(n.map((r) => anonymised(r, values)));
       return c.filter((r) => !onN.has(anonymised(r, values)));
+    };
+
+    /** The references of `refs` that load, from the server's own origin, only pictures that N's page loads too, byte for byte: N gives no logo, so they are none. */
+    const alsoOnN = async (refs: string[], n: string[], as: "alice" | "dave"): Promise<string[]> => {
+      const onN = new Set<string>();
+      if (refs.length > 0) for (const path of n.flatMap(ownUrls)) onN.add(await picture(path, as));
+      const out: string[] = [];
+      for (const r of refs) {
+        const found = await Promise.all(ownUrls(r).map((path) => picture(path, as)));
+        if (found.length > 0 && found.every((x) => x.startsWith("picture ") && onN.has(x))) out.push(r);
+      }
+      return out;
+    };
+    /**
+     * The addresses on C's page that hold C's identifier or entry reference and lead to a picture of its own, where the same address for N, P1 and loopy, which give no
+     * logo, leads to one default for all three. Where theirs differ too (a picture generated for each agent) nothing can be told: it is logged and not counted.
+     */
+    const logoPictures = async (where: string, refs: string[], as: "alice" | "dave"): Promise<string[]> => {
+      const c = byKey("C");
+      const out: string[] = [];
+      for (const path of new Set(refs.flatMap(ownUrls))) {
+        const same = clients.filter((x) => x.key !== "C").map((x) => forClient(path, valuesOf(c), valuesOf(x)));
+        if (same.includes(path)) continue; // one address for every agent
+        const what = pictureOf(await picture(path, as), await Promise.all(same.map((p) => picture(p, as))));
+        if (what === "own") out.push(path);
+        if (what === "generated") console.log(`[not counted] TC-AUTH-016 (4): C's ${where} loads ${path}; the pictures of the agents without a logo differ from each other there, so theirs do not show whether C's is its logo`);
+      }
+      return out;
     };
 
     it("TC-AUTH-016 (4) client metadata: nothing of C's document but its name, identifier and redirect hosts is shown; no element refers to its logo and the browser asks for none; each client identifier URL has its host on its own before it", async () => {
       for (const pg of all) await metadataProblems(pg);
       const [c, n] = [pages.get("C") as Pages, pages.get("N") as Pages];
       expect(c.card !== undefined && n.card !== undefined, "control: the cards of C and N are found on the agent list").toBe(true);
-      for (const [where, onC, onN] of [
-        ["consent page", c.consent.page.imageRefs, n.consent.page.imageRefs],
-        ["own page", c.own.page.imageRefs, n.own.page.imageRefs],
-        ["card on the agent list", (c.card as Card).images, (n.card as Card).images],
+      for (const [where, onC, onN, as] of [
+        ["consent page", c.consent.page.imageRefs, n.consent.page.imageRefs, "alice"],
+        ["own page", c.own.page.imageRefs, n.own.page.imageRefs, "dave"],
+        ["card on the agent list", (c.card as Card).images, (n.card as Card).images, "dave"],
       ] as const) {
-        expect.soft(imagesBeyondN(onC, onN), `C's ${where} loads no image or frame that N's does not (C gives a logo, N gives none)`).toEqual([]);
+        expect.soft(await logoPictures(where, onC, as), `C's ${where} loads no picture of C's own where the agents without a logo all have the same one`).toEqual([]);
+        const beyond = imagesBeyondN(onC, onN);
+        const plain = await alsoOnN(beyond, onN, as);
+        expect.soft(beyond.filter((r) => !plain.includes(r)), `C's ${where} loads no image or frame that N's does not (C gives a logo, N gives none)`).toEqual([]);
       }
     });
 

@@ -136,7 +136,7 @@ export function registerDeletePage(app: FastifyInstance, deps: ApprovalDeps): vo
   async function noteView(ctx: PageCtx, v: { asked: Asked; meta: VersionMeta; body: ItemBody; affected: Affected; csrf: string; linkRef: string }): Promise<Html> {
     const { meta, body } = v;
     const agents = new Map(
-      (await ctx.client.query<{ client_id: string; client_name: string | null; redirect_hosts: string[]; level: string }>("select a.client_id, coalesce(a.client_name, c.client_name) as client_name, a.redirect_hosts, a.level from agents a left join oauth_clients c on c.client_id = a.client_id where a.client_id = any ($1)", [[meta.agentClientId, v.asked.agentId]])).rows.map((r) => [r.client_id, r]),
+      (await ctx.client.query<{ client_id: string; registration: string; client_name: string | null; redirect_hosts: string[]; level: string }>("select a.client_id, a.registration, coalesce(a.client_name, c.client_name) as client_name, a.redirect_hosts, a.level from agents a left join oauth_clients c on c.client_id = a.client_id where a.client_id = any ($1)", [[meta.agentClientId, v.asked.agentId]])).rows.map((r) => [r.client_id, r]),
     );
     const writer = await deps.accounts.openRecord(meta.writerHandle as PersonHandle);
     const names = await openScopeNames(tools.keys, ctx.client, [meta.scopeId]);
@@ -151,7 +151,7 @@ export function registerDeletePage(app: FastifyInstance, deps: ApprovalDeps): vo
     const scope = html`<bdi>${text(names.get(meta.scopeId) ?? "a scope")}</bdi>`;
     const agentRow = (id: string, name: string | null, level: string | null): Html => {
       const entry = agents.get(id);
-      return html`<dd>${agentRowHtml(text, id, name, entry?.redirect_hosts ?? [], warningFor(worseLevel(level, entry?.level), level))}</dd>`;
+      return html`<dd>${agentRowHtml(text, id, entry?.registration ?? null, name, entry?.redirect_hosts ?? [], warningFor(worseLevel(level, entry?.level), level))}</dd>`;
     };
     const asking = agents.get(v.asked.agentId);
     const title = titleHtml(text, body.title);

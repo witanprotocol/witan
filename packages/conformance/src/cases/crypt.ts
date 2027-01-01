@@ -9,9 +9,11 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import type { LogMark } from "../adapter.js";
 import { canary, directoryStrings, FIXTURE_DIRECTORY } from "../fixture.js";
 import { binaryControl, grep, grepDirectory, grepNear, tarMembers } from "../grep.js";
+import { outcomeOf } from "../admin-driver.js";
+import { dirSupport } from "./dir-support.js";
 import { fixtureSanity, getItem, itemIdOf, randomId, search } from "./leak.js";
-import { notBuilt } from "./support.js";
-import { canaryBody, expectNoCanary, expectNxEq, nextCursor, resultIds, type ToolResult, type World } from "./world.js";
+import { alertRowLines, notBuilt } from "./support.js";
+import { canaryBody, expectNoCanary, expectNxEq, nextCursor, resultIds, type ToolResult, type WireItem, type World } from "./world.js";
 
 const lp = (s: string): Buffer => {
   const b = Buffer.from(s, "utf8");
@@ -326,6 +328,97 @@ export function cryptCases(w: World): void {
       const back = await w.callWith((w.forget(), await w.token("carol", "claude")), "brain_get", { item_id: w.id("F1") });
       expect(back.isError, `after the provider returns and the next refresh, get F1 succeeds (${back.text})`).toBe(false);
     });
+    it("TC-CRYPT-028 a person record that fails to open hides only the display name", { timeout: 600_000 }, async () => {
+      // REQ-AUTHZ-043, REQ-PROV-009, REQ-CRYPT-002. This server's alert period P is one hour, aligned to the hour.
+      const a = w.adapter;
+      const D = dirSupport(w);
+      const HOUR = 3_600_000;
+      const [alice, bob] = [await w.handle("alice"), await w.handle("bob")];
+      const names = { [alice]: "CANARY-NAME-Alice Shown", [bob]: "CANARY-NAME-Bob Shown" };
+      const bare = { id: alice, type: "user" };
+      const start = a.serverNow();
+      const writer = (r: ToolResult): unknown => ((r.structured as { item: WireItem }).item.provenance as { writer: unknown }).writer;
+      const f1 = (): Promise<ToolResult> => getItem(w, "hana", "claude", w.id("F1"));
+      const hidden = (r: ToolResult, label: string): void => {
+        expect(r.isError, `${label}: ${r.text.slice(0, 200)}`).toBe(false);
+        expect(r.text, `${label}: the title and the content`).toContain(canaryBody("F1"));
+        for (const n of [...Object.values(names), "pseudonymised"]) expect(r.text, label).not.toContain(n);
+      };
+      /** The alerts raised about alice's record (one row per subject with its count); one is stored after the answer, so a count that is still short is read again. */
+      const alertsOfAlice = async (atLeast: number): Promise<{ count: number; text: string }> => {
+        for (let i = 0; ; i++) {
+          const rows = (await alertRowLines(a)).map((l) => JSON.parse(l) as Record<string, unknown>).filter((r) => r["subject"] === alice);
+          const count = rows.reduce((n, r) => n + Number(r["occurrences"]), 0);
+          if (count >= atLeast || i >= 20) return { count, text: JSON.stringify(rows) };
+          await new Promise((r) => setTimeout(r, 250));
+        }
+      };
+      const dave = await a.admin.fresh("dave");
+      for (const [handle, name] of Object.entries(names)) expect(outcomeOf((await a.admin.setDisplayName(dave, handle, name)).out), "dave sets a display name").toBe("ok");
+      const copy = await D.copyRow(alice);
+      const bobCopy = await D.copyRow(bob);
+      try {
+        expect(writer(await f1()), "control: F1 shows alice's display name").toEqual({ ...bare, display_name: names[alice] });
+        const runs: [label: string, damage: () => Promise<unknown>][] = [
+          ["(a) one byte changed", () => D.flipByte(alice)],
+          ["(b) bob's record", () => a.sql("item", `update account_records r set person_key_version = b.person_key_version, generation = b.generation, sealed = b.sealed from ${bobCopy} b where r.person_handle = '${alice}'`)],
+          ["(d) no record", () => D.deleteRow(alice)],
+        ];
+        for (const [i, [label, damage]] of runs.entries()) {
+          // Each run has two periods of its own: it starts a minute into an hour no earlier run used.
+          const first = (Math.floor(start.getTime() / HOUR) + 1 + 2 * i) * HOUR + 60_000;
+          await a.setClock(new Date(first));
+          w.forget();
+          const before = (await alertsOfAlice(0)).count;
+          await damage();
+          try {
+            for (let n = 0; n < 10; n++) {
+              const r = await f1();
+              hidden(r, `${label}, get ${n + 1}`);
+              expect(writer(r), `${label}, get ${n + 1}: the bare reference`).toEqual(bare);
+            }
+            const s = await search(w, "hana", "claude", canaryBody("F1"));
+            hidden(s, `${label}, search`);
+            const found = (s.structured as { results: WireItem[] }).results.find((x) => x.id === w.id("F1"));
+            expect((found?.provenance as { writer: unknown } | undefined)?.writer, `${label}, search: the bare reference`).toEqual(bare);
+            const one = await alertsOfAlice(before + 1);
+            expect(one.count - before, `${label}: one alert in the first period`).toBe(1);
+            await a.setClock(new Date(first + HOUR));
+            w.forget();
+            const again = await f1();
+            hidden(again, `${label}, the next period`);
+            const two = await alertsOfAlice(before + 2);
+            expect(two.count - before, `${label}: and one in the next`).toBe(2);
+            expect(two.text, `${label}: no alert carries content`).not.toMatch(/CANARY/);
+          } finally {
+            await D.putBack(alice, copy);
+          }
+          expect(writer(await f1()), `${label}: the record is back`).toEqual({ ...bare, display_name: names[alice] });
+        }
+        // (c) The key provider away beyond the bound (15 minutes): `unavailable`, not F1 without a name.
+        const long = await w.longToken("hana", "claude", 930);
+        await a.fault({ target: "key_provider", mode: "error" });
+        try {
+          await a.setClock(new Date(a.serverNow().getTime() + 16 * 60_000));
+          const away = await w.callWith(long, "brain_get", { item_id: w.id("F1") });
+          expect(w.code(away) === "unavailable" || away.http === 503, `(c): HTTP ${away.http}: ${away.text.slice(0, 200)}`).toBe(true);
+          expectNoCanary([away.text], ["F1"], [w.id("F1")]);
+        } finally {
+          // The key service serves again at its next refresh: move the clock past it before anything else.
+          await a.clearFaults();
+          await a.setClock(new Date(a.serverNow().getTime() + 16 * 60_000));
+          w.forget();
+        }
+        expect(writer(await f1()), "(c): the provider is back, and the name with it").toEqual({ ...bare, display_name: names[alice] });
+      } finally {
+        await a.setClock(start);
+        w.forget();
+        const b = await a.admin.fresh("dave");
+        for (const handle of [alice, bob]) await a.admin.removeDisplayName(b, handle);
+        await D.dropCopy(copy);
+        await D.dropCopy(bobCopy);
+      }
+    });
     notBuilt("TC-CRYPT-009", "KEK disable and rotation are not built (REQ-CRYPT-041; the local provider has no rotation in 2a)");
     notBuilt("TC-CRYPT-010", "KEK disable and rotation are not built (REQ-CRYPT-041; the local provider has no rotation in 2a)");
 
@@ -606,13 +699,13 @@ export function cryptCases(w: World): void {
       await search(w, "alice", "claude", canaryBody("F1"));
       await noPrivateKeyAtRest(mark);
     });
-    notBuilt("TC-CRYPT-028", "person records with display names are not built (REQ-PROV-009, the sealed directory, slice 2c)");
     notBuilt("TC-CRYPT-008 clock step run", "needs control of the server host's real-time clock with the monotonic clock left running (libfaketime with FAKETIME_DONT_FAKE_MONOTONIC=1, or a virtual machine); the test seam moves only the server's own clock and a container cannot set the real-time clock; the key bound's monotonic age is covered by a server test (f72d2ef)");
     notBuilt("TC-CRYPT-030 (e)", "needs storage access that deletes and restores an item row (with a copy) during a write pause, and a way to trigger one sweep pass; not built in 2a");
     notBuilt("TC-CRYPT-030 (f)", "needs a server restart with the read log store removed and an item row deleted with storage access, and a way to trigger one sweep pass; not built in 2a");
     notBuilt("TC-CRYPT-031", "needs harness-generated signing key pairs, tokens signed by them with the claim set of a real access token, and storage access that adds or changes keyring records (restart supports key file and keyring states only); runs (c) to (e) also need signing-key rotation (REQ-SEC-067) and org key rotation, which are not built; not built in 2a");
     notBuilt("TC-CRYPT-030 (a)","the harness cannot point the server at a new empty item store while keeping this deployment's keyring and key file (restart supports key file and keyring states only); the sweep itself is covered by server tests");
     notBuilt("TC-CRYPT-030 (b)", "needs a seam or storage route that deletes and restores item rows (with a copy) and the server's documented per-pass bound N; not built in 2a");
+    notBuilt("TC-CRYPT-030 (d)", "not written yet: needs storage access that changes the org record and puts it back, and a way to trigger one sweep pass before the next periodic unwrap");
     notBuilt("TC-CRYPT-030 (c)", "needs a seam or storage route that deletes one item row and puts it back, and a way to run one sweep pass on the moved clock; not built in 2a");
     notBuilt("TC-CRYPT-029", "backups and the documented restore are not built (slice 4)");
   });

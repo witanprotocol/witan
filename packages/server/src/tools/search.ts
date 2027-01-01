@@ -4,13 +4,14 @@
 // opened before any stored state is read, and one that is not this caller's, this query's and this `scope_ids`', or has expired, is `invalid_input`);
 // the request context, which includes the search index being ready; the filtered, ranked search; the decrypt of the permitted results; their wire
 // items; and the read log for every version returned, in the same transaction, committed before the result is sent.
+import { failureClass } from "../authz/context.js";
 import { record, recordedScope } from "../items/read-log.js";
 import type { TokenContext } from "../oauth/tokens.js";
 import { InvalidCursor, openCursor, sealCursor, type CursorBinding, type Position } from "../search/cursor.js";
 import { search } from "../search/query.js";
 import { INVALID_INPUT, UNAVAILABLE, success, type ToolOutcome } from "./result.js";
 import { validInput } from "./schemas.js";
-import { establish, openItems, overtaken, type ToolDeps } from "./shared.js";
+import { establish, openItems, overtaken, withNames, type ToolDeps } from "./shared.js";
 import type { WireItem } from "./wire.js";
 
 interface SearchArgs {
@@ -20,7 +21,16 @@ interface SearchArgs {
   cursor?: string;
 }
 
-export async function brainSearch(d: ToolDeps, token: TokenContext, args: unknown, again = false): Promise<ToolOutcome> {
+export async function brainSearch(d: ToolDeps, token: TokenContext, args: unknown): Promise<ToolOutcome> {
+  const turn: { end?: () => void } = {};
+  try {
+    return await searchInTurn(d, token, args, turn);
+  } finally {
+    turn.end?.();
+  }
+}
+
+async function searchInTurn(d: ToolDeps, token: TokenContext, args: unknown, turn: { end?: () => void }, again = false): Promise<ToolOutcome> {
   if (!validInput("brain_search", args)) return INVALID_INPUT;
   const a = args as SearchArgs;
   const limit = a.limit ?? 10;
@@ -44,6 +54,8 @@ export async function brainSearch(d: ToolDeps, token: TokenContext, args: unknow
     before: async () => {
       vector = (await d.embedder.embed([a.query]))[0];
       if (!vector) throw new Error("the embedder returned no vector");
+      // Last, and before the connection: who waits for a turn holds none, and who waits for the embedder keeps no turn from others.
+      turn.end = await d.searches.turn(token.handle);
     },
   });
   if (ctx === "unavailable") return UNAVAILABLE;
@@ -57,11 +69,20 @@ export async function brainSearch(d: ToolDeps, token: TokenContext, args: unknow
     await record(ctx.client, ctx.person, entries);
     const next_cursor = page.next === null ? undefined : sealCursor(d.keys, d.clock, binding, page.next);
     await ctx.commit({ ids: entries.map((e) => e.versionId), as: "content" });
+    try {
+      await withNames(d, results);
+    } catch (e) {
+      d.log?.(`brain_search unavailable: names: ${failureClass(e)}`);
+      return UNAVAILABLE;
+    }
     return success({ results, ...(next_cursor !== undefined ? { next_cursor } : {}) });
   } catch (e) {
     if (overtaken(e) && !again) {
       await ctx.abort().catch(() => undefined);
-      return await brainSearch(d, token, args, true);
+      // The second try waits for a turn of its own: one that kept the first while it waits could hold up every search.
+      turn.end?.();
+      delete turn.end;
+      return await searchInTurn(d, token, args, turn, true);
     }
     // The index not ready, the embedder or a database failing, the key service, a read log or a read audit that cannot be written: nothing is returned.
     return UNAVAILABLE;

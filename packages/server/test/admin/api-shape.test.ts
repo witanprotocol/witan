@@ -18,10 +18,10 @@ import {
 import { registerAssets } from "../../src/web/assets.js";
 import { sendHtml } from "../../src/web/layout.js";
 
-// The keys of Uma's copy deck section 7.2 (ux-design.md), in table order.
+// The keys of Uma's copy deck section 7.2 (ux-design.md), in table order, with the line for a removed display name (#136).
 const COPY_DECK_7_2 = [
   "setup_cancelled", "factors_reset", "password_reenabled", "signed_out", "account_off", "account_on", "roles_saved", "admin_role_changed",
-  "display_name_saved", "group_created", "group_renamed", "members_added", "member_removed", "group_deleted", "scope_created", "scope_saved",
+  "display_name_saved", "display_name_removed", "group_created", "group_renamed", "members_added", "member_removed", "group_deleted", "scope_created", "scope_saved",
   "group_mapped", "group_unmapped", "steward_added", "steward_removed", "agent_approved", "access_saved", "access_unchanged", "agent_blocked", "agent_unblocked",
   "alert_seen", "org_renamed", "window_raised", "window_lowered", "key_rotated", "key_revoked", "key_revoked_rotate_org", "stepped", "draft_expired",
 ];
@@ -43,8 +43,8 @@ describe("admin services contract", () => {
   });
 
   it("has the agreed closed key lists", () => {
-    // DoneKey: section 7.2 without display_name_saved (out of slice 3) and without the two form status lines, which are FormLineKey.
-    expect([...DONE_KEYS]).toEqual(COPY_DECK_7_2.filter((k) => k !== "display_name_saved" && k !== "stepped" && k !== "draft_expired"));
+    // DoneKey: section 7.2 without the two form status lines, which are FormLineKey.
+    expect([...DONE_KEYS]).toEqual(COPY_DECK_7_2.filter((k) => k !== "stepped" && k !== "draft_expired"));
     expect([...FORM_LINE_KEYS]).toEqual(["stepped", "draft_expired"]);
     expect([...REFUSAL_KEYS]).toEqual([
       "last_admin", "role_before_setup", "steward_not_member", "setup_code_set_up", "erasing", "group_in_use", "preset_not_allowed", "blocked_widening", "blocked_new", "conflicting_choices", "unknown_option",
@@ -54,7 +54,7 @@ describe("admin services contract", () => {
       "name_empty", "name_bad_char", "name_too_long", "name_taken", "group_name_taken", "group_gone", "scope_name_taken", "name_reserved", "window_range", "reason_missing",
       "reset_tick_missing", "heads_invalid", "heads_too_many", "people_none",
     ]);
-    expect([...WARNING_KEYS]).toEqual(["a3_a4_widening", "no_admin_factor"]);
+    expect([...WARNING_KEYS]).toEqual(["a3_a4_widening", "no_admin_factor", "display_name_shared"]);
   });
 });
 

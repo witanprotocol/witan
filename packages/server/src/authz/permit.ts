@@ -29,9 +29,9 @@ declare const pagePermitBrand: unique symbol;
  * The read permit of a human page (Task 9): the human subject only, for one purpose. A second brand, so a page can never use a tool's `Permit` and a
  * tool can never take a `PagePermit`: `openVersions` accepts either, every tool function takes `Permit` only (a type test checks it).
  */
-export type PagePermit = Readonly<VersionRef & { personHandle: string; purpose: "approve" | "declassify" | "delete" }> & { readonly [pagePermitBrand]: true };
+export type PagePermit = Readonly<VersionRef & { personHandle: string; purpose: "approve" | "declassify" | "delete" | "brain" }> & { readonly [pagePermitBrand]: true };
 
 /** Imported by `authz/page.ts` only. */
-export function issuePagePermit(ref: VersionRef, who: { personHandle: string; purpose: "approve" | "declassify" | "delete" }): PagePermit {
+export function issuePagePermit(ref: VersionRef, who: { personHandle: string; purpose: "approve" | "declassify" | "delete" | "brain" }): PagePermit {
   return Object.freeze({ ...ref, ...who }) as unknown as PagePermit;
 }

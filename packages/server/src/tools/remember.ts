@@ -4,13 +4,14 @@
 // request context; then everything that needs stored state, all inside `writeVersion`: the agent's `write_private`, the target scope, the citations,
 // and the write itself. Any refusal there is the one `NOT_FOUND`, and nothing is stored.
 import type { TokenContext } from "../oauth/tokens.js";
+import { failureClass } from "../authz/context.js";
 import type { VersionMeta } from "../items/store.js";
 import { indexTextOf } from "../items/sealing.js";
 import { writeVersion, WriteUnavailable, type WriteSource } from "../items/write.js";
 import { hasVisibleChar } from "../items/title.js";
 import { INVALID_INPUT, INVALID_STATE, NOT_FOUND, UNAVAILABLE, success, type ToolOutcome } from "./result.js";
 import { validInput } from "./schemas.js";
-import { establish, renderItems, type ToolDeps } from "./shared.js";
+import { establish, renderItems, withNames, type ToolDeps } from "./shared.js";
 import type { WireItem } from "./wire.js";
 
 export interface NoteArgs {
@@ -87,8 +88,10 @@ export async function writeNote(d: ToolDeps, token: TokenContext, a: NoteArgs, s
         return item;
       },
     );
-    if (r.kind === "written") return { item: r.rendered };
-    return r.kind === "invalid_state" ? INVALID_STATE : NOT_FOUND;
+    if (r.kind !== "written") return r.kind === "invalid_state" ? INVALID_STATE : NOT_FOUND;
+    // The note is stored: a name that cannot be read now is left out, never a failure that makes the client write the note again.
+    await withNames(d, [r.rendered]).catch((e: unknown) => d.log?.(`${supersedes === undefined ? "brain_remember" : "brain_supersede"}: display name left out: ${failureClass(e)}`));
+    return { item: r.rendered };
   } catch (e) {
     if (e instanceof WriteUnavailable) {
       if (e.raced && !again) return writeNote(d, token, a, supersedes, true);

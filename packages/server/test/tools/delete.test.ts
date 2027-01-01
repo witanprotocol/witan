@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
 import { randomBytes } from "node:crypto";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { SearchQueue } from "../../src/search/queue.js";
 import { brainDelete } from "../../src/tools/delete.js";
 import { INVALID_INPUT, NOT_FOUND, UNAVAILABLE } from "../../src/tools/result.js";
 import { validOutput } from "../../src/tools/schemas.js";
 import { addAgent, addGrant } from "../helpers/authz.js";
-import { startApprovalEnv, type ApprovalEnv } from "../helpers/approval.js";
+import { formFields, startApprovalEnv, type ApprovalEnv } from "../helpers/approval.js";
 
 // What `brain_delete` answers, and to whom (REQ-TOOL-901, 007 to 009, 012, REQ-AUTHZ-042). The change itself is in `test/items/erase.test.ts`.
 describe("brain_delete", () => {
@@ -78,6 +79,21 @@ describe("brain_delete", () => {
     expect(await statusOf(shared)).toBe("published");
   });
 
+  // REQ-TOOL-111, REQ-WRT-031: an erase reaches only drafts of the writer's own, and a correction of one of those has no condition. Nothing is refused for it.
+  it("a note whose earlier draft was deleted can still be proposed and published", async () => {
+    const old = await note("superseded");
+    const next = await a.e.put({ scope: w().scopes.priv.alice, kind: "private", writer: w().alice, title: "Next", content: "c", supersedes: old });
+    expect((await del({ item_id: old })).isError).toBe(false);
+    const out = await a.e.call("brain_propose", { item_id: next, target_scope_id: w().scopes.fin }, { person: w().alice });
+    expect(out.isError).toBe(false);
+    expect(JSON.stringify(out)).not.toContain(old);
+    const carol = await a.browserFor(w().carol);
+    const page = (await carol.req("GET", `/approvals/${next}`)).body;
+    expect(page).not.toContain(old);
+    await carol.req("POST", `/approvals/${next}/confirm`, formFields(page, `/approvals/${next}/confirm`));
+    expect(await a.stateOf(next)).toMatchObject({ status: "published", version_number: 1 });
+  });
+
   it("a search, a get or a list that a delete overtakes is tried once more, on what is there then", async () => {
     const overtaken = async (tool: "brain_get" | "brain_search" | "brain_list_pending", args: unknown, erase: string) => {
       const dek = (await a.e.k.db.pool.query("select dek_id from item_versions where id = $1", [erase])).rows[0]?.dek_id as string;
@@ -97,7 +113,12 @@ describe("brain_delete", () => {
             };
           },
         });
+      const turns: string[] = [];
+      const take = vi.spyOn(SearchQueue.prototype, "turn").mockImplementation(async () => (turns.push("turn"), () => void turns.push("end")));
       const out = await a.e.call(tool, args, { person: w().alice, wrapRing });
+      take.mockRestore();
+      // The second try has a turn of its own, and waits for it without the first one (#194).
+      expect(turns).toEqual(tool === "brain_search" ? ["turn", "end", "turn", "end"] : []);
       expect(done, `${tool} held the key of the deleted note`).toBe(true);
       return out;
     };

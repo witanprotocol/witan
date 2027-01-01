@@ -217,11 +217,13 @@ class ChecksPassed extends Error {}
  * The checks of `runAdminAction` alone (the form, the role, freshness, the bound state), in a transaction that is always rolled back: null when the action
  * would go ahead, else its answer (a step-up keeps the draft as the action would). For an action that must write elsewhere first only when it is expected
  * to commit (the person key of an account create, Cass I3). The checks run again in the action itself; the seam's steps do not run here.
+ * With `warn`, a form that has not confirmed that warning is answered with it (the one ending that commits: the form is used and its successor issued).
  */
-export async function precheckAdminAction(deps: RunDeps, actor: AdminActor, token: string, kind: FormKind, objectRef: string, opts: RunOpts): Promise<AdminResult<never> | null> {
+export async function precheckAdminAction(deps: RunDeps, actor: AdminActor, token: string, kind: FormKind, objectRef: string, opts: RunOpts, warn?: Warned): Promise<AdminResult<never> | null> {
   const { step: _step, ...quiet } = deps;
   try {
-    return (await runAdminAction<never>(quiet, actor, token, kind, objectRef, opts, async () => {
+    return (await runAdminAction<never>(quiet, actor, token, kind, objectRef, opts, async (_tx, bound) => {
+      if (warn && bound["confirmed"] !== warn.warning) return { kind: "confirm", ...warn };
       throw new ChecksPassed();
     })) as AdminResult<never>;
   } catch (e) {

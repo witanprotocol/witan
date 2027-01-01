@@ -17,6 +17,7 @@ import {
   type OAuthEnv,
 } from "./helpers/oauth.js";
 import { setAgentStatus } from "../src/agents/registry.js";
+import { registerClient } from "../src/oauth/clients.js";
 import { startTestDb, type TestDb } from "./helpers/testdb.js";
 
 describe("authorization code flow", () => {
@@ -253,6 +254,24 @@ describe("authorization code flow", () => {
       expect(res.statusCode).toBe(400);
       expect(res.body).not.toContain("access_token");
     }
+  });
+
+  it("refuses a code whose redirect URI the client no longer lists, and starts no session", async () => {
+    const cookie = await signIn(env.app);
+    const { p, params } = good();
+    const code = await getCode(env.app, cookie, params);
+    await registerClient(db.pool, { clientId: CLIENT_ID, name: "Test Client", redirectUris: ["http://localhost:8080/other"] });
+    const res = await tokenRequest(env.app, {
+      grant_type: "authorization_code",
+      code,
+      redirect_uri: REDIRECT_URI,
+      client_id: CLIENT_ID,
+      code_verifier: p.verifier,
+    });
+    expect(res.statusCode).toBe(400);
+    expect(res.json<{ error: string }>().error).toBe("invalid_grant");
+    const families = await db.pool.query<{ n: string }>("select count(*) as n from oauth_sessions");
+    expect(Number(families.rows[0]?.n)).toBe(0);
   });
 
   it("refuses client_credentials and unknown grants (TC-AUTH-018)", async () => {

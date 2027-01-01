@@ -18,10 +18,12 @@ import { readBackupKey, sealToFile, verifyBackup, type BackupHeader } from "../.
 import { createServer } from "../../src/bootstrap.js";
 import { runBackupCli } from "../../src/cli/backup.js";
 import { runLoadCli } from "../../src/cli/load.js";
+import { runReadAudit } from "../../src/cli/read-audit.js";
 import type { RestoreHooks } from "../../src/cli/restore.js";
 import { loadConfig, type Config } from "../../src/config.js";
 import { unlockKeys } from "../../src/crypto/key-service.js";
 import { openVersions } from "../../src/items/sealing.js";
+import { createReadAuditSink, readAuditOpener } from "../../src/items/read-audit.js";
 import { writesPausedUntil } from "../../src/items/read-log.js";
 import { createKeyringStore } from "../../src/keyring/store.js";
 import { makeWorld, type World } from "../helpers/authz.js";
@@ -55,7 +57,12 @@ describe("witan backup and witan load", () => {
     shared = await seedVersion(env, { orgId: w.orgId, scopeId: w.scopes.fin, scopeKind: "group", status: "published", writer: w.alice, versionNumber: 1, body });
     await k.db.pool.query("select readlog.ensure_partitions()");
     await k.db.pool.query("insert into readlog.entries (person_handle, version_id, recorded_scope_id) values ($1, 'readlog-canary', $2)", [w.bob, w.scopes.fin]);
+    await k.db.pool.query("insert into erased_sources (version_id, source_version_id, recorded_scope_id, kind) values ('iv_deleted_canary', 'iv_source', $1, 'observed')", [w.scopes.fin]);
     await k.db.pool.query("insert into search.entries (version_id, tsv, embedding) values ($1, to_tsvector('searchcanary'), '[1,2,3]')", [note.id]);
+    // Two records of the read audit: one of now, and one long past its 90 days, as in an old backup.
+    for (const clock of [k.clock, { now: () => new Date("2020-01-01T00:00:00Z") }]) {
+      await createReadAuditSink({ pool: k.db.app, ring: k.ring, keys: k.keys, clock }).write({ person: w.bob, agent: null, session: "s", versions: [{ id: shared.id, shown: "content" }] });
+    }
     target = await startPostgres();
     identity = await generateIdentity();
     recipient = await identityToRecipient(identity);
@@ -194,6 +201,11 @@ describe("witan backup and witan load", () => {
         expect(await writesPausedUntil(srv.pool, k.clock)).not.toBeNull();
         expect((await pool.query("select 1 from readlog.entries")).rowCount).toBe(0);
         expect((await pool.query("select window_seconds from read_log_state")).rows).toEqual([{ window_seconds: 28800 }]);
+        // The read audit came with its keys, and what had expired went again before the server served (REQ-CRYPT-073, 074).
+        expect((await pool.query("select count(*)::int as n from read_audit")).rows).toEqual([{ n: 1 }]);
+        const lines: string[] = [];
+        expect(await runReadAudit([], { cfg, clock: k.clock, out: (m) => lines.push(m), err: () => undefined })).toBe(0);
+        expect(lines.map((x) => JSON.parse(x) as unknown)).toMatchObject([{ person: w.bob, versions: [{ id: shared.id, shown: "content" }] }]);
       } finally {
         await ring.close();
         await keys.close();
@@ -212,6 +224,11 @@ describe("witan backup and witan load", () => {
       await emptyTarget();
       await backup();
       expect((await load(["--items", file("items"), "--keyring", file("keyring")])).code).toBe(0);
+      // The live keyring destroys the period key of an expired record; the item store backup still holds the record.
+      const cfg = loadConfig(envOf(target));
+      const keyring = new pg.Pool({ connectionString: cfg.keyringDatabaseUrl });
+      expect((await keyring.query("select witan_read_audit_destroy_keys()")).rowCount).toBe(1);
+      await keyring.end();
       await loseItemStore();
       const refused = await load(["--items", file("items"), "--keyring", file("keyring")]);
       expect(refused.code).toBe(1);
@@ -219,6 +236,17 @@ describe("witan backup and witan load", () => {
       const kept = await load(["--items", file("items"), "--keep-keyring"]);
       expect(kept.text).toContain("deployment.restore written");
       expect(kept.code).toBe(0);
+      const pool = new pg.Pool({ connectionString: cfg.databaseUrl });
+      const ring = createKeyringStore(cfg);
+      try {
+        const rows = (await pool.query<{ record_id: string; person_handle: string; day: string; key_id: string; sealed: Buffer }>("select record_id, person_handle, day::text, key_id, sealed from read_audit order by day")).rows;
+        const open = readAuditOpener({ ring, keys: k.keys, onBadKey: async () => undefined });
+        const opened = await Promise.all(rows.map((x) => open({ recordId: x.record_id, person: x.person_handle, day: x.day, keyId: x.key_id, sealed: x.sealed })));
+        expect(opened, "the expired record stays unreadable (TC-CRYPT-023 (c)), the other one opens").toMatchObject([{ ok: false, reason: "missing_key" }, { ok: true }]);
+      } finally {
+        await ring.close();
+        await pool.end();
+      }
     });
 
     it("counts the notes without a data key: a live keyring older than the item store is loaded with an error, and not restored", async () => {

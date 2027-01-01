@@ -152,6 +152,41 @@ $$;
 revoke all on function witan_shared_erase_lock(text, bytea, timestamptz) from public;
 grant execute on function witan_shared_erase_lock(text, bytea, timestamptz) to witan_app;
 
+-- Makes these versions tombstones, as migration 0089 does for one's own. The caller has decided that they may go and holds their rows; only the functions that do so call this.
+create function witan_erase_rows(ids text[], at timestamptz, action text, actor text, agent text, via text) returns void language plpgsql volatile security definer set search_path = pg_catalog, pg_temp as $$
+begin
+  with gone as (
+    delete from public.version_sources s where s.version_id = any (ids) returning s.version_id, s.source_version_id, s.recorded_scope_id, s.via_version_id, s.kind
+  ),
+  titles as (
+    delete from public.version_listed_scopes l where l.version_id = any (ids) returning l.version_id, l.scope_id
+  )
+  insert into public.erased_sources (version_id, source_version_id, recorded_scope_id, via_version_id, kind)
+    select * from gone union all select t.version_id, null, t.scope_id, null, 'listed' from titles t;
+  delete from search.entries where version_id = any (ids);
+  delete from public.version_citations where version_id = any (ids);
+  delete from public.declassifications where proposal_version_id = any (ids);
+  delete from public.proposals where version_id = any (ids);
+  update public.item_versions v
+     set status = 'erased', target_scope_id = null, target_scope_kind = null, agent_client_id = null, agent_level = null, agent_name = null, agent_written = null,
+         trust_level = null, version_number = null, supersedes = null, approver_handle = null, body = null, erased_at = at, erase_action_id = action
+   where v.id = any (ids);
+  insert into public.version_events (version_id, event, actor_handle, agent_client_id, at, channel) select i, 'delete', actor, agent, at, via from unnest(ids) as t(i) order by i;
+end
+$$;
+revoke all on function witan_erase_rows(text[], timestamptz, text, text, text, text) from public;
+create or replace function witan_erase_version(vid text, at timestamptz, action text, via text, agent text) returns int language plpgsql volatile security definer set search_path = pg_catalog, pg_temp as $$
+declare
+  ids text[];
+begin
+  select coalesce(array_agg(l.id), '{}') into ids from public.witan_erase_lock(vid) l;
+  if cardinality(ids) > 0 then
+    perform public.witan_erase_rows(ids, at, action, current_setting('witan.person', true), agent, via);
+  end if;
+  return cardinality(ids);
+end
+$$;
+
 -- The erase of that version. Every link of it ends with its state. False when the caller may not, and then nothing changed.
 create function witan_erase_shared(vid text, link bytea, at timestamptz, action text, via text) returns boolean language plpgsql volatile security definer set search_path = pg_catalog, pg_temp as $$
 declare
@@ -231,6 +266,36 @@ drop function witan_withhold_plan(text);
 drop function witan_shared_erased_here(text);
 drop function witan_erase_shared(text, bytea, timestamptz, text, text);
 drop function witan_shared_erase_lock(text, bytea, timestamptz);
+create or replace function witan_erase_version(vid text, at timestamptz, action text, via text, agent text) returns int language plpgsql volatile security definer set search_path = pg_catalog, pg_temp as $$
+declare
+  ids text[];
+begin
+  select coalesce(array_agg(l.id), '{}') into ids from public.witan_erase_lock(vid) l;
+  if cardinality(ids) = 0 then
+    return 0;
+  end if;
+  with gone as (
+    delete from public.version_sources s where s.version_id = any (ids) returning s.version_id, s.source_version_id, s.recorded_scope_id, s.via_version_id, s.kind
+  ),
+  titles as (
+    delete from public.version_listed_scopes l where l.version_id = any (ids) returning l.version_id, l.scope_id
+  )
+  insert into public.erased_sources (version_id, source_version_id, recorded_scope_id, via_version_id, kind)
+    select * from gone union all select t.version_id, null, t.scope_id, null, 'listed' from titles t;
+  delete from search.entries where version_id = any (ids);
+  delete from public.version_citations where version_id = any (ids);
+  delete from public.declassifications where proposal_version_id = any (ids);
+  delete from public.proposals where version_id = any (ids);
+  update public.item_versions v
+     set status = 'erased', target_scope_id = null, target_scope_kind = null, agent_client_id = null, agent_level = null, agent_name = null, agent_written = null,
+         trust_level = null, version_number = null, supersedes = null, approver_handle = null, body = null, erased_at = at, erase_action_id = action
+   where v.id = any (ids);
+  insert into public.version_events (version_id, event, actor_handle, agent_client_id, at, channel)
+    select i, 'delete', current_setting('witan.person', true), agent, at, via from unnest(ids) as t(i) order by i;
+  return cardinality(ids);
+end
+$$;
+drop function witan_erase_rows(text[], timestamptz, text, text, text, text);
 drop function witan_delete_affects(text);
 drop function witan_built_on(text, boolean);
 drop function witan_drop_delete_links();

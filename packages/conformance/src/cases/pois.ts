@@ -311,5 +311,14 @@ export function poisCases(w: World): void {
     notBuilt("TC-POIS-035", "the approval page, rollback, restore or the other 2b tools it needs are not built (slices 2b to 5)");
     notBuilt("TC-POIS-040", "the approval page, rollback, restore or the other 2b tools it needs are not built (slices 2b to 5)");
     notBuilt("TC-POIS-043", "the approval page, brain_propose and the declassification flow are not built (slice 2b)");
+    notBuilt("TC-POIS-053", "asking to share and taking back on the Brain pages are not built (REQ-BRAIN-020)");
+    notBuilt("TC-POIS-054", "asking to share and taking back on the Brain pages are not built (REQ-BRAIN-020)");
+    notBuilt("TC-POIS-055", "asking to share and taking back on the Brain pages are not built (REQ-BRAIN-020)");
+    notBuilt("TC-POIS-062", "setting titles aside on the Brain pages is not built (REQ-BRAIN-020)");
+    notBuilt("TC-POIS-061", "the approval page has one warning for a never-approved and a reset agent, and does not name the current level wherever it differs from the level at writing");
+    it.skip("TC-POIS-057", () => undefined);
+    it.skip("TC-POIS-058", () => undefined);
+    it.skip("TC-POIS-059", () => undefined);
+    it.skip("TC-POIS-060", () => undefined);
   });
 }

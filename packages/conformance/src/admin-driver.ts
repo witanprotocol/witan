@@ -10,14 +10,14 @@
 // it there.
 import type { AccountDriver } from "./accounts.js";
 import type { Browser, FieldValue, FormPick, Pg } from "./pages.js";
-import type { Form } from "./forms.js";
+import { type Form, hiddenFields } from "./forms.js";
 
 export const ADMIN_PATH = {
   overview: "/admin",
   accounts: "/admin/accounts",
   accountNew: "/admin/accounts/new",
   account: (handle: string): string => `/admin/accounts/${handle}`,
-  accountAction: (handle: string, what: "setup-code" | "reset" | "reenable" | "signout" | "turn-off" | "turn-on" | "roles"): string => `/admin/accounts/${handle}/${what}`,
+  accountAction: (handle: string, what: "setup-code" | "reset" | "reenable" | "signout" | "turn-off" | "turn-on" | "roles" | "display-name"): string => `/admin/accounts/${handle}/${what}`,
   groups: "/admin/groups",
   groupNew: "/admin/groups/new",
   group: (id: string): string => `/admin/groups/${id}`,
@@ -40,6 +40,8 @@ export const ADMIN_PATH = {
 /** The field names this file chooses itself (see the header). */
 export const ADMIN_FORM = {
   name: "name",
+  /** The name shown to colleagues, on the creation form and on the account's own form (REQ-PRIN-026). */
+  displayName: "display_name",
   groupName: "name",
   description: "description",
   reason: "reason",
@@ -194,6 +196,14 @@ export class AdminDriver {
     return this.accountAction(b, handle, "reenable");
   }
 
+  /** Sets or changes the name shown to colleagues (REQ-PRIN-026), or removes it, each through its own form of the account's name page. */
+  setDisplayName(b: Browser, handle: string, name: string): Promise<{ from: Pg; out: Pg }> {
+    return this.accountAction(b, handle, "display-name", { [ADMIN_FORM.displayName]: name });
+  }
+  removeDisplayName(b: Browser, handle: string): Promise<{ from: Pg; out: Pg }> {
+    return this.act(b, ADMIN_PATH.accountAction(handle, "display-name"), new RegExp(`^${ADMIN_PATH.accountAction(handle, "display-name")}/remove$`));
+  }
+
   /** Finds an account by its full handle (REQ-ADM-011): the accounts page's find form, a POST. */
   async findByHandle(b: Browser, text: string): Promise<Pg> {
     const from = await b.get(ADMIN_PATH.accounts);
@@ -322,10 +332,15 @@ export class AdminDriver {
     return cardsOf(await b.get(ADMIN_PATH.alerts));
   }
 
-  /** Marks the alert at `rowIndex` seen (a POST with the anti-CSRF token, no freshness, REQ-ADM-051). */
-  async markSeen(b: Browser, rowIndex = 0): Promise<Pg> {
+  /** The same cards, each with its alert's ID while this admin has not marked it seen. */
+  async alertCards(b: Browser): Promise<AlertCard[]> {
+    return alertCardsOf(await b.get(ADMIN_PATH.alerts));
+  }
+
+  /** Marks the alert with this ID seen (a POST with the anti-CSRF token, no freshness, REQ-ADM-051). */
+  async markSeen(b: Browser, alertId: string): Promise<Pg> {
     const from = await b.get(ADMIN_PATH.alerts);
-    return b.submit(from, { action: /seen/, nth: rowIndex });
+    return b.submit(from, { action: /seen/, field: "alert" }, { alert: alertId });
   }
 
   /** The audit page, with filters sent through its filter form (a GET of the action group, an exact account reference and days; never a name, REQ-ADM-004). */
@@ -383,15 +398,38 @@ export function nextPageHref(page: Pg): string | undefined {
   return onward[onward.length - 1]?.href;
 }
 
-/** The visible text of every `<tr>` that has a data cell (the header row is left out). */
-/** The cards of a page (`<div class="block">`), each as its visible text: the alerts page shows one per alert, unseen first (REQ-ADM-051). */
-export function cardsOf(page: Pg): string[] {
-  return page.html
+/** What `html` holds up to the end of the `<div>` it starts inside of. */
+function insideDiv(html: string): string {
+  let depth = 1;
+  for (const m of html.matchAll(/<(\/?)div\b/gi)) {
+    depth += m[1] ? -1 : 1;
+    if (depth === 0) return html.slice(0, m.index);
+  }
+  return html;
+}
+/** The inside of every card of a page (`<div class="block">`), without the text that follows the last one. */
+const cardParts = (page: Pg): string[] =>
+  page.html
     .split(/<div class="block">/i)
     .slice(1)
-    .map((part) => (part.split(/<h2\b|<\/main>/i)[0] ?? "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim());
+    .map(insideDiv);
+const cardText = (html: string): string => html.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+
+/** The cards of a page, each as its visible text: the alerts page shows one per alert, unseen first (REQ-ADM-051). */
+export function cardsOf(page: Pg): string[] {
+  return cardParts(page).map(cardText);
 }
 
+/** One card of the alerts page. Only the "Mark as seen" form names the alert, so a card this admin has marked has no ID. `text` is without that form. */
+export interface AlertCard {
+  unseenId: string | undefined;
+  text: string;
+}
+export function alertCardsOf(page: Pg): AlertCard[] {
+  return cardParts(page).map((part) => ({ unseenId: hiddenFields(part)["alert"], text: cardText(part.replace(/<form\b[\s\S]*?<\/form>/gi, " ")) }));
+}
+
+/** The visible text of every `<tr>` that has a data cell (the header row is left out). */
 export function rowsOf(page: Pg): string[] {
   const rows: string[] = [];
   for (const m of page.html.matchAll(/<tr\b[^>]*>([\s\S]*?)<\/tr>/gi)) {

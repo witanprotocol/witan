@@ -2,13 +2,12 @@
 // Copyright 2026 The Witan Authors
 // T7 (REQ-ERA-001 to 003, 010, 011, REQ-TOOL-901, REQ-CRYPT-054): a version is erased for good, with the earlier private drafts that it replaced. Three steps, each
 // of which can run again:
-//   1. one item-store transaction: each row becomes a tombstone without content, and every row that is a part of the version goes, its search row too; a copy of its
-//      source snapshot stays apart for a day, for the checks of what its readers write next (REQ-SEC-070 item 7); when it was waiting, the waiting versions of
-//      others that were built on it go back to their writers (REQ-SEC-051); the action is marked in progress, and its audit records are the last statement
-//      (REQ-AUD-020);
+//   1. one item-store transaction: each row becomes a tombstone without content, and every row that is a part of the version goes, its search row too; its sources
+//      and listed scopes move to a copy for a day, for what its readers write next (REQ-SEC-070 item 7); when it was waiting, the waiting versions of others that were built on it
+//      go back to their writers (REQ-SEC-051); the action is marked in progress, and its audit records are the last statement (REQ-AUD-020);
 //   2. the keyring destroys each data key, every wrap of it, with an entry in the erasure log;
 //   3. the tombstone forgets the data key ID, and the action is complete when none is left.
-// Who may erase what is decided by the database on the locked rows (migration 0088), so an approval that wins the race leaves a published version, which this never
+// Who may erase what is decided by the database on the locked rows (migration 0089), so an approval that wins the race leaves a published version, which this never
 // touches. Nothing here opens a version: a damaged one can be erased as well.
 //
 // Which data key belongs to a version is never taken from the tombstone alone, which somebody with the item store can change: the version and its scope come from

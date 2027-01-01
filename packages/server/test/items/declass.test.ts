@@ -86,16 +86,16 @@ describe("the requirement over the stored snapshot, stewards and readiness", () 
   describe("requirementScopes (REQ-SEC-036)", () => {
     it("the org scope, the target and the writer's own private scope are compatible; any other scope, a private scope of someone else included, is not", async () => {
       const rows = [row("a", e.w.scopes.org), row("b", e.w.scopes.fin), row("c", e.w.scopes.priv.alice), row("d", e.w.scopes.other), row("f", e.w.scopes.priv.bob)];
-      const got = await requirementScopes(db(), { rows, targetScopeId: e.w.scopes.fin, ownPrivateScopeId: e.w.scopes.priv.alice });
+      const got = await requirementScopes(db(), { rows, listed: [], targetScopeId: e.w.scopes.fin, ownPrivateScopeId: e.w.scopes.priv.alice });
       expect(got).toEqual([e.w.scopes.other, e.w.scopes.priv.bob].sort());
-      const toOrg = await requirementScopes(db(), { rows, targetScopeId: e.w.scopes.org, ownPrivateScopeId: e.w.scopes.priv.alice });
+      const toOrg = await requirementScopes(db(), { rows, listed: [], targetScopeId: e.w.scopes.org, ownPrivateScopeId: e.w.scopes.priv.alice });
       expect(toOrg).toEqual([e.w.scopes.fin, e.w.scopes.other, e.w.scopes.priv.bob].sort());
     });
     it("an entry reached only through a removed version counts; one behind a published version does not", async () => {
       const published = await e.put({ scope: e.w.scopes.org, kind: "org", status: "published", writer: e.w.carol, title: "Pub", content: "x" });
       const withheld = await e.put({ scope: e.w.scopes.org, kind: "org", status: "withheld", writer: e.w.carol, title: "Wh", content: "x" });
       const rows = [row(published, e.w.scopes.org), row(withheld, e.w.scopes.org), row("x1", e.w.scopes.other, "chain", withheld), row("x2", e.w.scopes.priv.bob, "chain", published)];
-      const got = await requirementScopes(db(), { rows, targetScopeId: e.w.scopes.org, ownPrivateScopeId: e.w.scopes.priv.alice });
+      const got = await requirementScopes(db(), { rows, listed: [], targetScopeId: e.w.scopes.org, ownPrivateScopeId: e.w.scopes.priv.alice });
       expect(got).toEqual([e.w.scopes.other]);
     });
     it("a source that is private, waiting, or published in another place is looked through", async () => {
@@ -103,7 +103,7 @@ describe("the requirement over the stored snapshot, stewards and readiness", () 
       const put = (scope: string, kind: "private" | "group" | "org", status: "private" | "pending" | "published" | "superseded") =>
         e.put({ scope, kind, status, writer: e.w.bob, title: "Between", content: "x", ...(status === "pending" ? { target: { id: org, kind: "org" as const } } : {}) });
       const asked = async (between: string) =>
-        requirementScopes(db(), { rows: [row(between, org, "observed"), row("iv_gone", other, "chain", between)], targetScopeId: org, ownPrivateScopeId: priv.alice });
+        requirementScopes(db(), { rows: [row(between, org, "observed"), row("iv_gone", other, "chain", between)], listed: [], targetScopeId: org, ownPrivateScopeId: priv.alice });
       for (const between of [await put(priv.bob, "private", "private"), await put(priv.bob, "private", "pending"), await put(priv.bob, "private", "superseded"), await put(fin, "group", "published")]) {
         expect(await asked(between)).toEqual([other]);
       }
