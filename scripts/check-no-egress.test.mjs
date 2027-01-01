@@ -82,3 +82,13 @@ test("every way out is reported, also while Postgres is restarted", () => {
   ];
   for (const phase of ["startup, model load", "projection rebuild"]) assert.deepEqual(run(bad, phase).split("\n"), bad);
 });
+
+test("a capture that has stopped or is gone fails the check, in every phase and in the control", () => {
+  const fn = /^need_capture\(\) \{[\s\S]*?^\}/m.exec(script)?.[0];
+  const status = (docker) => spawnSync("bash", ["-c", `fail() { exit 1; }; docker() { ${docker}; }; ${fn}\nneed_capture cap phase`]).status;
+  assert.equal(status("echo true"), 0);
+  assert.equal(status("echo false"), 1);
+  assert.equal(status("return 1"), 1);
+  assert.match(script, /^ {2}all="\$\(cap_lines "\$CAP"\)"\n {2}need_capture "\$CAP" /m);
+  assert.match(script, /^control_bad="\$\(cap_lines "\$CTLCAP" \| violations control\)"\nneed_capture "\$CTLCAP" /m);
+});

@@ -13,11 +13,13 @@
 # killed and started again, which empties the unlogged projection), 120 s idle (a telemetry upload runs on a timer), and shutdown (SIGTERM, the SDK's
 # teardown upload).
 # Pass: the capture holds only traffic to Postgres on 5432, traffic on port 3000 (inbound and loopback) and DNS questions for the Postgres name, read by name
-# and answered with its address (in the phase "projection rebuild", while Postgres is down, also answered with ServFail); the listener saw nothing; `docker diff` shows no file added or changed (the telemetry client's offline store and device ID file would show
-# here even if nothing was sent). Content written and searched carries a per-run canary; the only traffic allowed besides Postgres and port 3000 is none, so
-# the canary has no way out that this check would let pass.
+# and answered with its address (in the phase "projection rebuild", while Postgres is down, also answered with ServFail); the listener saw nothing;
+# `docker diff` shows no file added or changed (the telemetry client's offline store and device ID file would show here even if nothing was sent).
+# Content written and searched carries a per-run canary; the only traffic allowed besides Postgres and port 3000 is none, so the canary has no way out that
+# this check would let pass, except the ones named under "Not seen". Each capture must still run when its lines are read: a stopped one shows no packets.
 # Not seen: a connection to an address outside the network. The network has no route out, so the kernel refuses it and no packet exists to capture. What is
-# seen of such an attempt is the DNS question before it, or the connection to the proxy listener.
+# seen of such an attempt is the DNS question before it, or the connection to the proxy listener. Also let through, because the patterns look at addresses and
+# ports only: UDP from the server's own port 3000 to another host in the network, and UDP to port 5432 of the database.
 # Positive control, in the same run: the release image's runtime started directly, without the switch, under the same settings. The detector must see it;
 # if it does not, the check fails ("control did not fire"), because then a silent pass would mean nothing.
 # The sign-in runs on the test build (the seam); the release image has none. The check requires the runtime, the search code and the model to be
@@ -173,10 +175,15 @@ violations() { # phase name
     | grep -v -E "$(question_re)" \
     | grep -v -E "$(answer_re "$1")" || true
 }
+# A capture that has stopped shows no packets, which reads like a clean server. Call it after the lines were read, so the capture was alive for all of them.
+need_capture() { # capname what
+  [ "$(docker inspect -f '{{.State.Running}}' "$1" 2>/dev/null)" = true ] || fail "$2: the packet capture has stopped, so its silence proves nothing"
+}
 check_phase() { # phase name
   local phase="$1" all total new bad q r
   sleep 3
   all="$(cap_lines "$CAP")"
+  need_capture "$CAP" "phase '$phase'"
   total="$(printf '%s\n' "$all" | grep -c . || true)"
   new="$(printf '%s\n' "$all" | tail -n +"$((SEEN + 1))")"
   SEEN="$total"
@@ -247,6 +254,7 @@ start_captured "$CTL" "$CTLCAP" --network "$NET" --user node "${PROXY_ENV[@]}" -
 release_gate "$CTL"
 sleep "$((CONTROL_WAIT + 10))"
 control_bad="$(cap_lines "$CTLCAP" | violations control)"
+need_capture "$CTLCAP" "positive control"
 if [ -z "$control_bad" ] && ! docker logs "$PROXY" 2>&1 | grep -q 'events\.data\.microsoft\.com'; then
   fail "control did not fire: the detector is broken or the runtime's telemetry changed; review before passing"
 fi
