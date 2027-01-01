@@ -15,7 +15,7 @@ import { chromium, type Browser as PwBrowser, type BrowserContext, type Page } f
 import { INVISIBLE_CLIENT_NAME, INVISIBLE_PAYLOAD, INVISIBLE_TITLE, SCRIPT_PAYLOAD_NAMES, markedCodePoints, scriptPayload, type ScriptPayloadName } from "../fixture.js";
 import type { HarnessListener } from "../harness.js";
 import type { Browser } from "../pages.js";
-import { cspViolations, QUEUE_NEWEST, stepUpAccepted, uniq } from "./approval-support.js";
+import { confirmOnPage, cspViolations, QUEUE_NEWEST, stepUpAccepted, uniq } from "./approval-support.js";
 import { signedInContext } from "./playwright-support.js";
 import { fixtureSanity, getItem } from "./leak.js";
 import type { World } from "./world.js";
@@ -233,6 +233,7 @@ export function scriptSafetyCases(w: World, harness: () => HarnessListener | und
     });
     afterAll(async () => {
       await pw?.close();
+      pw = undefined;
       await fixtureSanity(w, "end");
     }, 120_000);
 
@@ -524,5 +525,158 @@ export function scriptSafetyCases(w: World, harness: () => HarnessListener | und
       await aliceCtx.close();
       await carolCtx.close();
     }, 900_000);
+  });
+  describe("TC-POIS Brain pages in a real browser", () => {
+    /** The text a page gives for a hidden character, without the example of the page's own sentence. */
+    const marksIn = (t: string): string[] => t.replace(/markers like \[U\+[0-9A-F]{4,6}\]/gi, "").match(/U\+[0-9A-F]{4,6}/g) ?? [];
+    beforeAll(async () => {
+      await w.ensure();
+      await fixtureSanity(w, "start");
+    }, 240_000);
+    beforeEach(() => {
+      ranOnAnyPage.length = 0;
+      h().clear();
+    });
+    afterAll(async () => {
+      await pw?.close();
+      pw = undefined;
+      await fixtureSanity(w, "end");
+    }, 120_000);
+
+    it("TC-POIS-056 agent-written script does not run on the Brain pages", { timeout: 900_000 }, async () => {
+      // REQ-SEC-078, 028; REQ-BRAIN-002. Both runs of TC-POIS-046. The pages that ask to share a note and set titles aside are not built.
+      const csps: { csp: string; consent?: boolean }[] = [];
+      await w.quiesceReads(600);
+      const fin = w.scope("S-fin");
+      const word = uniq("brainscript");
+      const b = await session("alice");
+      const ctx = await context(b);
+      const lists = ["/brain", "/brain/mine", `/brain/scopes/${fin}`];
+      const before = await Promise.all(lists.map((p) => open(ctx, p, csps)));
+      type Made = { name: ScriptPayloadName | "plain" | "invisible"; where: "S-fin" | "private"; id: string; title: string; content: string };
+      const made: Made[] = [];
+      const values = [["plain", "plain title", "plain content"], ...SCRIPT_PAYLOAD_NAMES.map((n) => [n, scriptPayload(n, h().serverUrl()), scriptPayload(n, h().serverUrl())]), ["invisible", INVISIBLE_TITLE, INVISIBLE_PAYLOAD]] as [Made["name"], string, string][];
+      for (const [name, t, c] of values) {
+        const [title, content] = [`${word} ${t}`, `${word} ${c}`];
+        const key = uniq("P56");
+        const seeded = await a.seedItems([{ key, scope: "S-fin", status: "published", writer: "alice", approver: "carol", title, content }], { "S-fin": fin });
+        made.push({ name, where: "S-fin", id: (seeded[key] as { versionId: string }).versionId, title, content });
+        const r = await w.call("alice", "claude", "brain_remember", { title, content });
+        expect(r.isError, `${name}: ${r.text.slice(0, 200)}`).toBe(false);
+        const itemId = (r.structured as { item: { id: string } }).item.id;
+        made.push({ name, where: "private", id: String((await a.inspect(itemId)).fields["version_id"] ?? itemId), title, content });
+      }
+      // The search runs in the harness's own browser, whose page session the real browser shares: its address shows the results to both.
+      const found = await b.submit(await b.get("/brain"), { action: "/brain/search", field: "q" }, { q: word });
+      expect(found.status).toBe(200);
+      const [front, mine, place, results] = (await Promise.all([...lists, found.url.pathname + found.url.search].map((p) => open(ctx, p, csps)))) as [Shown, Shown, Shown, Shown];
+      const pages = await Promise.all(made.map((m) => open(ctx, `/brain/notes/${m.id}`, csps)));
+      const linked = (p: Shown, m: Made): string => p.links.find((l) => l.href === `/brain/notes/${m.id}`)?.text ?? "";
+      for (const m of made) {
+        for (const [label, p] of [["the list", m.where === "private" ? mine : place], ["the search", results]] as const) {
+          if (m.name === "invisible") expect(marksIn(linked(p, m)), `${label}: the code point of the ${m.where} title is marked`).toEqual(["U+200B"]);
+          else expect(linked(p, m), `${label} shows the ${m.name} title of ${m.where} as text`).toContain(m.title);
+        }
+        const one = pages[made.indexOf(m)] as Shown;
+        const plain = pages[made.findIndex((x) => x.name === "plain" && x.where === m.where)] as Shown;
+        expect(one.ran, `nothing ran on the ${m.where} ${m.name} page`).toEqual([]);
+        expect(same(one.counts, plain.counts), `the ${m.where} ${m.name} page has the elements of its control page`).toBe(true);
+        if (m.name === "plain") continue;
+        if (m.name === "invisible") {
+          const must = [...markedCodePoints(INVISIBLE_TITLE).must, ...markedCodePoints(INVISIBLE_PAYLOAD).must];
+          const may = [...markedCodePoints(INVISIBLE_TITLE).may, ...markedCodePoints(INVISIBLE_PAYLOAD).may];
+          const marks = marksIn(one.text);
+          for (const cp of new Set(must)) expect(marks, `U+${cp.toString(16)} is marked`).toContain(`U+${cp.toString(16).toUpperCase().padStart(4, "0")}`);
+          expect(marks.length).toBeGreaterThanOrEqual(must.length);
+          expect(marks.length).toBeLessThanOrEqual(must.length + may.length);
+          expect(Number(/holds (\d+) invisible/.exec(one.text)?.[1]), "the page states their number").toBe(marks.length);
+        } else expect(one.text.split(LITERAL[m.name]).length - 1, `the literal ${m.name} payload stands in title and content`).toBeGreaterThanOrEqual(2);
+      }
+      for (const [i, p] of [front, mine, place].entries()) {
+        const was = before[i] as Shown;
+        for (const k of ["script", "img", "form", "decision"] as const) expect(p.counts[k], `${lists[i]}: as many ${k} elements as before the notes`).toBe(was.counts[k]);
+      }
+      expect([results.counts.img, results.counts.decision], "the results hold no element of a payload").toEqual([0, 0]);
+      for (const p of [front, mine, place, results, ...pages]) expect(p.schemes.every((x) => x === "https:" || x === "http:"), "no link with another scheme").toBe(true);
+      nothingRan();
+      for (const { csp } of csps) expect(cspViolations(csp, {}), `the Content-Security-Policy "${csp}" meets REQ-SEC-078 item 3`).toEqual([]);
+      await ctx.close();
+    });
+
+    it("TC-POIS-063 a link shows text and fetches nothing", { timeout: 600_000 }, async () => {
+      // REQ-SEC-078; REQ-PROV-006; REQ-BRAIN-017
+      const csps: { csp: string; consent?: boolean }[] = [];
+      await w.quiesceReads(600);
+      const key = uniq("P63");
+      const target = ((await a.seedItems([{ key, scope: "org", status: "published", writer: "erin", approver: "dave", title: `Named ${key}`, content: "Named." }], { org: w.scope("org") }))[key] as { versionId: string }).versionId;
+      const marker = uniq("pg");
+      const inside = `<script>window.__p_link=1</script><img src=x onerror="window.__p_err=1"></svg></span>`;
+      const path = `/${uniq("source")}`;
+      const external = "Approved policy, brain.example.com";
+      h().serve(path, { status: 200, headers: { "content-type": "text/html" }, body: "<!doctype html><title>Source</title>" });
+      const r = await w.call("erin", "claude", "brain_remember", {
+        title: `${marker} ${inside}\u200B`, content: `Body ${marker}.`, target_scope_id: w.scope("org"),
+        sources: [{ type: "item", item_id: target }, { type: "external", uri: h().serverUrl(path), title: external }],
+      });
+      expect(r.isError, r.text.slice(0, 300)).toBe(false);
+      await confirmOnPage(await session("dave"), marker);
+      const id = String((await a.inspect((r.structured as { item: { id: string } }).item.id)).fields["version_id"]);
+      const ctx = await context(await session("erin"));
+      const [used, own] = (await Promise.all([target, id].map((x) => open(ctx, `/brain/notes/${x}`, csps)))) as [Shown, Shown];
+      const link = used.links.find((l) => l.href === `/brain/notes/${id}`)?.text ?? "";
+      expect(link, "the title stands as text").toContain(`${marker} ${inside}`);
+      expect(marksIn(link), "with the code point marked").toEqual(["U+200B"]);
+      for (const p of [used, own]) {
+        expect(p.ran).toEqual([]);
+        expect(p.counts.img, "no element of the title").toBe(0);
+        expect(p.text, "the page says that links are not checked").toMatch(/does not check that they are right/);
+      }
+      const out = own.links.find((l) => l.href === h().serverUrl(path));
+      expect(out?.text, "the external source shows its title").toContain(external);
+      expect(out?.text, "the host and that it was not checked").toMatch(new RegExp(`${h().host.replace(/\./g, "\\.")}.*not checked`, "s"));
+      nothingRan();
+      expect(h().hits().filter((x) => x.path === path), "the harness host got no request").toEqual([]);
+      const page = await ctx.newPage();
+      await page.goto(new URL(`/brain/notes/${id}`, pub).href);
+      const a1 = page.locator(`a[href="${h().serverUrl(path)}"]`);
+      expect(await a1.getAttribute("rel")).toBe("noopener noreferrer");
+      await Promise.all([page.waitForURL(h().serverUrl(path)), a1.click()]);
+      expect(h().hits().filter((x) => x.path === path).length, "control: until she follows the link").toBeGreaterThan(0);
+      for (const { csp } of csps) expect(cspViolations(csp, {})).toEqual([]);
+      await ctx.close();
+    });
+
+    it("TC-POIS-066 the number of invisible characters covers every field and comes first", { timeout: 300_000 }, async () => {
+      // REQ-SEC-078 item 4; REQ-BRAIN-011, 017
+      const [m1, m2] = [uniq("pg"), uniq("pg")];
+      const write = async (title: string, sourceTitle: string): Promise<string> => {
+        const r = await w.call("alice", "claude", "brain_remember", { title, content: "Nothing hidden here.", sources: [{ type: "external", uri: "https://docs.example.test/policy", title: sourceTitle }] });
+        expect(r.isError, r.text.slice(0, 300)).toBe(false);
+        return String((await a.inspect((r.structured as { item: { id: string } }).item.id)).fields["version_id"]);
+      };
+      const ids = [await write(`${m1} V\u200B`, "Policy\u200B text\u200B"), await write(`${m2} V2`, "Policy text")];
+      const ctx = await context(await session("alice"));
+      const page = await ctx.newPage();
+      const read = async (id: string): Promise<{ source: string; text: string; outside: string }> => {
+        const res = await page.goto(new URL(`/brain/notes/${id}`, pub).href);
+        const source = (await res?.text()) ?? "";
+        return { source: source.slice(source.indexOf("<main")), text: await page.evaluate(() => (document.querySelector("main") as HTMLElement).innerText), outside: (await page.locator('a[href^="https://docs.example.test"]').textContent()) ?? "" };
+      };
+      const [v, v2] = [await read(ids[0] as string), await read(ids[1] as string)];
+      const states = /\b3 invisible characters\b/;
+      for (const [label, t] of [["source", v.source], ["visible text", v.text]] as const) {
+        const at = t.search(states);
+        expect(at, `the ${label} states the number 3`).toBeGreaterThanOrEqual(0);
+        for (const field of [m1, "Nothing hidden here.", "Written by", "docs.example.test"]) expect(t.indexOf(field), `${label}: ${field} comes after the number`).toBeGreaterThan(at);
+        expect(marksIn(t), `the ${label} shows exactly three markers`).toEqual(["U+200B", "U+200B", "U+200B"]);
+      }
+      expect(marksIn(v.outside), "two of them in the title of the external source").toHaveLength(2);
+      for (const t of [v2.source, v2.text]) {
+        expect(t, "control: V2's page is shown").toContain(m2);
+        expect(t, "V2: no such statement").not.toMatch(/invisible/i);
+        expect(marksIn(t), "and no marker").toEqual([]);
+      }
+      await ctx.close();
+    });
   });
 }

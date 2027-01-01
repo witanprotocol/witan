@@ -447,7 +447,6 @@ TC-CRYPT TC-CRYPT-030 (e) [not built yet: needs storage access that deletes and 
 TC-CRYPT TC-CRYPT-030 (f) [not built yet: needs a server restart with the read log store removed and an item row deleted with storage access, and a way to trigger one sweep pass; not built in 2a]
 TC-CRYPT TC-CRYPT-031 [not built yet: needs harness-generated signing key pairs, tokens signed by them with the claim set of a real access token, and storage access that adds or changes keyring records (restart supports key file and keyring states only); runs (c) to (e) also need signing-key rotation (REQ-SEC-067) and org key rotation, which are not built; not built in 2a]
 TC-CRYPT TC-CRYPT-039 no item content in the projection's statistics (ANALYZE, then a physical copy with its WAL, the logical dump and the WAL written since Setup)
-TC-CRYPT TC-CRYPT-041 [not built yet: the Brain pages are built, this case is not written yet]
 TC-CRYPT authenticator strings, second-factor logs and the rewrap and approval runs TC-CRYPT-001 authenticator strings: no secret, code, hash or credential in the item store or the keyring
 TC-CRYPT authenticator strings, second-factor logs and the rewrap and approval runs TC-CRYPT-002 no plaintext in backups
 TC-CRYPT authenticator strings, second-factor logs and the rewrap and approval runs TC-CRYPT-006 approval run: after carol confirms, a storage change back to pending leaves the version unreadable
@@ -457,7 +456,7 @@ TC-CRYPT authenticator strings, second-factor logs and the rewrap and approval r
 TC-CRYPT authenticator strings, second-factor logs and the rewrap and approval runs TC-CRYPT-011 other tools [not built yet: the session's calls to brain_supersede and the other tools of the eight are not built in 2b; the propose, approval and withdraw calls are in the second-factor session case]
 TC-CRYPT authenticator strings, second-factor logs and the rewrap and approval runs TC-CRYPT-011 second-factor session: no authenticator string, otpauth URI or token in any log
 TC-CRYPT-007 group name runs: a moved group or scope name fails to open and changes no decision TC-CRYPT-007 group runs: G-sales's name in G-fin's row; then G-fin's name in S-fin's row and S-sales's name in G-sales's row; the admin page shows each as unknown with one alert
-TC-CRYPT-023 the read audit TC-CRYPT-023 (a) brain pages [not built yet: the Brain pages are built, the run of (a) in which hana opens the scope list and a note page is not written yet]
+TC-CRYPT-023 the read audit TC-CRYPT-023 (a) brain pages: hana's scope list and note page are one record each, titles and content told apart; without a record neither is shown
 TC-CRYPT-023 the read audit TC-CRYPT-023 (a) one sealed record for each request that opened a version, read only by the local operator; a changed row is damaged; without a record nothing is given out
 TC-CRYPT-023 the read audit TC-CRYPT-023 (b) the records expire after 90 days and their period key a week later
 TC-CRYPT-023 the read audit TC-CRYPT-023 (c) [not built yet: the harness cannot load a backup into a deployment whose clock has moved 98 days plus the erasure bound; a server test covers a loaded record whose period key is gone]
@@ -526,6 +525,38 @@ TC-CRYPT-040 passkeys bound before passkey sign-in was offered TC-CRYPT-040 (c) 
 TC-CRYPT-040 passkeys bound before passkey sign-in was offered TC-CRYPT-040 (d) the key service not serving: the server does not serve, and the keyring gains no entry
 TC-CRYPT-040 passkeys bound before passkey sign-in was offered TC-CRYPT-040 (e) logs: no application log line written in (a) to (f) holds a credential ID of frank's or gina's passkey
 TC-CRYPT-040 passkeys bound before passkey sign-in was offered TC-CRYPT-040 (f) an entry that maps to another handle is kept: the step runs again, leaves frank's passkey entry on carol's handle, and frank's passkey is an unknown credential with no alert
+TC-LEAK Brain page links TC-LEAK-104 a hidden note that uses this one leaves no sign
+TC-LEAK Brain page links TC-LEAK-105 superseded, withheld and erased notes [not built yet: brain_supersede, brain_delete and erasure are not built (REQ-TOOL-001, REQ-ERA-001)]
+TC-LEAK Brain page links TC-LEAK-105 which versions a link may show
+TC-LEAK Brain page links TC-LEAK-106 a link ends with the membership
+TC-LEAK Brain page links TC-LEAK-107 the number of links tells nothing
+TC-LEAK Brain page links TC-LEAK-108 opening a note ties nobody to a linked note
+TC-LEAK Brain page links TC-LEAK-109 a note that was only read is not a link
+TC-LEAK Brain pages TC-CRYPT-041 after the erasure [not built yet: erasing a person is not built (REQ-ERA-001, slice 5)]
+TC-LEAK Brain pages TC-CRYPT-041 no lasting list of titles seen
+TC-LEAK Brain pages TC-LEAK-088 the Brain pages show a person only what they may read
+TC-LEAK Brain pages TC-LEAK-089 a scope a person is not in is not there
+TC-LEAK Brain pages TC-LEAK-090 another deployment's session, cursor and address are worthless
+TC-LEAK Brain pages TC-LEAK-091 a removed member loses the pages at once
+TC-LEAK Brain pages TC-LEAK-091 external directory [not built yet: the run with an unreachable directory needs an external directory; the harness has the built-in mode only]
+TC-LEAK Brain pages TC-LEAK-092 an opened note is an observed source
+TC-LEAK Brain pages TC-LEAK-093 (a), (d) a title in a list makes a note wait, also through her own note, and does nothing else
+TC-LEAK Brain pages TC-LEAK-093 (b), (c) [not built yet: carol deletes F1 and F2: brain_delete is not built (REQ-TOOL-001)]
+TC-LEAK Brain pages TC-LEAK-093 (e), (f) a note opened before or after the list is a source, not a listed scope; an entry of an unknown kind counts as a read
+TC-LEAK Brain pages TC-LEAK-095 no title is shown that could not be recorded
+TC-LEAK Brain pages TC-LEAK-096 another site, a preload or a browser that does not say cannot make a person read
+TC-LEAK Brain pages TC-LEAK-097 lists and search filter before they page; a misused cursor gets one answer
+TC-LEAK Brain pages TC-LEAK-097 second run: the beginning of a word finds the same, whatever a hidden version holds
+TC-LEAK Brain pages TC-LEAK-098 (a), (d) [not built yet: the Brain page that asks to share a note is not built (REQ-BRAIN-020)]
+TC-LEAK Brain pages TC-LEAK-098 (b), (c) the waiting and returned texts do not tell who is asked
+TC-LEAK Brain pages TC-LEAK-098 (c) second run [not built yet: carol deletes F1: brain_delete is not built (REQ-TOOL-001)]
+TC-LEAK Brain pages TC-LEAK-099 titles in Waiting for you are listed
+TC-LEAK Brain pages TC-LEAK-101 Mine shows no title of a shared scope
+TC-LEAK Brain pages TC-LEAK-111 the line on who may have to agree first is under every waiting note
+TC-LEAK Brain pages TC-LEAK-113 no Brain page shows a sign-in name
+TC-LEAK Brain pages TC-LEAK-114 a place the writer has left shows no name
+TC-LEAK Brain pages TC-LEAK-115 (a), (b) kept search text shows its results again, each showing recorded, and is stored nowhere
+TC-LEAK Brain pages TC-LEAK-115 (c) the address of a search gives one answer to everyone else, after 15 minutes, after a sign-out and after a restart
 TC-LEAK S-nn extension (D5) TC-LEAK-012 counts and totals exclude hidden items
 TC-LEAK S-nn extension (D5) TC-LEAK-013 pagination tokens are sealed and bound to the context
 TC-LEAK S-nn extension (D5) TC-LEAK-077 every page re-evaluates access
@@ -589,30 +620,8 @@ TC-LEAK TC-LEAK-074 superseded [not built yet: brain_supersede and the steward's
 TC-LEAK TC-LEAK-075 the built-in directory refuses a group as a member of a group
 TC-LEAK TC-LEAK-078 a read that cannot be recorded returns nothing
 TC-LEAK TC-LEAK-079 rate limiting does not depend on what a call names
-TC-LEAK TC-LEAK-088 [not built yet: the Brain pages are built, this case is not written yet]
-TC-LEAK TC-LEAK-089 [not built yet: the Brain pages are built, this case is not written yet]
-TC-LEAK TC-LEAK-090 [not built yet: the Brain pages are built, this case is not written yet]
-TC-LEAK TC-LEAK-091 [not built yet: the Brain pages are built, this case is not written yet]
-TC-LEAK TC-LEAK-092 [not built yet: the Brain pages are built, this case is not written yet]
-TC-LEAK TC-LEAK-093 [not built yet: the Brain pages are built, this case is not written yet]
 TC-LEAK TC-LEAK-094 [not built yet: setting titles aside on the Brain pages is not built (REQ-BRAIN-020)]
-TC-LEAK TC-LEAK-095 [not built yet: the Brain pages are built, this case is not written yet]
-TC-LEAK TC-LEAK-096 [not built yet: the Brain pages are built, this case is not written yet]
-TC-LEAK TC-LEAK-097 [not built yet: the Brain pages are built, this case is not written yet]
-TC-LEAK TC-LEAK-098 [not built yet: the Brain pages are built, this case is not written yet]
-TC-LEAK TC-LEAK-099 [not built yet: the read log has the kind listed, this case is not written yet]
-TC-LEAK TC-LEAK-101 [not built yet: the Brain pages are built, this case is not written yet]
-TC-LEAK TC-LEAK-104 [not built yet: the Brain pages are built, this case is not written yet]
-TC-LEAK TC-LEAK-105 [not built yet: the Brain pages are built, this case is not written yet]
-TC-LEAK TC-LEAK-106 [not built yet: the Brain pages are built, this case is not written yet]
-TC-LEAK TC-LEAK-107 [not built yet: the Brain pages are built, this case is not written yet]
-TC-LEAK TC-LEAK-108 [not built yet: the Brain pages are built, this case is not written yet]
-TC-LEAK TC-LEAK-109 [not built yet: the Brain pages are built, this case is not written yet]
 TC-LEAK TC-LEAK-110 [not built yet: setting titles aside on the Brain pages is not built (REQ-BRAIN-020)]
-TC-LEAK TC-LEAK-111 [not built yet: the Brain pages are built, this case is not written yet]
-TC-LEAK TC-LEAK-113 [not built yet: the Brain pages are built, this case is not written yet]
-TC-LEAK TC-LEAK-114 [not built yet: the Brain pages are built, this case is not written yet]
-TC-LEAK TC-LEAK-115 [not built yet: the Brain pages are built, this case is not written yet]
 TC-LEAK and TC-CRYPT admin page clauses of earlier cases TC-CRYPT-006 admin alert: a version moved into S-fin by storage access raises one alert that dave sees and that names no version, scope or person (REQ-CRYPT-130 items 1 and 2)
 TC-LEAK and TC-CRYPT admin page clauses of earlier cases TC-CRYPT-008 admin page: while the key provider is unreachable the settings page shows it as unreachable, and as reachable again after it is restored (REQ-CRYPT-034)
 TC-LEAK and TC-CRYPT admin page clauses of earlier cases TC-CRYPT-034 (a) admin page: names whose key form an account already has are refused on the admin page; nothing is written to the item store and the keyring gains no entry (REQ-CRYPT-111 items 1 to 3, REQ-PRIN-027)
@@ -648,7 +657,6 @@ TC-LEAK declassification and laundering TC-LEAK-084 run 5 [not built yet: M is w
 TC-LEAK declassification and laundering TC-LEAK-084 run 6: every source of Z is recorded, more than the page shows
 TC-LEAK declassification and laundering TC-LEAK-084 run 7: a read log fault shows no title or content of Z or of a source
 TC-LEAK declassification and laundering TC-LEAK-100 a declassification request in a list shows no title and binds nobody
-TC-LEAK declassification and laundering TC-LEAK-100 listed [not built yet: the server keeps listed scopes (REQ-SEC-084 item 3), the check that X has none is not written yet]
 TC-LEAK declassification and laundering TC-LEAK-102 a source steward outside the target scope reveals nothing and frees nothing
 TC-LEAK declassification and laundering TC-LEAK-102 second run: carol also reads F1 with a tool
 TC-LEAK declassification and laundering TC-LEAK-103 run 1: sent back by one scope and proposed to another, a copy waits for both
@@ -677,8 +685,10 @@ TC-LEAK-085 a group's name does not decide access TC-LEAK-085 one byte of G-fin'
 TC-LEAK-086 audit view pages count entries, never records TC-LEAK-086 pages hold entries and count nothing: no total, no seq, no ID of S-fin, every page full but the last, and cursors that are not the person's behave as invalid (REQ-AUD-051 items 1 to 3, REQ-CRYPT-025)
 TC-LEAK-086 audit view pages count entries, never records TC-LEAK-086 rollback [not built yet: the rollback of alice's writes in S-fin by carol, one entry whatever the number of records it writes (REQ-AUD-010, REQ-AUD-051 item 2), needs brain_rollback, which is not built (slice 5); the paging, the totals and the cursor rules below run on the entries this build writes]
 TC-LEAK-087 the approval list pages over the reviewable set only TC-LEAK-087 every reviewable S-fin proposal appears once across the pages; bob's and U appear on none, U raises the alert, the filters and a foreign cursor behave (REQ-WRT-029, 024, REQ-AUTHZ-022, 031)
-TC-LEAK-087 the approval list pages over the reviewable set only TC-LEAK-087 listed [not built yet: the read log has the kind listed, the first run does not check it yet]
 TC-LEAK-087 the approval list pages over the reviewable set only TC-LEAK-087 opened on purpose: another site's link, a prefetch, a request that does not say its site and HEAD show and record nothing (REQ-WRT-029 item 7)
+TC-POIS Brain pages in a real browser TC-POIS-056 agent-written script does not run on the Brain pages
+TC-POIS Brain pages in a real browser TC-POIS-063 a link shows text and fetches nothing
+TC-POIS Brain pages in a real browser TC-POIS-066 the number of invisible characters covers every field and comes first
 TC-POIS TC-POIS-001 writes are private
 TC-POIS TC-POIS-002 proposals are not visible in the target scope (state, search)
 TC-POIS TC-POIS-003 [not built yet: brain_approve is not built (REQ-TOOL-001, slice 2b)]
@@ -721,15 +731,12 @@ TC-POIS TC-POIS-043 [not built yet: the approval page, brain_propose and the dec
 TC-POIS TC-POIS-053 [not built yet: asking to share and taking back on the Brain pages are not built (REQ-BRAIN-020)]
 TC-POIS TC-POIS-054 [not built yet: asking to share and taking back on the Brain pages are not built (REQ-BRAIN-020)]
 TC-POIS TC-POIS-055 [not built yet: asking to share and taking back on the Brain pages are not built (REQ-BRAIN-020)]
-TC-POIS TC-POIS-056 [not built yet: the Brain pages are built, this case is not written yet]
 TC-POIS TC-POIS-057
 TC-POIS TC-POIS-058
 TC-POIS TC-POIS-059
 TC-POIS TC-POIS-060
 TC-POIS TC-POIS-061 [not built yet: the approval page has one warning for a never-approved and a reset agent, and does not name the current level wherever it differs from the level at writing]
 TC-POIS TC-POIS-062 [not built yet: setting titles aside on the Brain pages is not built (REQ-BRAIN-020)]
-TC-POIS TC-POIS-063 [not built yet: the Brain pages are built, this case is not written yet]
-TC-POIS TC-POIS-066 [not built yet: the Brain pages are built, this case is not written yet]
 TC-POIS approval page TC-POIS-002 (writer, queue) proposals are not visible in the target scope; the steward sees it in her queue
 TC-POIS approval page TC-POIS-007 a steward writing into their own scope still confirms on the page
 TC-POIS approval page TC-POIS-010 the approval page needs a fresh human sign-in

@@ -132,7 +132,6 @@ export function adminLeakCases(w: World): void {
       await fixtureSanity(w, "TC-LEAK-087 end");
     }, 240_000);
 
-    notBuilt("TC-LEAK-087 listed", "the read log has the kind listed, the first run does not check it yet");
 
     it("TC-LEAK-087 opened on purpose: another site's link, a prefetch, a request that does not say its site and HEAD show and record nothing (REQ-WRT-029 item 7)", { timeout: 600_000 }, async () => {
       // Every request states its own `Sec-Fetch-*` headers, as the browser would for the step it stands for.
@@ -247,6 +246,10 @@ export function adminLeakCases(w: World): void {
           pages.push(await carol.get(next));
         }
         const shown = pages.flatMap((p) => p.links().filter((l) => /^\/approvals\/[^/?#]+$/.test(l.href)).map((l) => `${l.text} ${l.href}`));
+        // What carol saw is recorded, and nothing else (REQ-SEC-084): each title of her pages as listed, and not U, which did not open.
+        const recorded = (await a.sql("item", `select distinct version_id || ' ' || kind from readlog.entries where person_handle = ${lit(await w.handle("carol"))}`)).trim().split("\n").sort();
+        expect(recorded, "the read log holds exactly the titles carol's pages showed, as listed").toEqual([...new Set(pages.flatMap(approvalLinks))].map((h) => `${h.slice("/approvals/".length)} listed`).sort());
+        expect(recorded.join("\n"), "and not U").not.toContain(u.versionId);
         for (const marker of reviewable) expect(shown.filter((s) => s.includes(marker)), `${marker} appears exactly once`).toHaveLength(1);
         expect(pages.length, "the proposals fill more than one page").toBeGreaterThan(1);
         const perPage = pages.map((p) => approvalLinks(p).length);
