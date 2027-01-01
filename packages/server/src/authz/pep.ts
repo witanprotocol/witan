@@ -197,6 +197,7 @@ export async function checkVersion(c: PepContext, v: VersionRef, records?: ListR
 /**
  * `checkVersion` for a list. Each version has its own request and its own decision; the decision point reads the scope, the agent and the other records it needs
  * once for the list. A version is in the result only when it was permitted; the order of the input is kept.
+ * The caller's transaction must be REPEATABLE READ, because the rights are read once for the list.
  */
 export async function checkVersions(c: PepContext, vs: readonly VersionRef[]): Promise<Permit[]> {
   const records = new ListRecords(vs.flatMap((v) => (v.status === "pending" && v.targetScopeId !== null && v.scopeId !== c.privateScopeId ? [{ id: v.id, target: v.targetScopeId }] : [])));
