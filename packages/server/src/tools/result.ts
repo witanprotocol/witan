@@ -31,7 +31,7 @@ export const NOT_CORRECTABLE: ToolOutcome = failure(
   "This item cannot be corrected. If it names superseded_by, correct that item. If it is a correction that came back, propose it again or correct the published item.",
 );
 /** The same code for `brain_propose` of a returned correction whose item was replaced or removed since. Only when the caller may read the scope of that item. */
-export const REPLACED_SINCE: ToolOutcome = failure("invalid_state", "The item this corrects has been replaced or removed since, so this cannot be proposed any more. If there is a newer version, correct that one instead.");
+export const REPLACED_SINCE: ToolOutcome = failure("invalid_state", "The item this corrects has been replaced or removed since, so this cannot be proposed any more. The newest version, if there is one, is the one to correct.");
 
 export const success = (structured: Record<string, unknown>): ToolOutcome => ({ isError: false, structured });
 
