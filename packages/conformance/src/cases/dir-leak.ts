@@ -137,14 +137,18 @@ export function dirLeakCases(w: World): void {
       expect(shown, `${label}: dave sees the integrity alert on the admin page`).not.toBe(pageAlertsBefore);
       for (const n of ["G-fin", "G-sales"]) expect(shown.includes(n), `${label}: the page's alert names no group (${n})`).toBe(false);
       // No name, ciphertext (as bytes and as its hex) or hash of a group name appears in any tool result, log line, audit record or read log entry of the run.
-      const names = ["G-fin", "G-sales", original.fin, original.sales, Buffer.from(original.fin, "hex"), Buffer.from(original.sales, "hex")];
-      for (const text of bodies) expect(grep(Buffer.from(withoutRandom(text)), names), `${label}: no group name or sealed name in a tool result`).toEqual([]);
+      const short = ["G-fin", "G-sales"];
+      const sealed = [original.fin, original.sales, Buffer.from(original.fin, "hex"), Buffer.from(original.sales, "hex")];
+      const names = [...short, ...sealed];
+      // The short names can stand in a random value by chance; the sealed ones cannot, so they are looked for everywhere.
+      const inText = (text: string): string[] => [...grep(Buffer.from(withoutRandom(text)), short), ...grep(Buffer.from(text), sealed)];
+      for (const text of bodies) expect(inText(text), `${label}: no group name or sealed name in a tool result`).toEqual([]);
       const logs = await a.logs(logMark);
       expect(grep(Buffer.from(`${logs.server}\n${logs.database}`, "utf8"), names), `${label}: no group name or sealed name in a log line of the run`).toEqual([]);
       const exported = await a.auditExport({ openDetails: true });
       expect(await auditSeq(), "control: the run wrote audit records").toBeGreaterThan(auditMark);
       expect(exported.exitCode, `control: the audit export ran (${exported.records.length} records of ${await auditSeq()}; ${JSON.stringify(exported.verify)})`).toBe(0);
-      expect(grep(Buffer.from(withoutRandom(exported.text), "utf8"), names), `${label}: no group name or sealed name in an audit record`).toEqual([]);
+      expect(inText(exported.text), `${label}: no group name or sealed name in an audit record`).toEqual([]);
       expect(grep((await a.dumps()).readLog, names), `${label}: no group name or sealed name in a read log entry`).toEqual([]);
     };
 

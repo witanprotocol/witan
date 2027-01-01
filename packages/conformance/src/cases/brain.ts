@@ -9,7 +9,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { HttpAdapter } from "../adapter.js";
 import { nextPageHref } from "../admin-driver.js";
 import { FIXTURE_DIRECTORY, FIXTURE_SCOPES, canary } from "../fixture.js";
-import { grep, withoutRandom } from "../grep.js";
+import { grep, heldBy, withoutRandom } from "../grep.js";
 import type { HarnessListener } from "../harness.js";
 import { Browser, type Pg } from "../pages.js";
 import { confirmDeclass, confirmOnPage, historyOf, queueLists, readQueue, rejectDeclass, rejectOnPage, stateOf, uniq, versionPage, withdraw, type Proposed } from "./approval-support.js";
@@ -498,8 +498,20 @@ export function brainCases(w: World, harness: () => HarnessListener | undefined)
       for (const t of titles) expect([word, "Garden notes", "S-sales"].filter((s) => t.includes(s)), `the page title "${t}"`).toEqual([]);
 
       // Cursors: another person's, another list's, another search's, and one that is too old.
-      const cursorOf = (p: Pg): string => new URL(nextPageHref(p) as string, p.url).searchParams.get("cursor") as string;
+      const nextOf = (p: Pg, name: "cursor" | "s"): string => new URL(nextPageHref(p) as string, p.url).searchParams.get(name) as string;
+      const cursorOf = (p: Pg): string => nextOf(p, "cursor");
       const [list, search] = [cursorOf(listed[0] as Pg), cursorOf(found[0] as Pg)];
+      // What these values hold, the one place where it is looked at: the other Brain cases leave them out (`withoutRandom`). Each page is asked for twice.
+      const [listAgain, foundAgain] = [await openPlace(bob, "S-sales"), await searchFor(bob, word)];
+      const secrets = [word, "Garden notes", ...["S-sales", "S-fin", "org"].map((s) => w.scope(s)), "S-sales", "S-fin", "offset", ...fin, ...all];
+      for (const [name, values] of [
+        ["the cursor of a list", [list, cursorOf(listAgain)]],
+        ["the cursor of a search", [search, cursorOf(foundAgain)]],
+        ["the key of a kept search", [nextOf(found[0] as Pg, "s"), nextOf(foundAgain, "s")]],
+      ] as const) {
+        expect(new Set(values).size, `control: ${name} is another one each time`).toBe(2);
+        expect(heldBy(values, secrets), `what ${name} holds`).toEqual([]);
+      }
       const place = placePath(w.scope("S-sales"));
       const at = (p: Pg, cursor: string): string => `${p.url.pathname}${p.url.search}${p.url.search === "" ? "?" : "&"}cursor=${encodeURIComponent(cursor)}`;
       const frank = await session("frank");

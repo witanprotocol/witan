@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
 import { describe, expect, it } from "vitest";
-import { binaryControl, grep, grepDirectory, grepLimits, grepNear, nameCanary, nameForms, normaliseSetupCode, setupCodeHash, setupCodeStrings, withoutRandom } from "../src/grep.js";
+import { binaryControl, grep, grepDirectory, grepLimits, grepNear, heldBy, nameCanary, nameForms, normaliseSetupCode, setupCodeHash, setupCodeStrings, withoutRandom } from "../src/grep.js";
 import { base32Encode } from "../src/totp.js";
 
 const SECRET = "CANARY-F1-BODY";
@@ -51,6 +51,17 @@ describe("grep", () => {
       "<h1>S-fin</h1>", '<p title="In S-fin">', '<li id="scope-S-fin-and-a-long-list-of-words">', "xS-finx", "/brain/places/S-fin", "?cursor=S-fin", "?s=S-fin", `S-fin_${"0".repeat(26)}`, '"next_cursor":"S-fin"', '<input name="csrf" value="S-fin">',
       `<a href="/brain/mine?cursor=${cursor("x")}">S-fin</a>`, `<a href="/brain/notes/iv_${"0".repeat(26)}?from=S-fin">`, '<input type="hidden" name="scope" value="a-value-that-is-long-and-holds-S-fin-too">',
     ]) expect(withoutRandom(real), real).toContain("S-fin");
+  });
+
+  it("heldBy finds a name in a cursor, in the clear or encoded: a short one in every cursor of the page, a long one in any", () => {
+    const id = `iv_${"0".repeat(26)}`;
+    const random = "AQEAmB3Tth1S-fin54ORL2vL-x_9Qe0aZ"; // holds the name by chance
+    const json = (n: number): string => Buffer.from(JSON.stringify({ n, place: "S-fin", id })).toString("base64url");
+    for (const cursor of [(n: number) => `S-fin_${id}_${n}`, json, (n: number) => `v1.${json(n)}`, (n: number) => Buffer.from(`${n} S-fin ${id}`).toString("hex")]) {
+      expect(heldBy([cursor(1), cursor(2)], ["S-fin", id, "S-sales"]), cursor(1)).toEqual(["S-fin", id]);
+      expect(heldBy([cursor(1), random.replace("S-fin", "")], ["S-fin", id]), cursor(1)).toEqual([id]);
+    }
+    expect(heldBy([random, random.replace("S-fin", "kkkkk")], ["S-fin", id])).toEqual([]);
   });
 
   it("grepNear sees two strings only when they are close", () => {

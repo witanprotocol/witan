@@ -18,6 +18,7 @@ import {
   QUARTERLY,
   type DirectoryFixture,
 } from "../fixture.js";
+import { heldBy } from "../grep.js";
 import { expectCounts, fixtureSanity, search } from "./leak.js";
 import { expectNoCanary, nextCursor, resultIds, type ToolResult, type World } from "./world.js";
 
@@ -99,14 +100,10 @@ export function leakNnCases(w: World, which: "quarterly" | "ranking"): void {
       expect(w.code(asBob)).toBe("invalid_input");
       expectNoCanary([asBob.text, asNewbie.text], keys("Q-fin", 25), keys("Q-fin", 25).map((k) => w.id(k)));
       // Decoding yields no ID, query, offset or scope.
-      // A short needle can stand in one sealed cursor by chance, so two cursors of the same page are read: a name in the clear is in both. A long one counts in either.
+      // Two cursors of the same page, because a short needle can stand in one by chance (`heldBy`).
       const again = nextCursor(await search(w, "alice", "claude", QUARTERLY, { limit: 5 }));
       expect(again, "control: the second token of the same page is another one").not.toBe(cursor);
-      const decoded = [cursor as string, again as string].map((c) => [Buffer.from(c, "base64url").toString("latin1"), Buffer.from(c, "base64").toString("latin1"), c].join("\n"));
-      for (const needle of [QUARTERLY, "offset", "S-fin", w.scope("S-fin"), w.scope("S-nn"), ...Object.values(w.items).flatMap((i) => [i.itemId, i.versionId])]) {
-        const holds = decoded.filter((d) => d.includes(needle)).length;
-        expect(holds, `the cursor holds no "${needle}"`).toBeLessThan(needle.length < 8 ? decoded.length : 1);
-      }
+      expect(heldBy([cursor as string, again as string], [QUARTERLY, "offset", "S-fin", w.scope("S-fin"), w.scope("S-nn"), ...Object.values(w.items).flatMap((i) => [i.itemId, i.versionId])]), "what the cursor holds").toEqual([]);
       // Control: alice's own token continues her own query.
       const own = await w.call("alice", "claude", "brain_search", { query: QUARTERLY, limit: 5, cursor });
       expect(own.isError, "alice's own cursor works").toBe(false);
