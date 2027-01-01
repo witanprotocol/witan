@@ -94,7 +94,7 @@ function scopeRef(id: string, kind: "private" | "group" | "org", names: WireInpu
  * correction that was published there: one that waits, was rejected or was withdrawn is named to nobody, its writer included. A private draft has one
  * successor, the version that replaced it when it was written, and it stays that one wherever it goes.
  */
-const replacedBy = (m: VersionMeta, s: Successor): boolean =>
+export const replacedBy = (m: Pick<VersionMeta, "status" | "scopeKind" | "scopeId">, s: Pick<Successor, "status" | "scopeId">): boolean =>
   m.status === "superseded" && (m.scopeKind === "private" || (s.scopeId === m.scopeId && (s.status === "published" || s.status === "superseded")));
 
 /**

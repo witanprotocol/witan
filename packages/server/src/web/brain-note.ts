@@ -6,14 +6,15 @@ import { displayForm } from "../admin/names.js";
 import { checkVersionsForBrain, commitBrainReads, establishPageContext } from "../authz/page.js";
 import { KeyServiceUnavailable } from "../crypto/key-service.js";
 import type { PersonHandle } from "../directory/types.js";
-import { loadVersionMeta, type VersionMeta } from "../items/store.js";
+import { loadVersionLinks, loadVersionMeta, type VersionMeta } from "../items/store.js";
+import { replacedBy } from "../tools/wire.js";
 import { requestFor, worseLevel } from "./approval.js";
-import { linksHtml, loadLinks, titlesOf } from "./brain-links.js";
+import { linksHtml, loadLinks, readableUnopened, titlesOf } from "./brain-links.js";
 import { ICONS, nameOf, personName, placePath, placesOf, type BrainPages, type BrainRequest } from "./brain-page.js";
 import { MAY_WAIT_LONGER, openTitles } from "./brain-rows.js";
 import { CHOSEN_MARK_APP, html, markerNote, nameBlock, showText, titleHtml, written, type Html } from "./html.js";
 import { DATES_LINE } from "./layout.js";
-import { isVersionId, versionPath } from "./refs.js";
+import { isVersionId, notePath, versionPath } from "./refs.js";
 import { dateText } from "./time.js";
 
 /** What an admin decided about an app, as anyone may read it. */
@@ -115,6 +116,20 @@ async function notReadable(b: BrainPages, { ctx, session }: BrainRequest, id: st
   }
 }
 
+/**
+ * The version that replaced this one and the one it replaced, each only when the person may read it now (REQ-BRAIN-011, REQ-ITEM-021). Neither is opened: the page
+ * links to them without a title, and nothing is recorded. A correction that only waits, came back or came too late replaced nothing, and is named to nobody.
+ */
+async function otherVersions(b: BrainPages, r: BrainRequest, meta: VersionMeta): Promise<{ newer: string | undefined; older: string | undefined }> {
+  const { client } = r.ctx;
+  const newer = (await loadVersionLinks(client, [meta.id])).get(meta.id)?.successors.find((s) => replacedBy(meta, s))?.id;
+  const before = meta.supersedes === null ? undefined : (await loadVersionMeta(client, [meta.supersedes]))[0];
+  const older = before && replacedBy(before, meta) ? before.id : undefined;
+  const readable = await readableUnopened(b, r, await r.ctx.versionRefs([newer, older].filter((x) => x !== undefined)));
+  const shown = (id: string | undefined): string | undefined => (id !== undefined && readable.has(id) ? id : undefined);
+  return { newer: shown(newer), older: shown(older) };
+}
+
 /** The way from a note to its place. It names the place and does not say "back": the person may have come from a search or a further page. */
 const toPlace = (href: string, name: Html | string): Html => html`<p class="back"><a href="${href}"><span>${name}</span></a></p>`;
 
@@ -136,6 +151,7 @@ export function registerNote(app: FastifyInstance, b: BrainPages): void {
     const entry =
       meta.agentClientId === null ? undefined : (await ctx.client.query<AppEntry>("select status, registration, level, redirect_hosts from agents where client_id = $1", [meta.agentClientId])).rows[0];
     const sides = [await loadLinks(b, r, ref, "based", body, null), await loadLinks(b, r, ref, "used", null, null)];
+    const versions = await otherVersions(b, r, meta);
     await commitBrainReads(ctx, { content: [ref], titles: titlesOf(sides) });
     const names = await displayNames(b, [meta.writerHandle, ...(meta.approverHandle !== null ? [meta.approverHandle] : [])]);
 
@@ -168,6 +184,11 @@ export function registerNote(app: FastifyInstance, b: BrainPages): void {
 <p class="muted">${MAY_WAIT_LONGER}</p>`
         : html`<p class="spot">Only you can see this</p>${back ? html`
 <p>Returned to you on ${day(back)}. Not shared.</p>` : ""}`;
+    const replaced =
+      meta.status !== "superseded"
+        ? ""
+        : html`\n<p><strong>This is an older version.</strong> It was replaced${meta.supersededAt ? html` on ${day(meta.supersededAt)}` : ""}.${versions.newer ? html` <a href="${notePath(versions.newer)}">Open the version that replaced it</a>` : ""}</p>`;
+    const replaces = versions.older ? html`\n<p class="muted">This version replaced an older one. <a href="${notePath(versions.older)}">Open the older version</a></p>` : "";
     const words = mine ? WRITER_EVENTS : EVENTS;
     const history = events.flatMap((e) => (words[e.event] === undefined ? [] : [html`<li>${words[e.event]} <time datetime="${e.at.toISOString()}">${day(e.at)}</time></li>`]));
     const approval = html`${approver(meta, ctx.person, names)}${meta.approverHandle !== null && meta.approvedAt ? `, ${day(meta.approvedAt)}` : ""}${meta.approverHandle === meta.writerHandle ? ". No second person reviewed it." : ""}`;
@@ -178,7 +199,7 @@ export function registerNote(app: FastifyInstance, b: BrainPages): void {
       body: () => html`${own ? toPlace("/brain/mine", "Mine") : toPlace(placePath(meta.scopeId), place)}
 ${markerNote(markers)}<h1 class="title">${title}</h1>
 <div class="where">
-${where}
+${where}${replaced}${replaces}
 </div>
 <div class="version">
 <section class="body" aria-label="The note">

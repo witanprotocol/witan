@@ -565,7 +565,7 @@ describe("the approval page", () => {
       const fix = await correct(id);
       const body = await pageOf(fix);
       // The box opens the page, directly under the title, at every width; the old title keeps the look of written text in it.
-      expect(body).toContain('<strong>This is a correction.</strong> It replaces: <strong><span class="written">Old &#60;b&#62;forecast&#60;/b&#62;</span></strong>');
+      expect(body).toContain('<strong>This is a correction.</strong> It replaces: <strong><a href="/brain/notes/' + id + '"><span class="written">Old &#60;b&#62;forecast&#60;/b&#62;</span></a></strong>');
       expect(body).toMatch(/<\/h1>\n<div class="notice correction"/);
       // For whom it is replaced: in the box, and again above the button that does it, which says so itself.
       expect(words(body).split(REPLACES)).toHaveLength(3);
@@ -575,13 +575,19 @@ describe("the approval page", () => {
       const plain = await pageOf(await a.proposal());
       expect(plain).toContain('<button type="submit">Confirm and publish</button>');
       expect(plain).not.toContain("correction");
-      // The title and nothing else of it: no content, no ID, and it is not among the sources, which the writer did not say.
-      for (const absent of ["OLDCANARY", id, "Sources you can read", "The note it replaces has"]) expect(body, absent).not.toContain(absent);
+      // The title, which leads to the note, and nothing else of it: no content, and it is not among the sources, which the writer did not say.
+      for (const absent of ["OLDCANARY", "Sources you can read", "The note it replaces has"]) expect(body, absent).not.toContain(absent);
+      expect(body.split(id)).toHaveLength(2);
       expect(await logged(a.e.w.carol, id)).toEqual([a.e.w.scopes.fin]);
       expect(await logged(a.e.w.carol, fix)).toEqual([a.e.w.scopes.fin]);
+      // The title alone is no read of the note (REQ-SEC-084). Following the link is.
+      const kinds = async () => (await a.e.k.db.pool.query<{ kind: string }>("select kind from readlog.entries where person_handle = $1 and version_id = $2 order by kind", [a.e.w.carol, id])).rows.map((r) => r.kind);
+      expect(await kinds()).toEqual(["listed"]);
+      expect((await carol.req("GET", `/brain/notes/${id}`)).body).toContain("OLDCANARY");
+      expect(await kinds()).toContain("read");
       expect((await carol.req("GET", `/approvals/${fix}?stepped=1`)).body).toContain("Now choose Confirm and replace the old note, or Reject.");
       // A writer who cites it sees it listed, like any source.
-      expect(await pageOf(await correct(id, { sources: [{ type: "item", item_id: id }] }))).toContain(id);
+      expect(await pageOf(await correct(id, { sources: [{ type: "item", item_id: id }] }))).toContain(`<span class="muted ref">${id}</span>`);
     });
 
     it("shows both labels when they differ, warns when the label is lost, and says nothing when they are the same", async () => {

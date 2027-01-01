@@ -524,9 +524,7 @@ ${requests.map((r) => html`<li><a href="${declassPath(r.id)}">Content of <bdi>${
     // What a correction replaces, in a box of the server's words directly under the title. The old title was written by a person or an agent: it wears the
     // voice of written text inside the box, as everywhere (`titleHtml`).
     const late = replaced?.ref.status === "superseded";
-    const href = replaced ? notePath(replaced.ref.id) : null;
-    const oldTitle = replaced?.body ? titleHtml(show, replaced.body.title) : null;
-    const old = href === null || oldTitle === null ? oldTitle : html`<a href="${href}">${oldTitle}</a>`;
+    const old = replaced?.body ? html`<a href="${notePath(replaced.ref.id)}">${titleHtml(show, replaced.body.title)}</a>` : null;
     const labelled = (l: string | null): Html => (l === null ? html`no label` : html`the label ${written(show(l))}`);
     const oldLabel = replaced?.body ? { shown: labelled(replaced.body.label), lost: replaced.body.label !== null && body.label === null, same: replaced.body.label === body.label } : null;
     const note = markerNote(markers);

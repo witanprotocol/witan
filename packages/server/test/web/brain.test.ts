@@ -711,6 +711,89 @@ describe("the Brain pages", () => {
     });
   });
 
+  describe("a note that was replaced (REQ-BRAIN-011, 014)", () => {
+    /** A correction by alice, as the tools and the approval leave it: published in the place of the note, or still waiting. */
+    const correction = async (of: string, title: string, o: { waits?: boolean; draft?: boolean } = {}) => {
+      const shared = !o.waits && !o.draft;
+      const scope = shared ? w().scopes.fin : w().scopes.priv.alice;
+      const id = await younger(await a.e.put({ scope, kind: shared ? "group" : "private", status: shared ? "published" : o.waits ? "pending" : "private", writer: w().alice, title, content: `${title} text`, supersedes: of, ...(o.waits ? { target: { id: w().scopes.fin, kind: "group" as const } } : {}) }));
+      if (!o.waits) await pool().query("update item_versions set status = 'superseded', superseded_at = '2026-12-03T10:00:00Z' where id = $1", [of]);
+      return id;
+    };
+    const SIGNS = /older|replaced/i;
+
+    it("opens for whoever may read it, says that it is an older version and leads to the next one, and back; neither title is shown or recorded", async () => {
+      const old = await shared(w().scopes.fin, "First text");
+      const waiting = await correction(old, "Waiting text", { waits: true });
+      // A correction that only waits is no sign on the note, for its writer neither.
+      const before = await get(alice, note(old));
+      expect(text(before.body)).not.toMatch(SIGNS);
+      expect(before.body).not.toContain(waiting);
+      const next = await correction(old, "Second text");
+      await pool().query("delete from readlog.entries");
+      const res = await get(alice, note(old));
+      expect(text(res.body)).toMatch(/In Finance Everyone in Finance can read it\. This is an older version\. It was replaced on 3 December(?: \d{4})?\. Open the version that replaced it/);
+      expect(res.body).toContain(`<a href="${note(next)}">Open the version that replaced it</a>`);
+      expect(text(res.body)).toContain("First text text");
+      for (const hidden of ["Second text", waiting, "Waiting text"]) expect(res.body).not.toContain(hidden);
+      expect(await logged()).toEqual([`${old} ${w().scopes.fin} read`]);
+      const now = await get(alice, note(next));
+      expect(now.body).toContain(`This version replaced an older one. <a href="${note(old)}">Open the older version</a>`);
+      expect(now.body).not.toContain("First text");
+      // The correction that came too late replaced nothing.
+      expect(text((await get(alice, note(waiting))).body)).not.toMatch(SIGNS);
+      // Someone outside the place gets the one "not found".
+      const bob = await a.browserFor(w().bob);
+      expect((await get(bob, note(old))).statusCode).toBe(404);
+    });
+
+    it("is in no list, no search and no number, and is marked where another note is based on it (TC-LEAK-105)", async () => {
+      const old = await shared(w().scopes.fin, "First text", w().alice);
+      const next = await correction(old, "Second text");
+      const [based, org] = [await shared(w().scopes.fin, "Summary"), await shared(w().scopes.org, "Org summary")];
+      for (const x of [based, org]) await a.e.cite(x, [old]);
+      await a.e.cite(old, [org]);
+      for (const url of [place(w().scopes.fin), `/brain/wrote/${w().scopes.fin}`]) {
+        const body = (await get(alice, url)).body;
+        expect(body, url).toContain(next);
+        expect(body, url).not.toContain(old);
+      }
+      expect(text((await get(alice, "/brain")).body)).toContain("Finance 2 notes");
+      const found = (await search(alice, { q: "First Second text" })).body;
+      expect(found).toContain(next);
+      expect(found).not.toContain(old);
+      expect(text((await get(alice, note(based))).body)).toContain("First text In Finance , older version");
+      expect(text((await get(alice, note(org))).body)).toContain("A note in Finance Older version. Open it to see its title");
+      // And it is no longer named as a note that uses another one.
+      expect((await get(alice, note(org))).body.split("Used in")[1] ?? "").not.toContain(old);
+    });
+
+    it("a draft its writer replaced opens for the writer alone, and a published note tells its readers nothing of the draft before it", async () => {
+      const first = await mine("Draft one");
+      const second = await correction(first, "Draft two", { draft: true });
+      const body = (await get(alice, note(first))).body;
+      expect(text(body)).toMatch(/Only you can see this This is an older version\. It was replaced on 3 December/);
+      expect(body).toContain(note(second));
+      expect((await get(alice, "/brain/mine")).body).not.toContain(first);
+      const carol = await a.browserFor(w().carol);
+      expect((await get(carol, note(first))).statusCode).toBe(404);
+      const shared = await correction(second, "Shared");
+      const hers = (await get(carol, note(shared))).body;
+      expect(text(hers)).not.toMatch(SIGNS);
+      for (const d of [first, second]) expect(hers).not.toContain(d);
+      expect((await get(alice, note(shared))).body).toContain(note(second));
+      // Who left the place still has the draft, and no link to what replaced it.
+      await unmember(w().alice, "G-fin");
+      try {
+        const left = (await get(alice, note(second))).body;
+        expect(text(left)).toContain("This is an older version.");
+        expect(left).not.toContain(shared);
+      } finally {
+        await member(w().alice, "G-fin");
+      }
+    });
+  });
+
   describe("the links of a note (REQ-BRAIN-014 to 017)", () => {
     /** The rows of a side: its text, and whether it is a link inside the brain. */
     const side = (body: string, name: "based" | "used") => {

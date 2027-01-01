@@ -171,13 +171,13 @@ export async function checkPredecessorForPage(c: PageCtx, v: VersionRef): Promis
 const isShown = (v: VersionRef): boolean => v.status === "published" || v.status === "superseded";
 
 /**
- * Which of these versions may this person read on a Brain page (REQ-BRAIN-003)? The user evaluation alone, for the published versions and for the person's own
- * private and pending ones; every other version is a deny before the decision point is asked, a pending version of someone else too, also for the person who may
+ * Which of these versions may this person read on a Brain page (REQ-BRAIN-003)? The user evaluation alone, for the published and superseded versions and for the
+ * person's own private and pending ones; every other version is a deny before the decision point is asked, a pending version of someone else too, also for the person who may
  * approve it (they read it on the approval page).
  */
 export async function checkVersionsForBrain(c: PageCtx, vs: readonly VersionRef[]): Promise<PagePermit[]> {
   const own = (v: VersionRef): boolean => (v.status === "private" || v.status === "pending") && v.writerHandle === c.person && v.scopeId === c.privateScopeId;
-  const permits = await Promise.all(vs.filter((v) => v.status === "published" || own(v)).map((v) => userMayRead(c, v, "brain")));
+  const permits = await Promise.all(vs.filter((v) => isShown(v) || own(v)).map((v) => userMayRead(c, v, "brain")));
   return permits.filter((p): p is PagePermit => p !== null);
 }
 
