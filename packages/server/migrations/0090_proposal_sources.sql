@@ -47,7 +47,107 @@ $$;
 revoke all on function witan_source_facts(text[], text[]) from public;
 grant execute on function witan_source_facts(text[], text[]) to witan_app;
 
+-- The definition of migration 0087, and with a source of the kind `request` the steward is a member too of the scope that a direct source was hidden in or deleted from
+-- (REQ-SEC-036, 037): that scope counts as recorded.
+create or replace function witan_declass_qualifying(vid text, recorded text) returns setof text language sql stable security definer set search_path = pg_catalog, pg_temp as $$
+  with direct as materialized (
+    select distinct r.recorded_scope_id as sc
+      from public.version_sources r
+     where r.version_id = vid and r.kind <> 'chain'
+       and exists (select 1 from public.version_sources q where q.version_id = vid and q.kind = 'request')
+       and not exists (select 1 from public.scopes rs where rs.id = r.recorded_scope_id and rs.kind in ('org', 'private'))
+    union
+    select l.scope_id
+      from public.version_listed_scopes l
+     where l.version_id = vid
+       and exists (select 1 from public.version_sources q where q.version_id = vid and q.kind = 'request')
+    union
+    select g.scope_id
+      from public.version_sources r join public.item_versions g on g.id = r.source_version_id
+     where r.version_id = vid and r.kind <> 'chain' and g.status in ('withheld', 'erased') and g.scope_kind = 'group'
+       and exists (select 1 from public.version_sources q where q.version_id = vid and q.kind = 'request')
+  )
+  select p.person_handle
+    from public.persons p
+    join public.users u on u.person_id = p.id and u.status = 'active'
+   where (
+           exists (select 1 from public.scopes s where s.id = recorded and s.kind = 'org') and u.is_admin
+           or exists (select 1 from public.scope_stewards st where st.scope_id = recorded and st.person_id = p.id)
+         )
+     and (
+           exists (select 1 from public.scopes s where s.id = recorded and s.kind = 'org')
+           or exists (
+                select 1 from public.scope_groups sg join public.group_members gm on gm.group_id = sg.group_id
+                 where sg.scope_id = recorded and gm.person_id = p.id
+              )
+         )
+     and not exists (
+           select 1
+             from public.declassifications d
+             join public.scopes ds on ds.id = d.recorded_scope_id
+            where d.proposal_version_id = vid and d.state <> 'void' and d.recorded_scope_id <> recorded and ds.kind <> 'org'
+              and not exists (
+                    select 1 from public.scope_groups sg join public.group_members gm on gm.group_id = sg.group_id
+                     where sg.scope_id = d.recorded_scope_id and gm.person_id = p.id
+                  )
+         )
+     and not exists (
+           select 1 from direct
+            where not exists (
+                    select 1 from public.scope_groups sg join public.group_members gm on gm.group_id = sg.group_id
+                     where sg.scope_id = direct.sc and gm.person_id = p.id
+                  )
+         )
+   order by p.person_handle
+$$;
+
 -- Down Migration
+create or replace function witan_declass_qualifying(vid text, recorded text) returns setof text language sql stable security definer set search_path = pg_catalog, pg_temp as $$
+  with direct as materialized (
+    select distinct r.recorded_scope_id as sc
+      from public.version_sources r
+     where r.version_id = vid and r.kind <> 'chain'
+       and exists (select 1 from public.version_sources q where q.version_id = vid and q.kind = 'request')
+       and not exists (select 1 from public.scopes rs where rs.id = r.recorded_scope_id and rs.kind in ('org', 'private'))
+    union
+    select l.scope_id
+      from public.version_listed_scopes l
+     where l.version_id = vid
+       and exists (select 1 from public.version_sources q where q.version_id = vid and q.kind = 'request')
+  )
+  select p.person_handle
+    from public.persons p
+    join public.users u on u.person_id = p.id and u.status = 'active'
+   where (
+           exists (select 1 from public.scopes s where s.id = recorded and s.kind = 'org') and u.is_admin
+           or exists (select 1 from public.scope_stewards st where st.scope_id = recorded and st.person_id = p.id)
+         )
+     and (
+           exists (select 1 from public.scopes s where s.id = recorded and s.kind = 'org')
+           or exists (
+                select 1 from public.scope_groups sg join public.group_members gm on gm.group_id = sg.group_id
+                 where sg.scope_id = recorded and gm.person_id = p.id
+              )
+         )
+     and not exists (
+           select 1
+             from public.declassifications d
+             join public.scopes ds on ds.id = d.recorded_scope_id
+            where d.proposal_version_id = vid and d.state <> 'void' and d.recorded_scope_id <> recorded and ds.kind <> 'org'
+              and not exists (
+                    select 1 from public.scope_groups sg join public.group_members gm on gm.group_id = sg.group_id
+                     where sg.scope_id = d.recorded_scope_id and gm.person_id = p.id
+                  )
+         )
+     and not exists (
+           select 1 from direct
+            where not exists (
+                    select 1 from public.scope_groups sg join public.group_members gm on gm.group_id = sg.group_id
+                     where sg.scope_id = direct.sc and gm.person_id = p.id
+                  )
+         )
+   order by p.person_handle
+$$;
 drop function witan_source_facts(text[], text[]);
 drop index version_events_version;
 drop function witan_predecessor_scope(text);

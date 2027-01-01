@@ -199,6 +199,29 @@ describe("the requirement over the stored snapshot, stewards and readiness", () 
       const admins = (await db().query<{ person_handle: string }>("select p.person_handle from persons p join users u on u.person_id = p.id where u.is_admin and u.status = 'active'")).rows.map((r) => r.person_handle).sort();
       expect(await qualifyingStewards(db(), toFin, e.w.scopes.org)).toEqual(admins);
     });
+    it("with a request among the sources, the place that a direct source was hidden in or deleted from counts too (REQ-SEC-036, 037)", async () => {
+      const id = await pending(e.w.scopes.org, "org");
+      await open(id, e.w.scopes.org, [e.w.scopes.fin]);
+      await db().query("insert into scope_stewards (scope_id, person_id) values ($1, $2)", [e.w.scopes.fin, await personId(e.w.carol)]);
+      // Read in Finance, and now in People, where carol is no member.
+      const s = await e.put({ scope: e.w.scopes.other, kind: "group", writer: e.w.alice, title: "S", content: "s" });
+      await e.source(id, s, "observed", e.w.scopes.fin);
+      const as = async (status: string) => {
+        await db().query("update item_versions set status = $2 where id = $1", [s, status]);
+        return qualifyingStewards(db(), id, e.w.scopes.fin);
+      };
+      expect(await as("withheld")).toEqual([e.w.carol]);
+      const request = await e.put({ scope: e.w.scopes.fin, kind: "group", writer: e.w.alice, title: "R", content: "r" });
+      await e.source(id, request, "request", e.w.scopes.fin);
+      expect(await as("published")).toEqual([e.w.carol]);
+      expect(await as("withheld")).toEqual([]);
+      await db().query(
+        `update item_versions set status = 'erased', body = null, trust_level = null, agent_written = null, agent_client_id = null, agent_level = null, agent_name = null, version_number = null,
+                supersedes = null, approver_handle = null, erased_at = now(), erase_action_id = 'act_x' where id = $1`,
+        [s],
+      );
+      expect(await qualifyingStewards(db(), id, e.w.scopes.fin)).toEqual([]);
+    });
     it("a void requirement does not count against a steward", async () => {
       const id = await pending(e.w.scopes.org, "org");
       await open(id, e.w.scopes.org, [e.w.scopes.fin, e.w.scopes.other]);
