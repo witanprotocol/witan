@@ -144,6 +144,12 @@ const COMPOSE_DEFAULTS = { POSTGRES_PASSWORD: "witan-local-dev", WITAN_APP_DB_PA
 /** A host name of this computer only: what a browser elsewhere reads as its own machine. */
 export const isLoopbackHostname = (host: string): boolean => host === "localhost" || host === "[::1]" || /^127(\.\d{1,3}){3}$/.test(host);
 
+/** REQ-CRYPT-080: the address is `https`, or plain `http` for this computer only; no other scheme. The message gives no value of the setting. */
+function refuseUnprotectedAddress(publicBaseUrl: URL): void {
+  if (publicBaseUrl.protocol === "https:" || (publicBaseUrl.protocol === "http:" && isLoopbackHostname(publicBaseUrl.hostname))) return;
+  throw new Error("WITAN_PUBLIC_BASE_URL must be an https address, for example https://brain.example.com, or, for a trial on this computer only, an http one such as http://localhost:3000");
+}
+
 function refuseComposeDefaults(publicBaseUrl: URL, v: { DATABASE_URL: string; WITAN_KEYRING_DATABASE_URL: string; WITAN_APP_DB_PASSWORD: string | undefined; WITAN_INDEXER_DB_PASSWORD: string | undefined }): void {
   const host = publicBaseUrl.hostname;
   if (isLoopbackHostname(host)) return;
@@ -165,6 +171,7 @@ function refuseComposeDefaults(publicBaseUrl: URL, v: { DATABASE_URL: string; WI
 
 export function loadConfig(env: NodeJS.ProcessEnv): Config {
   const publicBaseUrl = new URL(required(env, "WITAN_PUBLIC_BASE_URL"));
+  refuseUnprotectedAddress(publicBaseUrl);
   const databaseUrl = required(env, "DATABASE_URL");
   const keyringDatabaseUrl = required(env, "WITAN_KEYRING_DATABASE_URL");
   const kekFile = env["WITAN_KEK_FILE"] || "/run/secrets/witan_kek";

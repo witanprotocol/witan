@@ -2,9 +2,11 @@
 // Copyright 2026 The Witan Authors
 import { execFileSync, spawn } from "node:child_process";
 import { cpSync, mkdirSync, rmSync, symlinkSync } from "node:fs";
+import { subscribe, unsubscribe } from "node:diagnostics_channel";
 import { connect, createServer as createNetServer } from "node:net";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import type { FastifyInstance } from "fastify";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { settleAlerts } from "../src/alerts/raise.js";
@@ -88,6 +90,33 @@ describe("createServer startup", () => {
     expect(two.toolLimiter.take(who, ["brain_get"])).toBeGreaterThan(0);
     await two.app.close();
     await two.pool.end();
+  });
+
+  it("on a local http address: says at startup which host it answers, and refuses every route but the health check for another one (REQ-CRYPT-080)", async () => {
+    // Collected from the moment the app is made, so a route registered before the check of the host is in the list too.
+    const routes: { method: string; url: string }[] = [];
+    const collect = (message: unknown): void => {
+      (message as { fastify: FastifyInstance }).fastify.addHook("onRoute", (r) => {
+        for (const method of [r.method].flat()) routes.push({ method, url: r.url });
+      });
+    };
+    subscribe("fastify.initialization", collect);
+    const lines: string[] = [];
+    const srv = await createServer(env(container.getConnectionUri()), new OffsetClock(), { log: (m) => lines.push(m) }).finally(() => unsubscribe("fastify.initialization", collect));
+    try {
+      await srv.app.ready();
+      expect(lines.filter((l) => l.includes("WITAN_PUBLIC_BASE_URL") && l.includes("localhost:3000"))).toHaveLength(1);
+      for (const known of ["GET /signin", "POST /mcp", "GET /admin", "POST /setup-account", "GET /healthz"]) expect(routes.map((r) => `${r.method} ${r.url}`)).toContain(known);
+      const answered: string[] = [];
+      for (const { method, url } of routes) {
+        const res = await srv.app.inject({ method: method as "GET", url, headers: { host: "brain.example" } });
+        if (res.statusCode !== 403 || (method !== "HEAD" && !res.body.includes("host_not_allowed"))) answered.push(`${method} ${url}`);
+      }
+      expect(answered.sort()).toEqual(["GET /healthz", "HEAD /healthz"]);
+    } finally {
+      await srv.app.close();
+      await srv.pool.end();
+    }
   });
 
   it("warns at startup when no trusted proxy is set, and says nothing when one is (fix round 1, item 10, Sol 1)", async () => {

@@ -4,6 +4,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { StartedPostgreSqlContainer } from "@testcontainers/postgresql";
 import type { Pool } from "pg";
 import { loadConfig, type Config } from "../src/config.js";
+import { issuerOf, resourceOf } from "../src/oauth/tokens.js";
 import { createPool } from "../src/db/pool.js";
 import { runMigrations } from "../src/db/migrate.js";
 import { buildApp } from "../src/http/app.js";
@@ -109,6 +110,53 @@ describe("loadConfig", () => {
       const env = { ...base, ...remote, DATABASE_URL: withPassword("postgres://x/y", "a-real-secret-1"), WITAN_APP_DB_PASSWORD: "another-secret-2" };
       expect(() => loadConfig(env)).not.toThrow();
     });
+  });
+
+  // REQ-CRYPT-080: plain HTTP is for this computer only. The URL parser normalises case, short forms of an address and the dot after one.
+  describe("a public base URL on plain http", () => {
+    it.each([
+      "https://brain.example.com",
+      "https://localhost:8443",
+      "https://192.168.1.10",
+      "https://localhost.example.com",
+      "http://localhost",
+      "http://localhost:3000",
+      "HTTP://LocalHost:3000",
+      "http://127.0.0.1:3000",
+      "http://127.255.0.9:3000",
+      "http://127.1:3000",
+      "http://127.0.0.1.:3000",
+      "http://[::1]:3000",
+      "http://[0:0:0:0:0:0:0:1]:3000",
+    ])("starts on %s", (url) => {
+      expect(() => loadConfig({ ...base, WITAN_PUBLIC_BASE_URL: url })).not.toThrow();
+    });
+
+    it.each([
+      "http://brain.example.com",
+      "HTTP://Brain.Example.com",
+      "http://192.168.1.10:3000",
+      "http://0.0.0.0:3000",
+      "http://128.0.0.1",
+      "http://witan:3000",
+      "http://localhost.:3000",
+      "http://localhost.example.com",
+      "http://127.0.0.1.example.com",
+      "http://localhost@brain.example.com",
+      "http://[::ffff:127.0.0.1]:3000",
+      // Every scheme but `https` and `http` on this computer.
+      "ftp://brain.example.com",
+      "wss://brain.example.com",
+      "htp://localhost:3000",
+    ])("does not start on %s, and names the setting and a right value", (url) => {
+      expect(() => loadConfig({ ...base, WITAN_PUBLIC_BASE_URL: url })).toThrow(/^WITAN_PUBLIC_BASE_URL .*https:\/\/brain\.example\.com.*http:\/\/localhost:3000/);
+    });
+  });
+
+  // compose.caddy.yaml writes the HTTPS port into the address when one is set, also 443.
+  it("leaves a written out default port out of the issuer and the resource", () => {
+    const cfg = loadConfig({ ...base, WITAN_PUBLIC_BASE_URL: "https://brain.example.com:443" });
+    expect([issuerOf(cfg), resourceOf(cfg)]).toEqual(["https://brain.example.com", "https://brain.example.com/mcp"]);
   });
 
   it("requires a public base URL and a database URL", () => {

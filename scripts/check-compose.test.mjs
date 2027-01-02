@@ -181,4 +181,12 @@ test("the default stack has no Caddy, no fixed subnet and no ports 80 or 443; th
     new RegExp(`WITAN_TRUSTED_PROXIES: \\$\\{WITAN_PROXY_ADDRESS:-${address.replaceAll(".", "\\.")}\\}\\$\\{WITAN_TRUSTED_PROXIES:\\+,\\$\\{WITAN_TRUSTED_PROXIES\\}\\}$`, "m"),
     "the trusted proxies are the address Caddy gets plus the operator's own list",
   );
+  // With no address set, the server takes the https address Caddy serves: a server on plain http would refuse every request that comes through Caddy.
+  assert.ok(
+    override.includes("\n      WITAN_PUBLIC_BASE_URL: ${WITAN_PUBLIC_BASE_URL:-https://${WITAN_HOSTNAME:-localhost}${WITAN_HTTPS_PORT:+:${WITAN_HTTPS_PORT}}}\n"),
+    "the server's address defaults to the one Caddy serves, and one the operator sets wins",
+  );
+  // A value in the example would win over that default for everybody who copies it.
+  const example = readFileSync(fileURLToPath(new URL("../deploy/compose/.env.example", import.meta.url)), "utf8");
+  assert.doesNotMatch(example, /^WITAN_PUBLIC_BASE_URL=/m);
 });

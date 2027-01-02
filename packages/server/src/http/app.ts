@@ -59,6 +59,7 @@ import { registerShellSource } from "../web/shell.js";
 import { defaultHashGate, registerSignin } from "../web/signin.js";
 import type { ToolDeps } from "../tools/shared.js";
 import { registerHealth } from "./health.js";
+import { requireOwnHost } from "./host.js";
 
 type AdminStep = (name: AdminStepName) => Promise<void> | void;
 type SetupStep = (name: "after_code_verified" | "in_locked_change") => Promise<void> | void;
@@ -129,6 +130,8 @@ export function buildApp(deps: AppDeps): FastifyInstance {
       log(`request ${req.method} ${route ?? "unmatched"} ${String(reply.statusCode)} ${String(ms)}ms`);
     });
   }
+  // Before every route and every other hook that reads the request: the one check of the host, for all of them.
+  requireOwnHost(app, deps.cfg.publicBaseUrl, deps.log);
   // A request that matches no route: the page of every other 404, with the same security headers, and nothing of the request (the framework's own answer
   // names the path it was asked for).
   app.setNotFoundHandler((_req, reply) => notFoundPage(reply));

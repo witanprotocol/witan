@@ -2,6 +2,7 @@
 // Copyright 2026 The Witan Authors
 import { createHash, randomBytes } from "node:crypto";
 import { connect } from "node:net";
+import { request } from "node:http";
 import pg from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { surviveLostConnections } from "../../src/db/lost-connection.js";
@@ -191,6 +192,17 @@ describe("200 searches at once on one server", () => {
   };
   const body = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "brain_search", arguments: { query: "paper forms" } } });
   const older = (bearer: string) => ({ "content-type": "application/json", accept: "application/json, text/event-stream", authorization: `Bearer ${bearer}` });
+  /** The public base URL's host, which a request over the real socket names (REQ-CRYPT-080). */
+  const own = "localhost:3000";
+  /** One POST to `/mcp` on the listening server, answered with its body. `fetch` drops a `host` header, so this goes through `node:http`. */
+  const post = (url: string, headers: Record<string, string>, signal?: AbortSignal): Promise<string> =>
+    new Promise((resolve, reject) => {
+      const req = request(`${url}/mcp`, { method: "POST", headers: { ...headers, host: own }, agent: false, ...(signal ? { signal } : {}) }, (res) => {
+        let text = "";
+        res.setEncoding("utf8").on("data", (d: string) => (text += d)).on("end", () => resolve(text)).on("error", reject);
+      });
+      req.on("error", reject).end(body);
+    });
 
   it("a request without an answer, one that cannot be served and a client that hangs up give their place back", async () => {
     const searches = new SearchQueue();
@@ -200,7 +212,7 @@ describe("200 searches at once on one server", () => {
     try {
       const url = await h.app.listen({ port: 0, host: "127.0.0.1" });
       const client = new AbortController();
-      const answer = fetch(`${url}/mcp`, { method: "POST", headers, body, signal: client.signal }).then((r) => r.text());
+      const answer = post(url, headers, client.signal);
       await search.arrivals(1);
       const gone = expect(answer).rejects.toThrow();
       client.abort();
@@ -239,7 +251,7 @@ describe("200 searches at once on one server", () => {
     const h = await e.http(LIMITS, { searches: new SearchQueue(), readStep: search.wait });
     const url = await h.app.listen({ port: 0, host: "127.0.0.1" });
     const headers = older(h.bearer(e.w.bob));
-    const calls = Array.from({ length: SEARCHES_AT_ONCE + 3 }, () => fetch(`${url}/mcp`, { method: "POST", headers, body }).then((r) => r.text()));
+    const calls = Array.from({ length: SEARCHES_AT_ONCE + 3 }, () => post(url, headers));
     let closed: Promise<unknown> | undefined;
     try {
       await search.arrivals(SEARCHES_AT_ONCE);
@@ -269,7 +281,7 @@ describe("200 searches at once on one server", () => {
     const url = new URL(await h.app.listen({ port: 0, host: "127.0.0.1" }));
     const client = connect(Number(url.port), url.hostname).pause();
     try {
-      const headers = Object.entries({ host: url.host, "content-length": String(Buffer.byteLength(calls)), ...older(h.bearer(e.w.bob)) });
+      const headers = Object.entries({ host: own, "content-length": String(Buffer.byteLength(calls)), ...older(h.bearer(e.w.bob)) });
       client.write(`POST /mcp HTTP/1.1\r\n${headers.map(([k, v]) => `${k}: ${v}\r\n`).join("")}\r\n${calls}`.repeat(6));
       await expect.poll(() => waits.length, { timeout: 15_000 }).toBe(6);
       await new Promise((r) => real(r, 1000));

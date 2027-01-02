@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
-// Driver for scripts/check-no-egress.sh, run inside a container on the check's own network (the seam build of the server is not reachable from outside it).
+// Driver for scripts/check-no-egress.sh, run inside a container in the server's own network namespace (the seam build of the server is not reachable from outside it).
 // Usage: node egress-drive.mjs <seed|write|search|rebuild> <base URL> <hook token> <canary>
 //   seed   seeds one user through the test seam (a person who can sign in).
 //   write  signs that person in through the real OAuth flow and calls brain_remember with a note containing the canary.
@@ -57,7 +57,7 @@ if (mode === "seed") {
 
 // After Postgres was away, the server can answer 503 for some seconds more, until it has read its token signing keys again. So in the mode `rebuild` only, and
 // on status 503 only, the whole sign-in is tried again (a 503 from /token has used up the code), for at most 20 seconds, with one line of output for each try.
-// The driver runs outside the captured container, so this hides no traffic. Remove the retry when #248 is fixed.
+// The driver shares the captured network namespace, so the capture holds its traffic too and this hides none. Remove the retry when #248 is fixed.
 class Unavailable extends Error {}
 const up = (res, what) => {
   if (mode === "rebuild" && res.status === 503) throw new Unavailable(`${what} answered 503`);
