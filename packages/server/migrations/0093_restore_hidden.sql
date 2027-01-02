@@ -89,7 +89,101 @@ $$;
 revoke all on function witan_restore_may_answer(text, text) from public;
 grant execute on function witan_restore_may_answer(text, text) to witan_app;
 
+-- How a hidden version comes back (REQ-SEC-053), by its number in its note and place: as an `older` version when a later one is published there, else as the `current` one,
+-- which `replaces` an earlier one that is published.
+create function witan_restore_plan(vid text) returns table (outcome text, replaces text) language sql stable security definer set search_path = pg_catalog, pg_temp as $$
+  select case when p.id is null then 'current' when p.version_number > h.version_number then 'older' else 'replaces' end,
+         case when p.version_number > h.version_number then null else p.id end
+    from public.item_versions h
+    left join public.item_versions p on p.item_id = h.item_id and p.scope_id = h.scope_id and p.status = 'published' and p.id <> h.id
+   where h.id = vid and h.status = 'withheld'
+$$;
+revoke all on function witan_restore_plan(text) from public;
+-- What its steward is told of that.
+create function witan_restore_outcome(vid text) returns text language sql stable security definer set search_path = pg_catalog, pg_temp as $$
+  select r.outcome from public.witan_restore_plan(vid) r where public.witan_stewards_shared(vid, array['withheld'])
+$$;
+revoke all on function witan_restore_outcome(text) from public;
+grant execute on function witan_restore_outcome(text) to witan_app;
+
+-- Holds what decides about a restore, after the hidden version itself: the counter of its note, so that no other version of the note is published or comes back meanwhile, and
+-- in ascending ID the version that is published and every source that the version names, those of its chain too. Not the writer's own private ones, which nobody is asked for.
+create function witan_restore_hold(vid text) returns void language plpgsql volatile security definer set search_path = pg_catalog, pg_temp as $$
+declare
+  h record;
+  x record;
+begin
+  select v.item_id, v.scope_id, v.writer_handle into h from public.item_versions v where v.id = vid;
+  perform 1 from public.item_numbers n where n.item_id = h.item_id and n.scope_id = h.scope_id for update;
+  for x in
+    select i.id, bool_or(i.current) as current from (
+      select v.id, true as current from public.item_versions v where v.item_id = h.item_id and v.scope_id = h.scope_id and v.status = 'published'
+      union all
+      select v.id, false from public.version_sources s join public.item_versions v on v.id = s.source_version_id
+       where s.version_id = vid and not (v.scope_kind = 'private' and v.writer_handle = h.writer_handle)
+    ) i group by i.id order by i.id
+  loop
+    if x.current then
+      perform 1 from public.item_versions v where v.id = x.id for update;
+    else
+      perform 1 from public.item_versions v where v.id = x.id for share;
+    end if;
+  end loop;
+end
+$$;
+revoke all on function witan_restore_hold(text) from public;
+
+-- Locks a hidden version for a steward of its scope. No row when the caller may not, for whatever reason.
+create function witan_restore_lock(vid text) returns table (id text, org_id text, scope_id text, scope_kind text, status text, writer_handle text, target_scope_id text, dek_id text)
+  language plpgsql volatile security definer set search_path = pg_catalog, pg_temp as $$
+begin
+  perform 1 from public.item_versions v where v.id = vid and v.scope_kind <> 'private' for update;
+  if not public.witan_stewards_shared(vid, array['withheld']) then
+    return;
+  end if;
+  perform public.witan_restore_hold(vid);
+  return query select v.id, v.org_id, v.scope_id, v.scope_kind, v.status, v.writer_handle, v.target_scope_id, v.dek_id from public.item_versions v where v.id = vid;
+end
+$$;
+revoke all on function witan_restore_lock(text) from public;
+grant execute on function witan_restore_lock(text) to witan_app;
+
+-- Brings it back, with its row of the search index when people can find it again, and gives the state it has now. The caller holds the locks above and has found that nobody
+-- else has to agree. Later checks of the notes that are built on it go by the number of its event (REQ-SEC-059), so the event is there whatever the version becomes.
+create function witan_restore_apply(vid text, at timestamptz, words tsvector, vec text) returns text language plpgsql volatile security definer set search_path = pg_catalog, pg_temp as $$
+declare
+  actor text := current_setting('witan.person', true);
+  via text := 'admin';
+  plan record;
+begin
+  if coalesce(actor, '') = '' or not public.witan_stewards_shared(vid, array['withheld']) then
+    raise exception 'restore: the caller may not bring this version back' using errcode = '42501';
+  end if;
+  select * into plan from public.witan_restore_plan(vid);
+  if plan.replaces is not null then
+    update public.item_versions v set status = 'superseded', superseded_at = at where v.id = plan.replaces;
+    delete from search.entries where version_id = plan.replaces;
+    insert into public.version_events (version_id, event, actor_handle, at, channel) values (plan.replaces, 'supersede', actor, at, via);
+  end if;
+  if plan.outcome = 'older' then
+    update public.item_versions v set status = 'superseded', superseded_at = coalesce(v.superseded_at, at) where v.id = vid;
+  else
+    update public.item_versions v set status = 'published', superseded_at = null where v.id = vid;
+    insert into search.entries (version_id, tsv, embedding) values (vid, words, vec::public.vector);
+  end if;
+  insert into public.version_events (version_id, event, actor_handle, at, channel) values (vid, 'restore', actor, at, via);
+  return case when plan.outcome = 'older' then 'superseded' else 'published' end;
+end
+$$;
+revoke all on function witan_restore_apply(text, timestamptz, tsvector, text) from public;
+grant execute on function witan_restore_apply(text, timestamptz, tsvector, text) to witan_app;
+
 -- Down Migration
+drop function witan_restore_apply(text, timestamptz, tsvector, text);
+drop function witan_restore_lock(text);
+drop function witan_restore_hold(text);
+drop function witan_restore_outcome(text);
+drop function witan_restore_plan(text);
 drop function witan_restore_may_answer(text, text);
 drop function witan_restore_qualifying(text, text[]);
 drop function witan_place_stewards(text);

@@ -89,6 +89,9 @@ export const actions = {
   /** The writer erases a version in their private scope (T7). The versions of others that go back because of it have records of their own. */
   versionDelete: (i: Acting & { deleted: string; scope: string }): AuditEntry =>
     built({ ...idOf(i), action: "version.delete", actor: i.actor, refs: [ref("version", "deleted", i.deleted), ref("scope", "", i.scope)] }),
+  /** A hidden version comes back to its scope (REQ-SEC-053). `status` is what it is now. */
+  versionRestore: (i: Acting & { restored: string; scope: string; status: "published" | "superseded" }): AuditEntry =>
+    built({ ...idOf(i), action: "version.restore", actor: i.actor, refs: [ref("version", "restored", i.restored), ref("scope", "", i.scope)], attrs: { status: i.status } }),
   versionReject: (i: Acting & { returned: string; targetScope: string }): AuditEntry =>
     built({ ...idOf(i), action: "version.reject", actor: i.actor, refs: [ref("version", "returned", i.returned), ref("scope", "target", i.targetScope)] }),
   /** The rejection of a declassification by a source steward: names the source scope, never the target (REQ-AUD-071). */

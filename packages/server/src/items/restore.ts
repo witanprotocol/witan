@@ -1,9 +1,24 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
-// Bringing back a hidden version (REQ-SEC-053, 059, 082).
+// Bringing back a hidden version (REQ-SEC-053, 059, 082). Its text was opened and its search vector made before the transaction, which takes the locks, decides everything again on
+// the locked rows and holds the whole change: the version, the one it replaces, both histories, the search index and the audit record. Its key and its number do not change.
 import type { Pool, PoolClient } from "pg";
+import { actions, pageActor, withAuditRetries, type Audit, type AppendedHead } from "../audit/index.js";
+import type { PageSession } from "../auth/sessions.js";
+import { rlsSettingsOf, showWithheld, type ContextDeps } from "../authz/context.js";
+import { checkWithheldForPage, establishPageContext, userMay, type PageCtx } from "../authz/page.js";
+import { createPdp } from "../authz/pdp.js";
+import type { PagePermit } from "../authz/permit.js";
+import type { Clock } from "../clock.js";
+import { stewardScopesOf } from "../directory/stewards.js";
+import type { Embedder } from "../search/embedder.js";
+import { tsvParams, tsvSql, vectorLiteral } from "../search/projection.js";
+import { windowOpen } from "./approve.js";
 import { removedSourceWalk, sourceFacts, storedSnapshot } from "./declass.js";
 import { storedListedScopes } from "./listed.js";
+import { retryOnDeadlock, sealedRow, type LockedRow } from "./reject.js";
+import { indexTextOf, type ItemBody } from "./sealing.js";
+import { transitionVersion, type TransitionDeps } from "./transition.js";
 
 type Db = Pick<Pool | PoolClient, "query">;
 
@@ -52,4 +67,125 @@ export async function mayAgree(db: Db, check: RestoreCheck, place: string): Prom
   if (!check.known || !check.asks.includes(place)) return [];
   const { rows } = await db.query<{ h: string }>("select witan_restore_qualifying as h from witan_restore_qualifying($1, $2::text[])", [place, check.counted]);
   return rows.map((r) => r.h);
+}
+
+/** How it comes back: as the current version, as one that `replaces` the version people see now, or as an `older` one. */
+export type RestoreOutcome = "current" | "replaces" | "older";
+
+/** Null when the person of the connection does not steward its scope, or it is not hidden. */
+export async function restoreOutcome(db: Db, versionId: string): Promise<RestoreOutcome | null> {
+  return (await db.query<{ o: RestoreOutcome | null }>("select witan_restore_outcome($1) as o", [versionId])).rows[0]?.o ?? null;
+}
+
+/** `keys` and `ring` are only handed to the transition. */
+export interface RestoreDeps extends Pick<TransitionDeps, "keys" | "ring"> {
+  context: ContextDeps;
+  /** Opens permitted versions on a page's connection (`web/page-open.ts`). `later` is for after the page gave its connection back. */
+  open: (ctx: PageCtx, permits: readonly PagePermit[]) => Promise<{ bodies: Map<string, ItemBody>; later: () => Promise<void> }>;
+  embedder: Embedder;
+  transition: Pick<TransitionDeps, "pool" | "bounds" | "step" | "monotonicMs" | "report">;
+  clock: Clock;
+  audit: Pick<Audit, "beginFloor" | "append" | "afterCommit" | "newActionId">;
+}
+
+/** The row of the search index, ready to be stored. */
+interface IndexRow {
+  words: ReturnType<typeof tsvParams>;
+  vector: string;
+}
+
+/**
+ * Opens the hidden version that `permitOf` allows and makes its index row, before anything is locked. The connection is given back before the vector is made. Every press and
+ * every answer comes through here, also when the version will not come back: a failure or a longer wait must not tell that an answer was the last one.
+ */
+async function prepare<P extends { permit: PagePermit }>(deps: RestoreDeps, session: PageSession, permitOf: (ctx: PageCtx) => Promise<P | null>): Promise<{ caller: PageCtx; found: P; index: IndexRow } | "stale" | "damaged"> {
+  const caller = await establishPageContext(deps.context, session.handle, session.id);
+  let found: P | null;
+  let body: ItemBody | undefined;
+  let later = async (): Promise<void> => undefined;
+  try {
+    found = await permitOf(caller);
+    if (!found) return "stale";
+    const opened = await deps.open(caller, [found.permit]);
+    later = opened.later;
+    body = opened.bodies.get(found.permit.id);
+  } finally {
+    await caller.abort();
+    await later();
+  }
+  if (!body) return "damaged";
+  const text = indexTextOf(body);
+  const vector = (await deps.embedder.embed([text]))[0];
+  if (!vector) throw new Error("the embedder returned no vector");
+  return { caller, found, index: { words: tsvParams(text), vector: vectorLiteral(vector) } };
+}
+
+/** Brings the version back on this transaction. Only after every check. */
+async function apply(tx: PoolClient, versionId: string, at: Date, index: IndexRow): Promise<"published" | "superseded"> {
+  const { rows } = await tx.query<{ now: "published" | "superseded" }>(`select witan_restore_apply($1, $2, ${tsvSql("$3::text", "$4::text", "$5::text")}, $6) as now`, [versionId, at, ...index.words, index.vector]);
+  return (rows[0] as { now: "published" | "superseded" }).now;
+}
+
+export interface BringBackInput {
+  versionId: string;
+  /** What the page said about how it comes back. The steward is asked again when that is another way by now. */
+  seen: RestoreOutcome;
+  session: PageSession;
+}
+
+/**
+ * `sent`: somebody else has to agree, and the version stays hidden. Nothing changed when it is `refused`. `stale` is for the page of a random reference: the person may not act on
+ * it, or it is not hidden any more. `damaged`: its text does not open, so it cannot come back.
+ */
+export type BringBackResult = { kind: "back" } | { kind: "sent" } | { kind: "refused"; why: "stale" | "not_fresh" | "changed" | "damaged" };
+
+/** A steward of its scope asks for a hidden version back (REQ-SEC-053). */
+export async function bringBack(deps: RestoreDeps, input: BringBackInput): Promise<BringBackResult> {
+  const ready = await prepare(deps, input.session, async (ctx) => {
+    const permit = await checkWithheldForPage(ctx, input.versionId);
+    return permit && { permit };
+  });
+  if (typeof ready === "string") return { kind: "refused", why: ready };
+  return retryOnDeadlock(() => withAuditRetries(() => press(deps, input, ready.caller, ready.index)));
+}
+
+async function press(deps: RestoreDeps, input: BringBackInput, caller: PageCtx, index: IndexRow): Promise<BringBackResult> {
+  const { session, versionId } = input;
+  const person = session.handle;
+  const floorRead = await deps.audit.beginFloor();
+  let head: AppendedHead | undefined;
+  let why: "stale" | "not_fresh" | "changed" = "stale";
+  let sent = false;
+  const result = await transitionVersion(
+    { keys: deps.keys, ring: deps.ring, ...deps.transition },
+    {
+      versionId,
+      rewrap: false,
+      settings: rlsSettingsOf({ person, ownScope: caller.privateScopeId, readScopes: [], privateReadable: false, stewardScopes: await stewardScopesOf(deps.transition.pool, person, caller.org) }),
+      lockAndLoad: async (tx) => {
+        const r = (await tx.query<LockedRow>("select * from witan_restore_lock($1)", [versionId])).rows[0];
+        return r ? sealedRow(r) : null;
+      },
+      decide: async (tx, row) => {
+        // The steward of this moment, and only then the row.
+        const now = { ...caller, pdp: createPdp({ db: tx, directory: deps.context.directory, orgId: caller.org }) };
+        if (row.orgId !== caller.org || !(await userMay(now, row, "withheld_manage"))) return null;
+        if (!(await windowOpen(tx, session.id, deps.clock.now()))) return (why = "not_fresh"), null;
+        if ((await restoreOutcome(tx, versionId)) !== input.seen) return (why = "changed"), null;
+        await showWithheld(tx, [versionId]);
+        const check = await restoreCheck(tx, versionId);
+        sent = !check.known || check.asks.length > 0;
+        return sent ? null : row;
+      },
+      apply: async (tx, row) => {
+        const status = await apply(tx, versionId, deps.clock.now(), index);
+        // The last statement on the client (the interface refuses any other after it, but the commit).
+        head = await deps.audit.append(tx, floorRead, actions.versionRestore({ actor: pageActor(session), restored: versionId, scope: row.scopeId, status }));
+      },
+    },
+  );
+  if (sent) return { kind: "sent" };
+  if (result.kind === "stale" || !head) return { kind: "refused", why };
+  await deps.audit.afterCommit(head);
+  return { kind: "back" };
 }
