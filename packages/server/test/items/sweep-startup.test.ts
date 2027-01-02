@@ -2,6 +2,7 @@
 // Copyright 2026 The Witan Authors
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { surviveLostConnections } from "../../src/db/lost-connection.js";
 import { createServer } from "../../src/bootstrap.js";
 import { OffsetClock } from "../../src/clock.js";
 import { readLogStartup } from "../../src/items/read-log.js";
@@ -37,6 +38,7 @@ describe("the stale-wrap sweep and the write pause", () => {
       k = await startKeyed();
       w = await makeWorld(k.db.pool);
       kr = new pg.Pool({ connectionString: k.db.cfg.keyringDatabaseUrl, max: 2 });
+      surviveLostConnections(kr);
     });
     afterAll(async () => {
       await kr.end().catch(() => undefined);

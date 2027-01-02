@@ -7,7 +7,7 @@
 // (passkey-signin.ts, slice 2d).
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { RECOVERY_CODE } from "../accounts.js";
-import { grep } from "../grep.js";
+import { grep, withoutRandom } from "../grep.js";
 import { totpAt, base32Encode } from "../totp.js";
 import { CONTRACT, type Browser, type Pg } from "../pages.js";
 import { otpauthUris, parseOtpauth } from "../totp.js";
@@ -428,7 +428,7 @@ export function accountSecurityCases(w: World): void {
         expect(r === undefined || r.status >= 400 || !/otpauth:/.test(r.html), `the admin page action ${f.action} binds nothing for carol`).toBe(true);
       }
       const bind = await start(dave, { username: "carol", account: "carol", user: "carol" });
-      expect(bind.html, "dave's own binding names dave's account only").not.toContain("carol");
+      expect(withoutRandom(bind.html), "dave's own binding names dave's account only").not.toContain("carol");
     });
 
     // ---- TC-AUTH-044 (a) to (c): the admin reset (REQ-SEC-076 items 3 to 5, 048, 016, 077 item 4, 027) ---------------------------------------------------------

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
+import { surviveLostConnections } from "../../src/db/lost-connection.js";
 import { settleAllAlerts } from "../../src/alerts/raise.js";
 import { spawn } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
@@ -32,6 +33,7 @@ describe("version transitions are safe against wrap loss", () => {
     w = await makeWorld(k.db.pool);
     ring = createKeyringStore(runtimeConfig(k.db.cfg));
     kr = new pg.Pool({ connectionString: k.db.cfg.keyringDatabaseUrl, max: 2 });
+    surviveLostConnections(kr);
     pool = createTransitionPool(k.db.cfg);
   });
   afterAll(async () => {
