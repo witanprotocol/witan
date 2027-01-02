@@ -3,7 +3,7 @@
 import { createHash } from "node:crypto";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { ID_PREFIXES, mintId } from "../../src/ids.js";
-import { formFields, startApprovalEnv, type ApprovalEnv } from "../helpers/approval.js";
+import { formFields, overtakeReads, startApprovalEnv, type ApprovalEnv } from "../helpers/approval.js";
 import { addAgent, addGrant } from "../helpers/authz.js";
 import type { Browser } from "../helpers/factors.js";
 
@@ -329,6 +329,61 @@ describe("the delete page", () => {
     expect(page.body).toContain("It cannot be shown now. Tell the person who runs Witan.");
     expect(page.body).not.toContain("Delete for good");
     expect(await status(v)).toBe("published");
+  });
+
+  it("a change that overtakes the page is met with one more try, on a connection of its own, and nothing of the first is recorded; a second change ends it", async () => {
+    const v = await shared("Root");
+    const path = await link(v);
+    const carol = await a.browserFor(w().carol);
+    const touch = () => pool().query(`begin; select 1 from item_versions where id = '${v}' for update; update item_versions set status = status where id = '${v}'; commit`);
+    const end = async () => {
+      await touch();
+      await pool().query("update page_sessions set revoked_at = now() where person_id = (select id from persons where person_handle = $1)", [w().carol]);
+    };
+    const page = (await read(carol, path)).body;
+    const old = page.replace(/name="seen" value="[0-9a-f]{64}"/, `name="seen" value="${"0".repeat(64)}"`);
+    const open = () => carol.req("GET", path);
+    const confirm = () => press(carol, path, old); // of a page that says something else: nothing is deleted, and the page comes again
+    const app = a.e.k.db.app;
+    const { context } = a.tools;
+    for (const [send, ok, before] of [[open, 200, 0], [confirm, 409, 1]] as const) {
+      for (const [change, times, answer, recorded] of [[touch, 1, ok, 1], [touch, 2, 503, 0], [end, 1, 302, 0]] as const) {
+        await pool().query("delete from readlog.entries");
+        const held: number[] = [];
+        context.wrapPdp = (pdp) => ({ ...pdp, health: async () => (held.push(app.totalCount - app.idleCount), pdp.health()) });
+        const o = overtakeReads(change, times);
+        try {
+          const res = await send();
+          const at = `${res.statusCode} after ${times}`;
+          expect([res.statusCode, res.body.includes("Words of Root"), await reads(w().carol)], at).toEqual([answer, recorded === 1, recorded]);
+          expect(held, at).toEqual(Array.from({ length: before + (change === end ? 1 : 2) }, () => 1));
+        } finally {
+          o.restore();
+          delete context.wrapPdp;
+          await pool().query("update page_sessions set revoked_at = null where person_id = (select id from persons where person_handle = $1)", [w().carol]);
+        }
+      }
+    }
+    expect(await status(v)).toBe("published");
+    expect((await press(carol, path, page)).statusCode, "the link still works").toBe(200);
+  });
+
+  it("as many confirms at once as the server has connections are all answered", async () => {
+    const path = await link(await shared("Root"));
+    const carol = await a.browserFor(w().carol);
+    const old = (await read(carol, path)).body.replace(/name="seen" value="[0-9a-f]{64}"/, `name="seen" value="${"0".repeat(64)}"`);
+    const size = a.e.k.db.app.options.max ?? 10;
+    const { context } = a.tools;
+    let holding = 0;
+    let full!: () => void;
+    const all = new Promise<void>((r) => (full = r));
+    context.wrapPdp = (pdp) => ({ ...pdp, health: async () => (++holding === size && full(), await all, pdp.health()) });
+    try {
+      const answers = await Promise.all(Array.from({ length: size + 2 }, () => press(carol, path, old)));
+      expect(answers.map((r) => r.statusCode)).toEqual(answers.map(() => 409));
+    } finally {
+      delete context.wrapPdp;
+    }
   });
 
   it("a delete that fails says to open the link again, whatever the cause, and one whose last step is left says that Witan goes on", async () => {

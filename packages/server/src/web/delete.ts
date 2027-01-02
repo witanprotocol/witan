@@ -8,6 +8,7 @@
 // link up. The page never says how many notes the steward cannot see: a line that is always there says that they are hidden too (REQ-SEC-040).
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { requireFresh } from "../accounts/fresh.js";
+import type { OpenOutcome } from "../accounts/store.js";
 import { SESSION_COOKIE, type PageSession } from "../auth/sessions.js";
 import { ContextRejected, failureClass } from "../authz/context.js";
 import { checkDeleteForPage, checkPredecessorForPage, commitPageReads, establishPageContext, type PageCtx } from "../authz/page.js";
@@ -18,6 +19,7 @@ import { openScopeNames, type ItemBody } from "../items/sealing.js";
 import { loadVersionMeta, type VersionMeta } from "../items/store.js";
 import { affectedBy, deleteLinkHash, eraseSharedVersion, mayDeleteThrough, type Affected } from "../items/withhold.js";
 import { agentRowHtml, LEVELS, TRUST, warningFor, worseLevel, writerFacts, type ApprovalDeps } from "./approval.js";
+import { overtaken } from "../tools/shared.js";
 import { html, markerNote, showText, titleHtml, written, type Html } from "./html.js";
 import { forbiddenPage, notOpenedPage, page, sendHtml, steppedLine } from "./layout.js";
 import { isBackground, isPreload } from "./opened-by.js";
@@ -115,7 +117,10 @@ export function registerDeletePage(app: FastifyInstance, deps: ApprovalDeps): vo
     return permit && { ref, permit, agentId: row.agent_client_id };
   }
 
-  async function show(reply: FastifyReply, session: PageSession, linkRef: string, notice: Html): Promise<FastifyReply> {
+  const toSignin = (req: FastifyRequest, reply: FastifyReply): FastifyReply => reply.code(302).header("location", `/signin?return_to=${encodeURIComponent(req.url)}`).send();
+
+  /** It changes nothing but the record of what was read, and a try that is overtaken records nothing. So it is tried once more, also after a confirm that was refused. */
+  async function show(req: FastifyRequest, reply: FastifyReply, session: PageSession, linkRef: string, notice: Html, again = false): Promise<FastifyReply> {
     let ctx: PageCtx | undefined;
     let later = async (): Promise<void> => undefined;
     try {
@@ -126,20 +131,30 @@ export function registerDeletePage(app: FastifyInstance, deps: ApprovalDeps): vo
       later = opened.later;
       const body = opened.bodies.get(asked.ref.id);
       const meta = (await loadVersionMeta(ctx.client, [asked.ref.id]))[0];
-      const csrf = issueCsrf(reply);
-      let view: Html;
+      let view: (csrf: string) => Html;
       if (!body || !meta) {
-        view = html`<h1>This note cannot be deleted here</h1>\n<p class="error" role="alert">It cannot be shown now. Tell the person who runs Witan.</p>${BACK}`;
+        view = () => html`<h1>This note cannot be deleted here</h1>\n<p class="error" role="alert">It cannot be shown now. Tell the person who runs Witan.</p>${BACK}`;
         await ctx.abort();
       } else {
         const affected = await affectedBy(ctx.client, asked.ref.id);
-        view = html`${notice}${await noteView(ctx, { asked, meta, body, affected, csrf, linkRef })}`;
+        const facts = await noteFacts(ctx, asked, meta);
         // Recorded and committed before the first byte (REQ-SEC-070 item 5).
         await commitPageReads(ctx, [asked.ref], "content");
+        // It takes a connection of its own, so it waits until the page has given its connection back.
+        const writer = await deps.accounts.openRecord(meta.writerHandle as PersonHandle);
+        view = (csrf) => html`${notice}${noteView({ asked, meta, body, affected, facts, writer, csrf, linkRef })}`;
       }
-      return sendHtml(reply, notice === CHANGED ? 409 : 200, page(body && meta ? TITLES.ask : TITLES.damaged, view, { shell: await shellFor(reply, session.handle, undefined, csrf) }));
+      const csrf = issueCsrf(reply);
+      return sendHtml(reply, notice === CHANGED ? 409 : 200, page(body && meta ? TITLES.ask : TITLES.damaged, view(csrf), { shell: await shellFor(reply, session.handle, undefined, csrf) }));
     } catch (e) {
       if (e instanceof ContextRejected) return refusedPage(reply);
+      if (overtaken(e) && !again) {
+        await ctx?.abort().catch(() => undefined);
+        // The first try may have waited: the session is looked at again.
+        const now = await sessionOf(req).catch(() => undefined);
+        if (now === undefined) return failedPage(reply);
+        return now ? await show(req, reply, now, linkRef, notice, true) : toSignin(req, reply);
+      }
       deps.log?.(`delete page unavailable: ${failureClass(e)}`);
       return failedPage(reply);
     } finally {
@@ -148,15 +163,20 @@ export function registerDeletePage(app: FastifyInstance, deps: ApprovalDeps): vo
     }
   }
 
-  async function noteView(ctx: PageCtx, v: { asked: Asked; meta: VersionMeta; body: ItemBody; affected: Affected; csrf: string; linkRef: string }): Promise<Html> {
-    const { meta, body } = v;
+  /** What the page shows besides the body and the columns of the version, read on the page's own connection. */
+  async function noteFacts(ctx: PageCtx, asked: Asked, meta: VersionMeta) {
     const agents = new Map(
-      (await ctx.client.query<{ client_id: string; registration: string; status: string; reset_at: Date | null; client_name: string | null; redirect_hosts: string[]; level: string }>("select a.client_id, a.registration, a.status, a.reset_at, coalesce(a.client_name, c.client_name) as client_name, a.redirect_hosts, a.level from agents a left join oauth_clients c on c.client_id = a.client_id where a.client_id = any ($1)", [[meta.agentClientId, v.asked.agentId]])).rows.map((r) => [r.client_id, r]),
+      (await ctx.client.query<{ client_id: string; registration: string; status: string; reset_at: Date | null; client_name: string | null; redirect_hosts: string[]; level: string }>("select a.client_id, a.registration, a.status, a.reset_at, coalesce(a.client_name, c.client_name) as client_name, a.redirect_hosts, a.level from agents a left join oauth_clients c on c.client_id = a.client_id where a.client_id = any ($1)", [[meta.agentClientId, asked.agentId]])).rows.map((r) => [r.client_id, r]),
     );
-    const writer = await deps.accounts.openRecord(meta.writerHandle as PersonHandle);
     const names = await openScopeNames(tools.keys, ctx.client, [meta.scopeId]);
     const before = meta.supersedes !== null ? (await ctx.versionRefs([meta.supersedes]))[0] : undefined;
     const earlierStays = before !== undefined && before.scopeId === meta.scopeId && before.status === "superseded" && (await checkPredecessorForPage(ctx, before)) !== null;
+    return { agents, names, earlierStays };
+  }
+
+  function noteView(v: { asked: Asked; meta: VersionMeta; body: ItemBody; affected: Affected; facts: Awaited<ReturnType<typeof noteFacts>>; writer: OpenOutcome; csrf: string; linkRef: string }): Html {
+    const { meta, body, writer } = v;
+    const { agents, names, earlierStays } = v.facts;
     let markers = 0;
     const text = (s: string): Html => {
       const r = showText(s);
@@ -238,10 +258,10 @@ ${content}
     // Before the session and the link are looked at, so that it is the same for a link that works and one that does not. The link still opens afterwards.
     if (isPreload(req) || isBackground(req)) return notOpenedPage(reply);
     const session = await sessionOf(req);
-    if (!session) return reply.code(302).header("location", `/signin?return_to=${encodeURIComponent(req.url)}`).send();
+    if (!session) return toSignin(req, reply);
     const ref = (req.params as { ref: string }).ref;
     if (!isDeleteRef(ref)) return refusedPage(reply);
-    return show(reply, session, ref, inFocus(steppedLine(req.query, "Now choose Delete for good, or keep the note.")));
+    return show(req, reply, session, ref, inFocus(steppedLine(req.query, "Now choose Delete for good, or keep the note.")));
   });
 
   humanRoute(app, { method: "POST", path: "/confirm/:ref", session: "page" }, async (req, reply) => {
@@ -275,7 +295,7 @@ ${content}
       );
       if (out.kind === "erased") return donePage(reply, out.finished);
       if (out.why === "not_fresh") return toStepup();
-      return out.why === "changed" ? await show(reply, session, ref, CHANGED) : refusedPage(reply);
+      return out.why === "changed" ? await show(req, reply, session, ref, CHANGED) : refusedPage(reply);
     } catch (e) {
       if (e instanceof ContextRejected) return refusedPage(reply);
       deps.log?.(`delete confirm unavailable: ${failureClass(e)}`);

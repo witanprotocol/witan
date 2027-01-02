@@ -7,6 +7,7 @@ import type { PersonHandle } from "../../src/directory/types.js";
 import type { Browser } from "../helpers/factors.js";
 import { formFields, overtakeReads, startApprovalEnv, type ApprovalEnv } from "../helpers/approval.js";
 import { createTestAccount } from "../helpers/accounts.js";
+import { addGrant } from "../helpers/authz.js";
 import { CSRF_COOKIE } from "../../src/web/signin.js";
 
 const CSP = "default-src 'self'; script-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
@@ -532,10 +533,12 @@ describe("the approval page", () => {
       const base = await a.e.put({ scope: a.e.w.scopes.fin, kind: "group", writer: a.e.w.alice, title: "Base", content: "x" });
       await a.e.source(asked, base, "declared", a.e.w.scopes.fin);
       await a.e.cite(await a.e.put({ scope: a.e.w.scopes.fin, kind: "group", writer: a.e.w.alice, title: "User", content: "x" }), [base]);
+      await addGrant(pool(), "ag-all", { selector: "groups", actions: ["delete"], effect: "allow" });
+      const link = (await a.e.call("brain_delete", { item_id: base }, { person: a.e.w.carol, agent: "ag-all" })).structured.confirmation_url;
       const size = a.e.k.db.app.options.max ?? 10;
       const { context } = a.tools;
       try {
-        for (const url of ["/approvals", `/approvals/${id}`, "/declassifications", `/declassifications/${requirement}`, "/brain", `/brain/scopes/${a.e.w.scopes.fin}`, `/brain/notes/${base}`, `/brain/notes/${base}/used`, `/brain/notes/${id}`]) {
+        for (const url of ["/approvals", `/approvals/${id}`, "/declassifications", `/declassifications/${requirement}`, "/brain", `/brain/scopes/${a.e.w.scopes.fin}`, `/brain/notes/${base}`, `/brain/notes/${base}/used`, `/brain/notes/${id}`, new URL(String(link)).pathname]) {
           // Every page that has its connection waits here until the pool has none left.
           let holding = 0;
           let full!: () => void;
