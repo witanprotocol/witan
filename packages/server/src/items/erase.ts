@@ -11,7 +11,7 @@
 // touches. Nothing here opens a version: a damaged one can be erased as well.
 //
 // Which data key belongs to a version is never taken from the tombstone alone, which somebody with the item store can change: the version and its scope come from
-// audit records whose MAC is right, and the keyring checks the key against them (keyring migration 0014). When that fails no key is destroyed, an admin is told,
+// audit records whose MAC is right, and the keyring checks the key against them (keyring migration 0016). When that fails no key is destroyed, an admin is told,
 // and the action stays in progress and is tried again at every resume: the server cannot know which key is the right one (REQ-AUD-020 item 5).
 import type { Pool } from "pg";
 import { actions, advance, markInProgress, mcpActor, versionsDeletedBy, withAuditRetries, type AppendedHead, type Resumer } from "../audit/index.js";
@@ -137,9 +137,15 @@ export async function finishErase(deps: FinishDeps, actionId: string): Promise<v
   const unnamed = left.filter((v) => !recorded.has(v.id));
   // Checked for all of them before the first key goes.
   if (recorded.size === 0 || unnamed.length > 0) return refuse("the audit log does not name the version", unnamed.length > 0 ? unnamed.map((v) => v.dek_id) : [""]);
+  const kinds = new Map((await deps.pool.query<{ id: string; kind: string }>("select id, kind from scopes where id = any ($1::text[])", [[...recorded.values()]])).rows.map((s) => [s.id, s.kind]));
+  // Never taken for a private one: with no wrap left the keyring could not tell, and the erasure log would not say where the version was (REQ-CRYPT-132 item 1).
+  const unplaced = left.filter((v) => !kinds.has(recorded.get(v.id) as string));
+  if (unplaced.length > 0) return refuse("the scope of the version is not known", unplaced.map((v) => v.dek_id));
   const refused: string[] = [];
   for (const v of left) {
-    const done = await deps.ring.eraseDataKey({ versionId: v.id, dekId: v.dek_id, scopeId: recorded.get(v.id) as string, at: deps.clock.now(), actionId });
+    const scopeId = recorded.get(v.id) as string;
+    const goneFrom = kinds.get(scopeId) === "private" ? {} : { goneFrom: scopeId };
+    const done = await deps.ring.eraseDataKey({ versionId: v.id, dekId: v.dek_id, scopeId, ...goneFrom, at: deps.clock.now(), actionId });
     if (done) await deps.pool.query("select witan_erase_key_gone($1, $2)", [actionId, v.id]);
     else refused.push(v.dek_id);
   }
