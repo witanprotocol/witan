@@ -302,18 +302,21 @@ export function brainCases(w: World, harness: () => HarnessListener | undefined)
       expect((page as Pg).html, "without F1's title").not.toContain(canary("F1").title);
       await withdraw(w, "hana", b2);
 
-      // (d) The title of her own note, which draws on F1.
+      // (d) The title of her own note, which draws on F1. Her part is played by an account of its own: Mine then shows N alone. hana's holds B2 and notes of earlier
+      // cases, and the scopes those hold would hide a server that forgets what N draws on.
+      const reader = await S.person(["G-fin"]);
       await quiet();
-      expect((await getItem(w, "hana", "claude", f1)).isError).toBe(false);
-      const n = await write("hana");
+      expect((await getItem(w, reader, "claude", f1)).isError).toBe(false);
+      const n = await write(reader);
       expect((await sourcesOf(n)).observed, "control: N draws on F1").toContain(`${f1} ${fin}`);
       await quiet();
-      await further(await session("hana"), await S.follow(await session("hana"), "/brain/mine"), n.versionId);
-      const b3 = await write("hana", { target: "org" });
-      expect(await listedOf(b3), "(d) S-fin is in its listed scopes").toContain(fin);
+      await further(await session(reader), await S.follow(await session(reader), "/brain/mine"), n.versionId);
+      const b3 = await write(reader, { target: "org" });
+      expect(await listedOf(b3), "(d) S-fin is its one listed scope").toEqual([fin]);
       expect((await sourcesOf(b3)).all.filter((s) => s.startsWith(f1) || s.startsWith(n.versionId)), "(d) neither F1 nor N is a source").toEqual([]);
-      expect(await asks(b3), "(d) B3 waits for a steward of S-fin").toContain(fin);
-      await withdraw(w, "hana", b3);
+      expect(await asks(b3), "(d) B3 waits for a steward of S-fin, and for nobody else").toEqual([fin]);
+      expect(await requestPage(await session("carol"), b3), `(d) carol is offered the request (${lastDeclassLookup})`).toBeDefined();
+      await withdraw(w, reader, b3);
     });
     it("TC-LEAK-093 (g) a title seen before her own note is deleted still makes her next note wait, and one she did not see again does not", { timeout: 900_000 }, async () => {
       // REQ-SEC-084 item 3, 070 item 7; REQ-ERA-001
