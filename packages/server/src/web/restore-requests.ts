@@ -46,7 +46,7 @@ export function registerRestoreRequests(app: FastifyInstance, deps: ApprovalDeps
 <p><a href="/restore-requests">First page</a></p>` };
       }
     }
-    const all = await offeredRestores(ctx.client);
+    const all = await offeredRestores(ctx);
     const { shown, earlier, later } = await fillPage<OfferedRestore>({
       size: PAGE,
       from,

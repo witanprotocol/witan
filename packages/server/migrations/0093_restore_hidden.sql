@@ -311,7 +311,8 @@ $$;
 revoke all on function witan_no_longer_withheld(text) from public;
 grant execute on function witan_no_longer_withheld(text) to witan_app;
 
--- The questions that the caller may answer now: the place of a source that they answer for, and the place that the version would come back to. Nothing of the version.
+-- The questions that the caller may answer as the request has it; the server then looks at each as it is now (`offeredRestores`). The
+-- place of a source that they answer for, and the place that the version would come back to. Nothing of the version.
 create function witan_restore_offered() returns table (id uuid, source_place text, place text) language sql stable security definer set search_path = pg_catalog, pg_temp as $$
   select c.id, c.scope_id, v.scope_id from public.restore_requests r
     join public.restore_confirmations c on c.version_id = r.version_id and c.confirmed_by is null and c.scope_id = any (string_to_array(current_setting('witan.steward_scopes', true), ','))

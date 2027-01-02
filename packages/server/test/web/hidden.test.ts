@@ -71,6 +71,8 @@ describe("the pages for hidden notes", () => {
       await set(other, key);
     };
   };
+  const join = (person: string, group: "G-fin" | "G-hr") => pool().query("insert into group_members (group_id, person_id) select md5($1)::uuid, id from persons where person_handle = $2", [group, person]);
+  const leave = (person: string, group: "G-fin" | "G-hr") => pool().query("delete from group_members where group_id = md5($1)::uuid and person_id = (select id from persons where person_handle = $2)", [group, person]);
   const alerts = async () => (await pool().query<{ kind: string }>("select kind from integrity_alerts")).rows.map((r) => r.kind);
   const ask = async (id: string) => {
     const admin = await a.browserFor(a.admin);
@@ -160,6 +162,13 @@ describe("the pages for hidden notes", () => {
       expect([again.statusCode, textOf(again.body)]).toEqual([404, expect.stringContaining("This note is no longer hidden hereIt is back, or it was deleted.")]);
       expect((await read(b, `/hidden/${h}`)).body).toBe(again.body);
       expect((await read(await a.browserFor(a.hana), `/hidden/${h}`)).body).not.toContain("no longer hidden");
+      // Still on the list of stewards, and not a member any more.
+      await leave(w().carol, "G-fin");
+      try {
+        expect(await read(b, `/hidden/${h}`)).toEqual(await read(b, noId()));
+      } finally {
+        await join(w().carol, "G-fin");
+      }
     });
 
     it("everybody else gets the page of a random reference, for the page and for the form, before a code is asked; nothing is recorded", async () => {
@@ -373,6 +382,44 @@ describe("the pages for hidden notes", () => {
       expect([await status(one), await status(two)]).toEqual(["published", "withheld"]);
       // Answered: a random reference.
       expect((await post(b, page.body, `${path}/confirm`)).body).toBe((await read(b, noRequest)).body);
+    });
+
+    /** The number of requests for this person: on the list, on Approvals and on Home, which has none at 0. */
+    const numbers = async (b: Browser) => {
+      const n = [/Requests to bring back a note: (\d+)/.exec((await read(b, "/restore-requests")).body), /Waiting for you: (\d+)/.exec((await read(b, "/approvals")).body), /Waiting for you\D*(\d+)/.exec(textOf((await read(b, "/brain")).body))];
+      return n.map((m) => Number(m?.[1]));
+    };
+
+    it("is offered only to who may read every place that the note draws on; reading it records the sources that nobody is asked for too", async () => {
+      const [gone, open] = [await hidden("Finance source"), await note("People source", { scope: w().scopes.other })];
+      const h = await hidden("Company note", { scope: org(), on: [gone, open] });
+      await ask(h);
+      const b = await carol();
+      expect(await numbers(b)).toEqual([0, 0, 0]);
+      await join(w().carol, "G-hr");
+      try {
+        expect(await numbers(b)).toEqual([1, 1, 1]);
+        expect((await read(b, await requestOf(h))).status).toBe(200);
+        expect(await logged(w().carol)).toEqual([`${h} ${org()} request`, `${gone} ${fin()} request`, `${open} ${w().scopes.other} request`].sort());
+      } finally {
+        await leave(w().carol, "G-hr");
+      }
+    });
+
+    it("that nobody has to answer any more is in no list and no number; the next press brings the note back", async () => {
+      const middle = await hidden("Middle", { scope: org(), on: [await hidden("Finance source")] });
+      const h = await hidden("Newer", { scope: org(), on: [middle] });
+      for (const id of [middle, h]) await ask(id);
+      const b = await carol();
+      expect(await numbers(b)).toEqual([2, 2, 2]);
+      const path = await requestOf(h);
+      const first = await requestOf(middle);
+      await post(b, (await read(b, first)).body, `${first}/confirm`);
+      expect([await status(middle), await status(h)]).toEqual(["published", "withheld"]);
+      expect(await numbers(b)).toEqual([0, 0, 0]);
+      expect(await read(b, path)).toEqual(await read(b, noRequest));
+      expect(textOf((await ask(h)).body)).toContain("The note is back");
+      expect(await status(h)).toBe("published");
     });
 
     it("who wrote the note reads that nobody else reviews it, and has read it", async () => {

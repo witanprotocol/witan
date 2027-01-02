@@ -101,10 +101,13 @@ export interface OfferedRestore {
   place: string;
 }
 
-/** In the order of their random IDs. Read live every time. */
-export async function offeredRestores(db: Db): Promise<OfferedRestore[]> {
-  const { rows } = await db.query<{ id: string; source_place: string; place: string }>("select id, source_place, place from witan_restore_offered()");
-  return rows.map((r) => ({ id: r.id, sourcePlace: r.source_place, place: r.place }));
+/** In the order of their random IDs. Read live every time, each decided as on its own page, and no hidden version stays open to the connection after it. */
+export async function offeredRestores(c: PageCtx): Promise<OfferedRestore[]> {
+  const { rows } = await c.client.query<{ id: string; source_place: string; place: string }>("select id, source_place, place from witan_restore_offered()");
+  const offered: OfferedRestore[] = [];
+  for (const r of rows) if (await questionForPage(c, r.id)) offered.push({ id: r.id, sourcePlace: r.source_place, place: r.place });
+  await showWithheld(c.client, []);
+  return offered;
 }
 
 /** `keys` and `ring` are only handed to the transition. */

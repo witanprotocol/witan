@@ -7,7 +7,7 @@ import { auditPage, type AuditServiceDeps } from "../../src/admin/audit.js";
 import { SESSION_COOKIE, type PageSession } from "../../src/auth/sessions.js";
 import { checkWithheldForPage, establishPageContext } from "../../src/authz/page.js";
 import type { PersonHandle } from "../../src/directory/types.js";
-import { allowRestore, bringBack, mayAgree, questionForPage, refuseRestore, restoreCheck, type AnswerResult, type BringBackResult, type RestoreCheck, type RestoreDeps, type RestoreOutcome } from "../../src/items/restore.js";
+import { allowRestore, bringBack, mayAgree, offeredRestores, questionForPage, refuseRestore, restoreCheck, type AnswerResult, type BringBackResult, type RestoreCheck, type RestoreDeps, type RestoreOutcome } from "../../src/items/restore.js";
 import { affectedBy, eraseSharedVersion, eraseWithheldVersion } from "../../src/items/withhold.js";
 import { NOT_FOUND } from "../../src/tools/result.js";
 import { whatOf } from "../../src/web/admin/audit.js";
@@ -516,6 +516,18 @@ describe("bringing back a hidden version", () => {
       expect(await allow(h, fin(), w().carol, { seen })).toEqual(refused("stale"));
       expect(await refuse(h, fin(), w().carol)).toEqual(refused("stale"));
       expect((await audited()).map((r) => r.action)).toEqual(["version.restore_request"]);
+    });
+
+    it("looking which requests somebody may answer leaves no hidden note open to the connection", async () => {
+      const [h, other] = [await waiting(fin()), await waiting(people())];
+      for (const id of [h, other]) await press(id, a.admin);
+      const ctx = await establishPageContext(a.e.depsFor().context, w().carol as PersonHandle, "sess-page");
+      try {
+        expect(await offeredRestores(ctx)).toMatchObject([{ id: await questionId(h, fin()), sourcePlace: fin(), place: org() }]);
+        expect(await ctx.versionRefs([h, other])).toEqual([]);
+      } finally {
+        await ctx.abort();
+      }
     });
 
     it("nobody else may answer, and the steward who asked has to keep the role: losing it ends the request, also when it comes back", async () => {

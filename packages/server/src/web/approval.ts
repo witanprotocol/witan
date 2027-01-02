@@ -339,7 +339,7 @@ export function registerApprovals(app: FastifyInstance, deps: ApprovalDeps): voi
       const offered = await offeredTo(ctx.client, session.handle);
       const requests = offered.slice(0, QUEUE_PAGE);
       // The same for the requests to bring back a hidden note (REQ-SEC-082).
-      const hidden = await offeredRestores(ctx.client);
+      const hidden = await offeredRestores(ctx);
       const restores = hidden.slice(0, QUEUE_PAGE);
       const names = await openScopeNames(tools.keys, ctx.client, [...new Set([...ctx.stewardScopes, ...shown.map((r) => r.target_scope_id), ...requests.flatMap((r) => [r.recordedScopeId, r.targetScopeId]), ...restores.flatMap((r) => [r.place, r.sourcePlace])])]);
       // Recorded and committed before the first byte; a failure here is thrown and the page is the unavailable page, with no title (REQ-WRT-029 item 3).

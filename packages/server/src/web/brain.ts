@@ -40,7 +40,7 @@ export function registerBrain(app: FastifyInstance, deps: BrainDeps): void {
         [ctx.stewardScopes],
       )
     ).rows[0]?.n;
-    const waiting = (ready ?? 0) + (await offeredTo(ctx.client, session.handle)).length + (await offeredRestores(ctx.client)).length;
+    const waiting = (ready ?? 0) + (await offeredTo(ctx.client, session.handle)).length + (await offeredRestores(ctx)).length;
     const why = [mine && mine.pending > 0 ? `${mine.pending} waiting for approval` : null, mine && mine.returned > 0 ? `${mine.returned} returned to you` : null].filter((x) => x !== null);
     const approves = ctx.stewardScopes.length > 0 || waiting > 0;
     // Another site's link to the queue or to the list of hidden notes ends here (REQ-WRT-029 item 7). The line says why, and nothing about what waits.
