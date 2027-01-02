@@ -16,7 +16,7 @@ import { stewardScopesOf } from "../directory/stewards.js";
 import type { Embedder } from "../search/embedder.js";
 import { tsvParams, tsvSql, vectorLiteral } from "../search/projection.js";
 import { windowOpen } from "./approve.js";
-import { removedSourceWalk, sourceFacts, storedSnapshot } from "./declass.js";
+import { removedSourceWalk, sourceFacts, storedSnapshot, type Reached } from "./declass.js";
 import { storedListedScopes } from "./listed.js";
 import { retryOnDeadlock, sealedRow, type LockedRow } from "./reject.js";
 import type { SealedRow } from "./store.js";
@@ -29,6 +29,8 @@ type Db = Pick<Pool | PoolClient, "query">;
 export interface RestoreCheck {
   /** The sources that somebody has to look at, each as its version and a place. */
   checked: string[];
+  /** The same, and once more for each that is gone, with when it left: what an answer is given for. One that leaves adds an entry, and one that comes back adds none. */
+  compared: string[];
   /** The places whose steward has to agree. */
   asks: string[];
   /** The places that each of those stewards has to be a member of, because the text may carry content of any of them (REQ-SEC-037). */
@@ -57,8 +59,14 @@ export async function restoreCheck(db: Db, versionId: string): Promise<RestoreCh
   const asks = new Set(reached.map((r) => r.recordedScopeId).filter((id) => !fits(id)));
   const counted = new Set(places.filter((id) => !fits(id)));
   if (direct.some((r) => r.kind === "request")) for (const id of [...directPlaces.filter((p) => scopes.get(p)?.kind === "group"), ...listed]) counted.add(id);
+  const pair = (r: Reached): string => `${r.versionId} ${r.recordedScopeId}`;
+  const compared = reached.flatMap((r) => {
+    const fact = facts.get(r.versionId);
+    return [pair(r), ...(fact?.goneFrom ? [`${pair(r)} gone ${fact.goneAt ?? "?"}`] : [])];
+  });
   return {
-    checked: reached.map((r) => `${r.versionId} ${r.recordedScopeId}`).sort(),
+    checked: reached.map(pair).sort(),
+    compared: compared.sort(),
     asks: [...asks].sort(),
     counted: [...counted].sort(),
     known: [...asks].every((id) => scopes.has(id)) && reached.every((r) => facts.get(r.versionId)?.known === true),
@@ -247,7 +255,7 @@ export async function bringBack(deps: RestoreDeps, input: BringBackInput): Promi
       make: async (tx, row) => {
         const actionId = deps.audit.newActionId();
         // With a place that is not known the request is kept and offered to nobody.
-        const asked = [versionId, actionId, deps.clock.now(), check.checked, check.counted, check.known ? check.asks : []];
+        const asked = [versionId, actionId, deps.clock.now(), check.compared, check.counted, check.known ? check.asks : []];
         const { rows } = await tx.query<{ complete: boolean }>("select witan_restore_ask($1, $2, $3, $4, $5, $6) as complete", asked);
         back = check.known && rows[0]?.complete === true;
         const common = { actionId, actor: pageActor(session), scope: row.scopeId };
@@ -269,7 +277,7 @@ export interface RestoreQuestion {
   seen: string;
 }
 
-const digestOf = (check: RestoreCheck): string => createHash("sha256").update(JSON.stringify(check.checked)).digest("hex");
+const digestOf = (check: RestoreCheck): string => createHash("sha256").update(JSON.stringify(check.compared)).digest("hex");
 
 /** May this person answer for the place, as the request has it and as everything is now? */
 async function mayAnswer(db: Db, ctx: PepContext, row: VersionRef, place: string, check: RestoreCheck): Promise<boolean> {
@@ -316,7 +324,7 @@ export async function allowRestore(deps: RestoreDeps, input: AnswerInput & { see
       },
       make: async (tx, row) => {
         const at = deps.clock.now();
-        const { rows } = await tx.query<{ action_id: ActionId; complete: boolean }>("select action_id, complete from witan_restore_agree($1, $2, $3, $4, $5)", [questionId, at, check.checked, check.counted, check.asks]);
+        const { rows } = await tx.query<{ action_id: ActionId; complete: boolean }>("select action_id, complete from witan_restore_agree($1, $2, $3, $4, $5)", [questionId, at, check.compared, check.counted, check.asks]);
         const asked = rows[0] as { action_id: ActionId; complete: boolean };
         const agreed = actions.versionDeclassify({ actor: pageActor(session), withheld: row.id, sourceScope: place, self: row.writerHandle === session.handle });
         if (!asked.complete) return [agreed];

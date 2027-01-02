@@ -16,7 +16,7 @@ export interface Reached {
   recordedScopeId: string;
 }
 
-/** What the walk has to know of a recorded source (migration 0091). The two numbers are in the order in which the server recorded the events. */
+/** What the walk has to know of a recorded source (migration 0091). The numbers are in the order in which the server recorded the events. */
 export interface SourceFact {
   /** The server has a row of it, if only what is left of a deleted one. */
   known: boolean;
@@ -24,6 +24,8 @@ export interface SourceFact {
   passes: boolean;
   /** The group or org scope that it was hidden in or deleted from. */
   goneFrom: string | null;
+  /** When it was hidden or deleted, the first time since it was let through last. Null when no event says so. */
+  goneAt: bigint | null;
   /** Its last approval or restore. */
   letThrough: bigint | null;
   written: bigint | null;
@@ -80,12 +82,12 @@ export async function removedAmong(db: Db, ids: readonly string[]): Promise<Set<
 /** The facts of the recorded sources of this snapshot. Through a function, because the caller may not read them all. */
 export async function sourceFacts(db: Db, rows: readonly Reached[]): Promise<Map<string, SourceFact>> {
   if (rows.length === 0) return new Map();
-  const found = await db.query<{ id: string; known: boolean; passes: boolean; gone_from: string | null; let_through: string | null; written: string | null }>(
-    "select id, known, passes, gone_from, let_through, written from witan_source_facts($1::text[], $2::text[])",
+  const found = await db.query<{ id: string; known: boolean; passes: boolean; gone_from: string | null; gone_at: string | null; let_through: string | null; written: string | null }>(
+    "select id, known, passes, gone_from, gone_at, let_through, written from witan_source_facts($1::text[], $2::text[])",
     [rows.map((r) => r.versionId), rows.map((r) => r.recordedScopeId)],
   );
   const number = (n: string | null): bigint | null => (n === null ? null : BigInt(n));
-  return new Map(found.rows.map((r) => [r.id, { known: r.known, passes: r.passes, goneFrom: r.gone_from, letThrough: number(r.let_through), written: number(r.written) }]));
+  return new Map(found.rows.map((r) => [r.id, { known: r.known, passes: r.passes, goneFrom: r.gone_from, goneAt: number(r.gone_at), letThrough: number(r.let_through), written: number(r.written) }]));
 }
 
 /**

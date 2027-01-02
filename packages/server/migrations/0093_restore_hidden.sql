@@ -2,12 +2,15 @@
 -- Up Migration
 -- Bringing back a hidden version (REQ-SEC-053, 059, 082): who may see it, who has to agree, and the request that waits for them.
 
--- As in migration 0091, and whether the server has a row of the source at all. Without one it does not know where the source was (REQ-SEC-053).
+-- As in migration 0091, and whether the server has a row of the source at all. Without one it does not know where the source was (REQ-SEC-053). `gone_at` is when it was hidden
+-- or deleted, the first time since it was let through last: deleting a hidden one is not another time. Null when it was not, or when no event says so.
 drop function witan_source_facts(text[], text[]);
-create function witan_source_facts(ids text[], scopes text[]) returns table (id text, known boolean, passes boolean, gone_from text, let_through bigint, written bigint)
+create function witan_source_facts(ids text[], scopes text[]) returns table (id text, known boolean, passes boolean, gone_from text, gone_at bigint, let_through bigint, written bigint)
   language sql stable security definer set search_path = pg_catalog, pg_temp as $$
   select q.i, bool_or(v.id is not null), coalesce(bool_and(v.scope_id = q.s and v.status in ('published', 'superseded') and v.scope_kind <> 'private'), false),
          max(v.scope_id) filter (where v.status in ('withheld', 'erased') and v.scope_kind <> 'private'),
+         (select min(e.id) from public.version_events e where e.version_id = q.i and e.event in ('withhold', 'delete')
+            and e.id > coalesce((select max(l.id) from public.version_events l where l.version_id = q.i and l.event in ('approve', 'restore')), 0)),
          (select max(e.id) from public.version_events e where e.version_id = q.i and e.event in ('approve', 'restore')),
          (select max(e.id) from public.version_events e where e.version_id = q.i and e.event = 'write')
     from unnest(ids, scopes) as q(i, s) left join public.item_versions v on v.id = q.i group by q.i
@@ -16,7 +19,7 @@ revoke all on function witan_source_facts(text[], text[]) from public;
 grant execute on function witan_source_facts(text[], text[]) to witan_app;
 
 -- The request to bring back a hidden version: one row for a version, whether it is open or not. `checked` holds the sources that somebody had to look at, each as its version
--- and a place, and `counted` the places that who agrees must be a member of. IDs only.
+-- and a place, and once more with the time when it is gone; `counted` the places that who agrees must be a member of. IDs only.
 create table restore_requests (
   version_id text primary key references item_versions (id) on delete cascade,
   open boolean not null,
@@ -182,8 +185,8 @@ $$;
 revoke all on function witan_restore_apply(text, boolean, timestamptz, tsvector, text) from public;
 grant execute on function witan_restore_apply(text, boolean, timestamptz, tsvector, text) to witan_app;
 
--- Sets an open request to what has to be agreed to now. What was agreed ends when somebody has to look at a source that the request did not have, and when it was closed; a
--- source that came back ends nothing. A place that is still asked keeps its row, and so its address.
+-- Sets an open request to what has to be agreed to now. What was agreed ends when somebody has to look at a source that the request did not have, or that is gone since, and when
+-- it was closed; a source that came back ends nothing. A place that is still asked keeps its row, and so its address.
 create function witan_restore_sync(vid text, now_checked text[], now_counted text[], asks text[]) returns void language plpgsql volatile security definer set search_path = pg_catalog, pg_temp as $$
 begin
   update public.restore_confirmations c set confirmed_by = null, confirmed_at = null

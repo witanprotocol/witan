@@ -110,11 +110,11 @@ describe("bringing back a hidden version", () => {
       const z = await note("Company note", { scope: org(), on: [f] });
       const y = await note("Another", { scope: org(), on: [z] });
       await become(y, "withheld");
-      expect(await ask(y, a.admin, (c) => c)).toEqual({ checked: [], asks: [], counted: [], known: true });
+      expect(await ask(y, a.admin, (c) => c)).toEqual({ checked: [], compared: [], asks: [], counted: [], known: true });
       await become(z, "withheld");
-      expect(await ask(y, a.admin, (c) => c)).toEqual({ checked: [`${z} ${org()}`], asks: [], counted: [], known: true });
+      expect(await ask(y, a.admin, (c) => c)).toEqual({ checked: [`${z} ${org()}`], compared: [`${z} ${org()}`, `${z} ${org()} gone ?`], asks: [], counted: [], known: true });
       await become(f, "erased");
-      expect(await ask(y, a.admin, async (c, agree) => [c, await agree(fin()), await agree(people())])).toEqual([{ checked: [`${f} ${fin()}`, `${z} ${org()}`].sort(), asks: [fin()], counted: [fin()], known: true }, [w().carol], []]);
+      expect(await ask(y, a.admin, async (c, agree) => [c, await agree(fin()), await agree(people())])).toEqual([{ checked: [`${f} ${fin()}`, `${z} ${org()}`].sort(), compared: [f, z].flatMap((id) => [`${id} ${id === f ? fin() : org()}`, `${id} ${id === f ? fin() : org()} gone ?`]).sort(), asks: [fin()], counted: [fin()], known: true }, [w().carol], []]);
       await become(z, "erased");
       expect(await asks(y)).toEqual([fin()]);
     });
@@ -603,6 +603,81 @@ describe("bringing back a hidden version", () => {
     return eraseWithheldVersion({ keys: d.keys, ring: d.ring, transition: d.transition, clock: d.clock, audit: a.audit.audit, directory: d.context.directory, ...o.over }, { versionId: id, session, caller });
   };
 
+  /** The delete of a shared version, as its page does it. What it gives back makes the change. */
+  const remove = async (id: string, steward: string) => {
+    const link = randomBytes(32);
+    await pool().query("insert into delete_links values ($1, $2, $3, 'ag-all', now(), now() + interval '1 hour')", [link, id, steward]);
+    const session = await sessionOf(steward);
+    const caller = await establishPageContext(a.e.depsFor().context, steward as PersonHandle, "sess-page");
+    const seen = (await affectedBy(caller.client, id)).digest;
+    await caller.abort();
+    const d = deps();
+    return (over: Partial<Pick<RestoreDeps, "audit">> = {}) => eraseSharedVersion({ keys: d.keys, ring: d.ring, transition: d.transition, clock: d.clock, audit: a.audit.audit, directory: d.context.directory, ...over }, { versionId: id, link, seen, session, caller });
+  };
+
+  // REQ-SEC-053, TC-POIS-033. The note is built on a deleted source of Finance and on one of People, and the steward of People agrees first.
+  describe("a source that leaves after somebody agreed", () => {
+    beforeAll(async () => {
+      await join(w().carol, "G-hr");
+      await join(a.hana, "G-fin");
+    });
+    afterAll(async () => {
+      await leave(w().carol, "G-hr");
+      await leave(a.hana, "G-fin");
+    });
+    const setup = async (source: "hidden" | "readable") => {
+      const p = await note("People source", { scope: people() });
+      const h = await note("Company note", { scope: org(), on: [await become(await note("Finance source"), "erased"), p] });
+      // Readable: it was let through after the note was written, so its steward is asked all the same.
+      if (source === "readable") await event(p, "restore");
+      else await hideWithEvent(p);
+      await hideWithEvent(h);
+      return { h, p };
+    };
+    const hideWithEvent = async (id: string) => (await become(id, "withheld"), await event(id, "withhold"), id);
+    type Made = Awaited<ReturnType<typeof setup>>;
+    const back = async (id: string) => expect(await press(id, a.hana)).toEqual(BACK);
+    const deleted = async (id: string) => expect(await (await remove(id, a.hana))()).toMatchObject({ kind: "erased" });
+
+    it.each([
+      ["hidden, brought back, deleted", "hidden", async (m: Made) => (await back(m.p), await deleted(m.p)), true],
+      ["hidden, brought back, hidden again", "hidden", async (m: Made) => {
+        // Only the source itself is recorded for the note, not what it was built on.
+        const under = await note("Under the source", { scope: people() });
+        await a.e.builtOn(m.p, under);
+        await back(m.p);
+        await deleted(under);
+        expect(await status(m.p)).toBe("withheld");
+      }, true],
+      ["readable, deleted", "readable", async (m: Made) => deleted(m.p), true],
+      ["readable and recorded in two places, deleted", "readable", async (m: Made) => deleted(m.p), true, async (m: Made) => a.e.source(m.h, m.p, "observed", w().scopes.priv.alice)],
+      ["readable, gone without an event", "readable", async (m: Made) => void (await become(m.p, "erased")), true],
+      ["hidden, brought back", "hidden", async (m: Made) => back(m.p), false],
+      ["hidden, deleted for good", "hidden", async (m: Made) => void expect(await destroy(m.p, a.hana)).toMatchObject({ kind: "erased" }), false],
+    ] as Array<[string, "hidden" | "readable", (m: Made) => Promise<void>, boolean, ((m: Made) => Promise<void>)?]>)("%s", async (_what, source, then, ends, first) => {
+      const m = await setup(source);
+      await first?.(m);
+      expect(await press(m.h, a.admin)).toEqual(SENT);
+      expect(await allow(m.h, people(), a.hana)).toEqual(RECORDED);
+      await then(m);
+      expect(await allow(m.h, fin(), w().carol)).toEqual(RECORDED);
+      expect(await status(m.h)).toBe(ends ? "withheld" : "published");
+      if (!ends) return;
+      expect(await confirmations(m.h)).toEqual(expect.arrayContaining([{ scope_id: fin(), confirmed_by: w().carol }, { scope_id: people(), confirmed_by: null }]));
+      expect(await allow(m.h, people(), a.hana)).toEqual(RECORDED);
+      expect(await status(m.h)).toBe("published");
+    });
+
+    it("between the page and the answer: nothing is recorded and the page is shown again", async () => {
+      const m = await setup("readable");
+      await press(m.h, a.admin);
+      const seen = (await seenBy(await questionId(m.h, people()), a.hana)) as string;
+      await deleted(m.p);
+      expect(await allow(m.h, people(), a.hana, { seen })).toEqual(refused("changed"));
+      expect((await confirmations(m.h)).map((c) => c.confirmed_by)).toEqual([null, null]);
+    });
+  });
+
   describe("deleting one for good (REQ-SEC-038, 053)", () => {
     const ERASED = { kind: "erased", finished: true };
     const hide = async (id: string) => (await become(id, "withheld"), await event(id, "withhold"), id);
@@ -691,17 +766,6 @@ describe("bringing back a hidden version", () => {
       expect(waited).toBe(true);
       return Promise.all([p1, p2]);
     }
-    const remove = async (id: string, steward: string) => {
-      const link = randomBytes(32);
-      await pool().query("insert into delete_links values ($1, $2, $3, 'ag-all', now(), now() + interval '1 hour')", [link, id, steward]);
-      const session = await sessionOf(steward);
-      const caller = await establishPageContext(a.e.depsFor().context, steward as PersonHandle, "sess-page");
-      const seen = (await affectedBy(caller.client, id)).digest;
-      await caller.abort();
-      const d = deps();
-      return (over: Partial<Pick<RestoreDeps, "audit">> = {}) => eraseSharedVersion({ keys: d.keys, ring: d.ring, transition: d.transition, clock: d.clock, audit: a.audit.audit, directory: d.context.directory, ...over }, { versionId: id, link, seen, session, caller });
-    };
-
     it.each(["the first", "the second"] as const)("two versions of one note, %s first: never two current ones", async (first) => {
       const [v1, v2] = [await note("One"), await note("Two")];
       await oneItem(v1, v2);

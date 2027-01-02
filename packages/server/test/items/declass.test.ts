@@ -12,8 +12,8 @@ const row = (versionId: string, recordedScopeId: string, kind: SnapshotRow["kind
 // The removed-source walk (REQ-SEC-059): a pure function of the stored snapshot and the facts of its sources.
 describe("removedSourceWalk", () => {
   /** A source that can be read: let through by event `letThrough`, and written by event `written`. */
-  const passing = (letThrough: bigint | null, written: bigint | null = null): SourceFact => ({ known: true, passes: true, goneFrom: null, letThrough, written });
-  const gone = (goneFrom: string | null = null, written: bigint | null = null): SourceFact => ({ known: true, passes: false, goneFrom, letThrough: null, written });
+  const passing = (letThrough: bigint | null, written: bigint | null = null): SourceFact => ({ known: true, passes: true, goneFrom: null, goneAt: null, letThrough, written });
+  const gone = (goneFrom: string | null = null, written: bigint | null = null): SourceFact => ({ known: true, passes: false, goneFrom, goneAt: null, letThrough: null, written });
   const walk = (rows: SnapshotRow[], facts: Record<string, SourceFact>, restored?: string) => removedSourceWalk(rows, new Map(Object.entries(facts)), restored).map((r) => `${r.versionId} ${r.recordedScopeId}`).sort();
 
   it("every direct source is checked, and what is behind one that can be read is not met", () => {
