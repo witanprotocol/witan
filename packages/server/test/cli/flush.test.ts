@@ -148,7 +148,7 @@ describe("the CLIs keep the whole of a long message and their exit code on a ful
 
   it("witan: a module whose start-up throws a long message, the catch handler of the dispatcher (1)", async () => {
     const origin = `http://x.example/${"o".repeat(110_000)}`;
-    const r = await runWithHeldStderr("witan", ["restore", "--backup-time", "2026-01-01T00:00:00Z"], { WITAN_ALLOWED_ORIGINS: origin });
+    const r = await runWithHeldStderr("witan", ["restore", "--backup-time", "2026-01-01T00:00:00Z", "--keep-keyring"], { WITAN_ALLOWED_ORIGINS: origin });
     expectWhole(r.stderr, `WITAN_ALLOWED_ORIGINS entry "${origin}" must be a bare origin\n`);
     expect(r.code).toBe(1);
   }, 30_000);
@@ -161,7 +161,7 @@ describe("the CLIs keep the whole of a long message and their exit code on a ful
 
   it("restore: a long error from the database host, the catch handler (1)", async () => {
     const host = "h".repeat(100_000);
-    const r = await runWithHeldStderr("restore", ["--backup-time", "2026-01-01T00:00:00Z"], { DATABASE_URL: `postgres://u:p@${host}.invalid:5432/d` });
+    const r = await runWithHeldStderr("restore", ["--backup-time", "2026-01-01T00:00:00Z", "--keep-keyring"], { DATABASE_URL: `postgres://u:p@${host}.invalid:5432/d` });
     expect(r.stderr.length).toBeGreaterThan(PIPE_BYTES);
     expect(r.stderr.endsWith(`${host}.invalid\n`)).toBe(true);
     expect(r.code).toBe(1);

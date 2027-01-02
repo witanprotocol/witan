@@ -89,7 +89,7 @@ if [ "${WITAN_RESTART_TARGET:-}" = d8 ]; then
       -e DATABASE_URL=postgres://witan:conf@db:5432/witan -e WITAN_KEYRING_DATABASE_URL=postgres://witan:conf@db:5432/witan_keyring \
       -e WITAN_APP_DB_PASSWORD="${WITAN_APP_DB_PASSWORD:-conformance-app-password}" -e WITAN_INDEXER_DB_PASSWORD="${WITAN_INDEXER_DB_PASSWORD:-conformance-indexer-password}" \
       -e WITAN_PUBLIC_BASE_URL="http://localhost:$PORT" -e WITAN_ENV=test -v "$D8_KEY_FILE:/run/secrets/witan_kek:ro" \
-      "$IMG" node dist/cli/restore.js --backup-time "$3" 2>&1)"
+      "$IMG" node dist/cli/restore.js --backup-time "$3" --erasure-log-lost 2>&1)"
     code=$?
     emit8 false "$code" "$out" ;;
   oneshot) # a command of the image run once against the deployment's storage and key file, for when the server container is stopped; raw output, its exit code
@@ -154,7 +154,7 @@ if [ "${WITAN_RESTART_TARGET:-}" = d9 ]; then
     [ "${3:-}" = removed ] && keyarg=()
     [ -n "${2:-}" ] && [ "$2" != - ] && faultarg=(-e "WITAN_TEST_FAULT=$2")
     docker run -d --name "$APP" --network "$D9_NET" -p "$PORT:3000" \
-      -e DATABASE_URL=postgres://witan:conf@db:5432/witan -e WITAN_PUBLIC_BASE_URL="http://localhost:$PORT" -e WITAN_ENV=test \
+      -e DATABASE_URL=postgres://witan:conf@db:5432/witan -e WITAN_PUBLIC_BASE_URL="http://localhost:$PORT" -e WITAN_ENV=test -e WITAN_ERASURE_LOG_DIR=/tmp \
       -e WITAN_APP_DB_PASSWORD="${WITAN_APP_DB_PASSWORD:-conformance-app-password}" -e WITAN_INDEXER_DB_PASSWORD="${WITAN_INDEXER_DB_PASSWORD:-conformance-indexer-password}" \
       -e WITAN_KEYRING_DATABASE_URL=postgres://witan:conf@db:5432/witan_keyring -e WITAN_TEST_HOOK_TOKEN="$HOOK_TOKEN" \
       -e WITAN_TRUSTED_PROXIES="${WITAN_TRUSTED_PROXIES:-172.16.0.0/12,192.168.0.0/16,127.0.0.0/8}" \
@@ -204,7 +204,7 @@ if [ "${WITAN_RESTART_TARGET:-}" = d9 ]; then
       -e DATABASE_URL=postgres://witan:conf@db:5432/witan -e WITAN_KEYRING_DATABASE_URL=postgres://witan:conf@db:5432/witan_keyring \
       -e WITAN_APP_DB_PASSWORD="${WITAN_APP_DB_PASSWORD:-conformance-app-password}" -e WITAN_INDEXER_DB_PASSWORD="${WITAN_INDEXER_DB_PASSWORD:-conformance-indexer-password}" \
       -e WITAN_PUBLIC_BASE_URL="http://localhost:$PORT" -e WITAN_ENV=test -v "$D9_KEY_FILE:/run/secrets/witan_kek:ro" \
-      "$IMG" node dist/cli/restore.js --backup-time "$2" 2>&1)"
+      "$IMG" node dist/cli/restore.js --backup-time "$2" --erasure-log-lost 2>&1)"
     code=$?
     emit9 false "$code" "$out" ;;
   oneshot)

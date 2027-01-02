@@ -72,8 +72,11 @@ services:
       WITAN_KEYRING_DATABASE_URL: postgres://witan:${POSTGRES_PASSWORD:-witan-local-dev}@db:5432/witan_keyring
       # The uid the `witan` service runs as. On Linux CI that is not 1000, so it comes from configuration.
       WITAN_KEK_OWNER_UID: ${WITAN_UID:-1000}
+      # Docker makes this folder as root when it is missing; the step gives it to the user above, who writes the erasure log there.
+      WITAN_ERASURE_LOG_DIR: /erasure-log
     volumes:
       - ${WITAN_SECRETS_DIR:-./secrets}:/secrets
+      - ${WITAN_ERASURE_LOG_DIR_HOST:-./erasure-log}:/erasure-log
 
   witan:
     build:
@@ -90,6 +93,8 @@ services:
     user: "${WITAN_UID:-1000}"
     volumes:
       - ${WITAN_SECRETS_DIR:-./secrets}:/run/secrets:ro
+      # The list of deleted notes, outside the database volume, so that a restored backup does not bring them back (docs/operators.md, "The erasure log").
+      - ${WITAN_ERASURE_LOG_DIR_HOST:-./erasure-log}:/erasure-log
     # No core dumps (REQ-CRYPT-027), and no swap beyond memory: a swapped page can hold key material.
     ulimits:
       core: 0
@@ -105,6 +110,7 @@ services:
       WITAN_PUBLIC_BASE_URL: ${WITAN_PUBLIC_BASE_URL:-http://localhost:3000}
       # How many days a keyring backup may exist (REQ-CRYPT-061): 30 by default, at most 90. The admin page shows it; the `backup` service below applies it.
       WITAN_ERASURE_BOUND_DAYS: ${WITAN_ERASURE_BOUND_DAYS:-30}
+      WITAN_ERASURE_LOG_DIR: /erasure-log
       # Empty by default: the plain localhost stack has no proxy in front, so the connection's own address is the client. With the Caddy file (compose.caddy.yaml), it gives
       # Caddy one fixed address and sets this to exactly that address, never a whole range: only that address may say who the client is (X-Forwarded-For). Without
       # it every sign-in would come from the proxy's address and share one source limit (REQ-SEC-062). The tunnel profile connects from another address and is
@@ -147,6 +153,8 @@ services:
       - ${WITAN_SECRETS_DIR:-./secrets}:/run/secrets:ro
       # A folder outside the database volume, writable by the user above.
       - ${WITAN_BACKUPS_DIR:-./backups}:/backups
+      # The erasure log that the server writes; a run copies it to the folder above.
+      - ${WITAN_ERASURE_LOG_DIR_HOST:-./erasure-log}:/erasure-log:ro
     # As for the server: no core dumps and no swap beyond memory.
     ulimits:
       core: 0
@@ -159,6 +167,7 @@ services:
       WITAN_PUBLIC_BASE_URL: ${WITAN_PUBLIC_BASE_URL:-http://localhost:3000}
       # The PUBLIC key a backup is sealed to (age1...); its private key never belongs on this host. Empty: `witan backup` refuses to run.
       WITAN_BACKUP_RECIPIENT: ${WITAN_BACKUP_RECIPIENT:-}
+      WITAN_ERASURE_LOG_DIR: /erasure-log
       WITAN_ERASURE_BOUND_DAYS: ${WITAN_ERASURE_BOUND_DAYS:-30}
 
   # Optional "just try it" route: a public HTTPS name through Cloudflare Tunnel.

@@ -8,7 +8,7 @@ import type { OwnerAuditKeys } from "../crypto/key-service.js";
 import { APP_ROLE, INDEXER_ROLE, KEYRING_INDEXER_ROLE } from "../db/roles.js";
 import { writeAlertNow } from "../alerts/raise.js";
 import type { KeyringOwner } from "../keyring/store.js";
-import { newActionId } from "./action-id.js";
+import type { ActionId } from "./action-id.js";
 import type { AuditActor } from "./actor.js";
 import { AUDIT_LOCK } from "./append.js";
 import { computeMac, floorTag, macEquals } from "./mac.js";
@@ -38,6 +38,12 @@ export interface RestoreAuditDeps {
   clock: Clock;
   /** RFC 3339, the time of the backup the operator restored from. */
   backupTime: string;
+  /** The operator stated that the copy of the erasure log, or a part of it, is lost (REQ-CRYPT-062). */
+  erasureLogLost: boolean;
+  /** The number of entries of a late copy that the operator repeated (REQ-CRYPT-132 item 8), or null without one. */
+  lateEntries: number | null;
+  /** Also in the entries of kind `lost` that this restore wrote. */
+  actionId: ActionId;
   notifier: RestoreNotifier;
   /** The local operator, resolved by the caller before anything changed (a host user the system cannot name refuses the restore up front). */
   actor: AuditActor;
@@ -110,11 +116,11 @@ export async function restoreAuditStep(d: RestoreAuditDeps): Promise<RestoreAudi
     const entry: AuditEntry = {
       action: "deployment.restore",
       actor: d.actor,
-      attrs: { backup_time: d.backupTime },
-      counts: { restored_head_seq: restoredHeadSeq, floor_seq_before: floorSeqBefore },
+      attrs: { backup_time: d.backupTime, ...(d.erasureLogLost ? { erasure_log_copy: "lost" } : {}) },
+      counts: { restored_head_seq: restoredHeadSeq, floor_seq_before: floorSeqBefore, ...(d.lateEntries === null ? {} : { late_entries: d.lateEntries }) },
     };
     validateEntry(entry);
-    const actionId = newActionId();
+    const actionId = d.actionId;
     const record: AuditRecord = {
       org_id: keys.orgId,
       seq: restoredHeadSeq + 1,

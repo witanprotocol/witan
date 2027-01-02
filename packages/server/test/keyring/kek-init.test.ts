@@ -4,7 +4,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, st
 import { join } from "node:path";
 import pg from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { KekInitRefused, createKeyFileExclusive, makeFolderTraversable, runKekInit } from "../../src/cli/kek-init.js";
+import { KekInitRefused, createKeyFileExclusive, giveErasureLogFolder, makeFolderTraversable, runKekInit } from "../../src/cli/kek-init.js";
 import { readKeyFile } from "../../src/crypto/local-provider.js";
 import { runSetup } from "../../src/cli/setup.js";
 import { makeKeyFile, ManualClock, type TempKeyFile } from "../helpers/keys.js";
@@ -83,6 +83,16 @@ describe("kek-init", () => {
       chmodSync(dir(), 0o755);
       expect(makeFolderTraversable(dir(), other())).toBe(false);
       expect(statSync(dir()).mode & 0o777).toBe(0o755);
+    });
+
+    it("the folder of the erasure log that it cannot give away is said and does not stop the start; one that the service user owns or that is not there is left alone (REQ-CRYPT-132)", () => {
+      logs.length = 0;
+      giveErasureLogFolder(dir(), process.getuid?.() ?? 1000, log);
+      giveErasureLogFolder(join(dir(), "none"), other(), log);
+      expect(logs).toEqual([]);
+      if (process.getuid?.() === 0) return; // root can give it away; scripts/check-compose-backup.sh covers that
+      giveErasureLogFolder(dir(), other(), log);
+      expect(logs).toEqual([expect.stringContaining("WITAN_ERASURE_LOG_DIR_HOST")]);
     });
 
     it("runKekInit does it when it creates the file and when the file is already there, and says so without a path or a byte of the key", async () => {

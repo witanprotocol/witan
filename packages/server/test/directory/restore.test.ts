@@ -46,7 +46,7 @@ describe("witan restore and the sealed directory", () => {
   async function restore(x: Legacy2b): Promise<{ code: number; out: string[]; err: string[] }> {
     const out: string[] = [];
     const err: string[] = [];
-    const code = await runRestoreCli(["--backup-time", "2026-12-03T09:00:00Z"], {
+    const code = await runRestoreCli(["--backup-time", "2026-12-03T09:00:00Z", "--keep-keyring"], {
       cfg: x.cfg,
       clock: x.clock,
       out: (m) => out.push(m),
@@ -102,7 +102,7 @@ describe("witan restore and the sealed directory", () => {
     await x.ringPool.query("update record_floors set floor = 99 where person_handle = $1", [ben]);
     const floorsBefore = await floors(x);
     const entriesBefore = await entries(x);
-    const stopped = await runRestoreCli(["--backup-time", "2026-12-03T09:00:00Z"], {
+    const stopped = await runRestoreCli(["--backup-time", "2026-12-03T09:00:00Z", "--keep-keyring"], {
       cfg: x.cfg,
       clock: x.clock,
       out: () => undefined,

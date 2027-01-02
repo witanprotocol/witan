@@ -3,3 +3,4 @@
 .git
 .agent-work
 deploy/compose/backups
+deploy/compose/erasure-log

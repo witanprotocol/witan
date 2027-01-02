@@ -12,12 +12,13 @@ cd "$(dirname "$0")/../deploy/compose"
 export COMPOSE_PROJECT_NAME="witan-persist-check"
 # Its own secrets folder, so the check never reads or replaces the key file of a real stack.
 WITAN_SECRETS_DIR="$(mktemp -d)"
-export WITAN_SECRETS_DIR
+WITAN_ERASURE_LOG_DIR_HOST="$(mktemp -d)"
+export WITAN_SECRETS_DIR WITAN_ERASURE_LOG_DIR_HOST
 export WITAN_PORT="${CHECK_PORT:-3102}"
 export WITAN_PUBLIC_BASE_URL="http://localhost:${WITAN_PORT}"
 DC="docker compose"
 
-cleanup() { $DC down -v >/dev/null 2>&1 || true; rm -rf "$WITAN_SECRETS_DIR"; }
+cleanup() { $DC down -v >/dev/null 2>&1 || true; rm -rf "$WITAN_SECRETS_DIR"; rm -rf "$WITAN_ERASURE_LOG_DIR_HOST" 2>/dev/null || true; } # on Linux the last one belongs to the service user by now
 trap cleanup EXIT
 $DC down -v >/dev/null 2>&1 || true
 

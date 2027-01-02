@@ -13,6 +13,7 @@ import { createKeyringOwner, createKeyringStore, type AuditEpochRow, type Keyrin
 import { CryptoError } from "./aead.js";
 import { info, lp } from "./encoding.js";
 import { deriveKey } from "./kdf.js";
+import { erasureLogKey } from "../keyring/erasure-log.js";
 import { KekIdMismatch, KeyFileError, LocalKeyProvider } from "./local-provider.js";
 import type { KeyProvider } from "./provider.js";
 
@@ -351,6 +352,11 @@ export class KeyService {
   setupGuardMac(keyForm: string): string {
     return createHmac("sha256", this.lookupKey()).update(lp("witan/v1/builtin-setup-guard")).update(lp(keyForm)).digest("hex");
   }
+  /** The key of the tags in the file copy of the erasure log (REQ-CRYPT-132 item 2). */
+  erasureLogKey(): KeyObject {
+    if (!this.serving() || !this.orgKey) throw new KeyServiceUnavailable();
+    return erasureLogKey(this.orgKey, this.currentOrgId, this.orgKeyVersion);
+  }
   paginationKey(day: number): KeyObject {
     return this.key("witan/v1/page", this.currentOrgId, day);
   }
@@ -530,6 +536,9 @@ export interface OwnerAuditKeys {
   epoch: number;
   macKey: KeyObject;
   sealKey: KeyObject;
+  /** The current org key version, and its key for the tags of the erasure log's copy (REQ-CRYPT-132). */
+  orgKeyVersion: number;
+  erasureLogKey: KeyObject;
 }
 
 /**
@@ -550,7 +559,7 @@ export async function ownerAuditKeys(cfg: Config, clock: Clock, opts: { log?: (m
     if (rows.length !== 1) throw new AuditUnavailable("audit_epoch");
     const epoch = (rows[0] as AuditEpochRow).epoch;
     const { macKey, sealKey } = deriveAuditKeys(ev.orgKey, record.orgId, epoch);
-    return { orgId: record.orgId, epoch, macKey, sealKey };
+    return { orgId: record.orgId, epoch, macKey, sealKey, orgKeyVersion: record.version, erasureLogKey: erasureLogKey(ev.orgKey, record.orgId, record.version) };
   } finally {
     await ring.close();
   }

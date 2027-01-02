@@ -25,7 +25,8 @@ import { StartupRefusal, refuseDebugOptions, unlockKeys, type KeyService } from 
 import { runItemMigrations, runKeyringMigrations } from "./db/migrate.js";
 import { createPool, createTransitionPool, serverSupportsTransactionTimeout } from "./db/pool.js";
 import { indexerConfig, provisionAppRole, provisionIndexerRoles, runtimeConfig } from "./db/roles.js";
-import { createKeyringStore } from "./keyring/store.js";
+import { ErasureCopy } from "./keyring/erasure-copy.js";
+import { createKeyringOwner, createKeyringStore, FINISH_RESTORE } from "./keyring/store.js";
 import { guardedSweep, SWEEP_INTERVAL_MS } from "./items/wrap-sweep.js";
 
 /** How often a server still waiting for setup looks for the org key (final review Q1). */
@@ -74,6 +75,24 @@ export interface Server {
   inProgress: InProgress;
   readAudit: ServingReadAuditSink;
   toolLimiter: ToolCallLimiter;
+}
+
+/** Nothing starts on a backup that was put back in part (REQ-CRYPT-062). */
+async function refuseOpenRestore(cfg: Config): Promise<void> {
+  const ring = await createKeyringOwner(cfg).catch((e: unknown) => {
+    if ((e as { code?: string }).code === "3D000") return null; // no keyring yet
+    throw e;
+  });
+  const open = await ring
+    ?.restoreOpen()
+    .catch((e: unknown) => {
+      if ((e as { code?: string }).code === "3D000") return null;
+      throw e;
+    })
+    .finally(() => ring.close());
+  if (open) {
+    throw new StartupRefusal("restore_open", `witan: cannot start. A backup was put back at ${open.at.toISOString()}, and that is not finished.\nFinish it with the server stopped, in the service backup: ${FINISH_RESTORE}`);
+  }
 }
 
 /**
@@ -133,6 +152,8 @@ export async function createServer(
   configureBlocklist(cfg.passwordBlocklistFile);
   refuseDebugOptions(env, process.execArgv);
   await refuseOrdinaryOwner(ownerUrls(cfg));
+  // Before any migration: a refused start changes nothing.
+  await refuseOpenRestore(cfg);
   // An earlier release's directory (plaintext names and hashes, no sealed marker): the checks that write nothing run before any migration of this release, so a
   // refused upgrade has changed neither store, schema included (REQ-CRYPT-129, Cass I2).
   await checkBeforeMigrations({
@@ -163,6 +184,11 @@ export async function createServer(
   const runtime = runtimeConfig(cfg);
   // From here on this process is a running server for `witan restore`: one shared advisory lock for its life (BP-27 call 26).
   const servingLock = await startServingLock({ connectionString: runtime.databaseUrl, log: extra.log ?? (() => undefined) });
+  // No restore can begin any more. One that held the lock until now can have stopped half way.
+  await refuseOpenRestore(cfg).catch(async (e: unknown) => {
+    await servingLock.close();
+    throw e;
+  });
   const keys = await unlockKeys(cfg, clock, {
     ...(extra.log ? { log: extra.log } : {}),
     ...(extra.wrapProvider ? { provider: extra.wrapProvider(new LocalKeyProvider(cfg.kekFile, (m) => (extra.log ?? (() => undefined))(m))) } : {}),
@@ -209,6 +235,12 @@ export async function createServer(
   // The gate's check is the only thing that clears a sticking integrity failure of the append path (fix round 1 item 2).
   const recheck = async (): Promise<void> => void (await recheckAudit({ gate, audit }));
   await recheck();
+  // The erasure log as a file outside the database (REQ-CRYPT-132): brought up to date after each erased key, at the start, when setup has made the keys, and every
+  // hour. Nothing waits for it.
+  const erasureCopy = new ErasureCopy({ dir: cfg.erasureLogDir, ring, keys, alerts: { pool, clock }, log: log0 });
+  ring.onErased = () => void erasureCopy.run();
+  void erasureCopy.run();
+  keys.onReady(() => void erasureCopy.run());
   // Actions in progress (REQ-AUD-020 item 5): every one is resumed from its first unfinished step before the first request is served, again when the
   // key service picks up a key, and every hour while it serves. The resumers are registered here, before the
   // first call; each is idempotent, and one that fails keeps its row for the next try. There is none for `person.erase` yet.
@@ -342,6 +374,7 @@ export async function createServer(
   const stopRecount = guard.startRecount();
   const sweepTimer = setInterval(() => {
     void sweep();
+    void erasureCopy.run();
     void guard.expire().catch((e: unknown) => extra.log?.(`guard expiry failed: ${failureClass(e)}`));
     // A cap (password or factor) whose disable never committed is tried again (Task 3R, S2): the hourly tick of the account guard.
     void guard.retryStaleCaps({ accounts, sessions }).catch((e: unknown) => extra.log?.(`cap retry failed: ${failureClass(e)}`));
@@ -378,6 +411,7 @@ export async function createServer(
     readAuditMaintenance.stop();
     await projection?.idle();
     await verifier.idle();
+    await erasureCopy.idle();
     await keys.close();
     // What the alert queues counted in this period is written before their pools close (REQ-CRYPT-130 item 8).
     await closeAlerts(pool).catch(() => undefined);

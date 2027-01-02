@@ -71,6 +71,9 @@ describe("alerts page (wireframe 17)", () => {
       alert("P2", { kind: "passkey_counter", count: 1 }),
       alert("D1", { kind: "directory_plaintext", count: 1 }),
       alert("R1", { kind: "read_audit", count: 1 }),
+      alert("E1", { kind: "erasure_log_behind", count: 1 }),
+      alert("E2", { kind: "erasure_log_ahead", count: 1 }),
+      alert("E3", { kind: "erasure_log_replaced", count: 1 }),
     ]);
     const r = await a.get("/admin/alerts", "admin");
     const t = textOf(r.body);
@@ -82,6 +85,14 @@ describe("alerts page (wireframe 17)", () => {
     expect(t).toContain("After the last upgrade, some account data was still found stored without encryption.");
     expect(t).not.toContain("could not open the key that protects this organisation");
     expect(t).toContain("A record of who opened which notes could not be opened. It may have been changed. Ask the person who runs the server to look at it.");
+    expect(t).toContain("Witan keeps a list of deleted notes in a file outside the database. That file is missing, or it has not been up to date for more than an hour.");
+    expect(t).toContain(
+      "The file with the list of deleted notes has a delete that the database does not know. The database was probably put back from an older backup, so a note that somebody deleted may be readable again. Tell the person who runs the server now. A restore with that file puts it right. Until then, nobody should delete a note, because that makes the restore harder.",
+    );
+    expect(t).toContain(
+      "The file with the list of deleted notes was damaged, or it belongs to another Witan server. Witan kept it under another name and wrote a new one from the database. Tell the person who runs the server. If the database was put back from an older backup, a note that somebody deleted may be readable again. If two servers use the same folder, each needs its own.",
+    );
+    expect(r.body).toContain('aria-label="Mark as seen: list of deleted notes was damaged or not ours"');
     const cards = r.body.split('<div class="block">');
     const note = cards.find((c) => c.includes("A stored note"))!;
     expect(note).not.toMatch(/reference|<a href/);

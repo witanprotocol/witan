@@ -84,6 +84,19 @@ test("only the backup service reaches the backup folder: it is outside the datab
   assert.match(readFileSync(fileURLToPath(new URL("../.gitignore", import.meta.url)), "utf8"), /^deploy\/compose\/backups\/$/m);
 });
 
+test("the erasure log lies outside the database volume and the backup folder: only the server writes it, and the backup reads it", () => {
+  const folder = "${WITAN_ERASURE_LOG_DIR_HOST:-./erasure-log}:/erasure-log";
+  const mounts = (name) => service(name).split("\n").filter((l) => /^\s+- .*:\/erasure-log/.test(l)).map((l) => l.trim().slice(2));
+  assert.deepEqual(["db", "kek-init", "witan", "backup"].map(mounts), [[], [folder], [folder], [`${folder}:ro`]]);
+  for (const name of ["kek-init", "witan", "backup"]) assert.match(service(name), /^\s+WITAN_ERASURE_LOG_DIR: \/erasure-log$/m, name);
+  for (const [file, line] of [[".gitignore", "deploy/compose/erasure-log/"], [".dockerignore", "deploy/compose/erasure-log"]]) {
+    assert.ok(readFileSync(fileURLToPath(new URL(`../${file}`, import.meta.url)), "utf8").split("\n").includes(line), file);
+  }
+  for (const f of ["persistence", "keys", "backup"]) {
+    assert.match(readFileSync(fileURLToPath(new URL(`check-compose-${f}.sh`, import.meta.url)), "utf8"), /^export .*WITAN_ERASURE_LOG_DIR_HOST/m, `${f}: a folder of its own`);
+  }
+});
+
 test("a check script that ends with `down -v` takes its project name from nowhere else", () => {
   for (const f of ["persistence", "keys", "backup"]) {
     const script = readFileSync(fileURLToPath(new URL(`check-compose-${f}.sh`, import.meta.url)), "utf8");

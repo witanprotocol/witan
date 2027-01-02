@@ -29,7 +29,8 @@ export function parseErasureBound(env: NodeJS.ProcessEnv): number {
 }
 
 export const PARTIAL = ".partial";
-const stamp = (at: Date): string => at.toISOString().replace(/\.\d+Z$/, "Z").replace(/[-:]/g, "");
+/** A start time in a file name. */
+export const stamp = (at: Date): string => at.toISOString().replace(/\.\d+Z$/, "Z").replace(/[-:]/g, "");
 
 /**
  * `witan-items-<start>-<pair>.age`, and `witan-keyring-<start>-<bound>d-<pair>.age`: the bound in force at the dump is in the name, so a bound raised later

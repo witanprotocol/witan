@@ -29,7 +29,8 @@ export type ItemFailure = (typeof ITEM_FAILURES)[number];
  * floor, missing, under another name, or not authentic), a group name that fails to open, a scope name that fails to open (no subject), an item version's failure (`item_` and the failure), a status
  * and scope combination that is not allowed (item 9), a break of the audit chain at a `seq`, a passkey counter that went back, the org key lost from the
  * keyring, directory columns still in plaintext after the upgrade (REQ-CRYPT-129), and a read audit
- * record or its period key that does not open (no subject: it never says whose record).
+ * record or its period key that does not open (no subject: it never says whose record), and the file copy of the erasure log that is missing entries for over an
+ * hour, that knows a delete the keyring does not, or that was damaged or another brain's and is replaced (REQ-CRYPT-132 item 3).
  */
 export const ALERT_KINDS = [
   "person_record",
@@ -42,8 +43,11 @@ export const ALERT_KINDS = [
   "keyring",
   "directory_plaintext",
   "read_audit",
+  "erasure_log_behind",
+  "erasure_log_ahead",
+  "erasure_log_replaced",
 ] as const;
-export type AlertKind = "person_record" | "group_name" | "scope_name" | `item_${ItemFailure}` | "status_scope" | "audit_chain" | "passkey_counter" | "keyring" | "directory_plaintext" | "read_audit";
+export type AlertKind = "person_record" | "group_name" | "scope_name" | `item_${ItemFailure}` | "status_scope" | "audit_chain" | "passkey_counter" | "keyring" | "directory_plaintext" | "read_audit" | "erasure_log_behind" | "erasure_log_ahead" | "erasure_log_replaced";
 
 /**
  * What an alert is about. Only `person` (the account whose record failed, never a reader), `group`, `signing_key` and `audit_seq` are shown on the admin

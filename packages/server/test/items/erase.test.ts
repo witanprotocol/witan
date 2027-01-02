@@ -733,7 +733,7 @@ describe("erase (T7)", () => {
 
     it("a second destroy waits until the first one ends, and takes the next number", async () => {
       const [one, two] = [await a.e.kr.connect(), await a.e.kr.connect()];
-      const call = "select witan_erase_data_key($1, $2, 'sc_x', now(), 'act_x') as ok";
+      const call = "select witan_erase_data_key($1, $2, 'sc_x', now(), 'act_x', '') as ok";
       try {
         await one.query("begin");
         expect((await one.query(call, ["iv_1", "dk_1"])).rows).toEqual([{ ok: true }]);

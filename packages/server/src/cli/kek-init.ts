@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
 import { randomBytes } from "node:crypto";
-import { chmodSync, chownSync, closeSync, statSync, fsyncSync, linkSync, lstatSync, openSync, unlinkSync, writeSync } from "node:fs";
-import { dirname } from "node:path";
+import { chmodSync, chownSync, closeSync, statSync, fsyncSync, lchownSync, linkSync, lstatSync, openSync, unlinkSync, writeSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import pg from "pg";
 import { formatKeyFile } from "../crypto/local-provider.js";
+import { ERASURE_LOG_FILE } from "../keyring/erasure-log.js";
 import { exitAfterFlush } from "../util/exit.js";
 
 /**
@@ -106,6 +107,21 @@ export function makeFolderTraversable(dir: string, serviceUid: number): boolean 
   return true;
 }
 
+/**
+ * Gives the folder of the erasure log's file, and the file, to the service user (REQ-CRYPT-132): Docker makes a missing folder as root, and the server could then not
+ * write there. It never stops the start, because the server works without the file and tells an admin.
+ */
+export function giveErasureLogFolder(dir: string, uid: number, log: (m: string) => void): void {
+  try {
+    for (const path of [dir, join(dir, ERASURE_LOG_FILE)]) {
+      const st = lstatSync(path, { throwIfNoEntry: false });
+      if (st && !st.isSymbolicLink() && st.uid !== uid) lchownSync(path, uid, st.gid);
+    }
+  } catch {
+    log("kek-init: the folder of the erasure log could not be given to the service user. If the server says that it cannot write the copy of the erasure log, make that folder (WITAN_ERASURE_LOG_DIR_HOST) writable for it.");
+  }
+}
+
 export interface KekInitOptions {
   keyFilePath: string;
   keyringUrl: string;
@@ -159,6 +175,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     exitAfterFlush(1);
   } else {
     const uid = env["WITAN_KEK_OWNER_UID"] ? Number(env["WITAN_KEK_OWNER_UID"]) : undefined;
+    const erasureLogDir = env["WITAN_ERASURE_LOG_DIR"];
+    if (erasureLogDir && uid !== undefined) giveErasureLogFolder(erasureLogDir, uid, (m) => console.log(m));
     runKekInit({ keyFilePath: path, keyringUrl: url, ...(uid !== undefined ? { uid } : {}), log: (m) => console.log(m) }).catch((err: unknown) => {
       console.error(err instanceof KekInitRefused ? err.message : "kek-init: failed");
       exitAfterFlush(1);
