@@ -9,6 +9,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { DEFAULT_CLIENT, HttpAdapter } from "../adapter.js";
 import { nxEq } from "../assertions.js";
 import { FIXTURE_DIRECTORY, FIXTURE_LEAK006 } from "../fixture.js";
+import { withoutRandom } from "../grep.js";
 import { notBuilt } from "./support.js";
 import { canaryBody, expectNoCanary, expectNxEq, knownOwnNotes, nextCursor, resultIds, type AgentName, type ToolResult, type World } from "./world.js";
 
@@ -157,7 +158,25 @@ export function leakCases(w: World): void {
       expect((await w.adapter.inspect(w.items["PA"]!.versionId)).fields["status"]).toBe("private");
       expect((await w.adapter.inspect(w.items["PF"]!.versionId)).fields["status"]).toBe("pending");
     });
-    notBuilt("TC-LEAK-003 other tools", "brain_supersede, brain_delete and brain_approve are not built (REQ-TOOL-001)");
+    it("TC-LEAK-003 supersede: another user's private or pending item reveals nothing", async () => {
+      // REQ-AUTHZ-032, REQ-SEC-033; REQ-TOOL-007, 008
+      const correct = (id: string) => w.call("bob", "claude", "brain_supersede", { item_id: id, title: "Not mine", content: "Not mine to correct." });
+      const random = await correct(randomId());
+      expect(w.code(random)).toBe("not_found");
+      for (const key of ["PA", "PF"]) expectNxEq(await correct(w.id(key)), random, `NX-EQ(${key})`);
+      expect((await w.adapter.inspect(w.items["PA"]!.versionId)).fields["status"]).toBe("private");
+      expect((await w.adapter.inspect(w.items["PF"]!.versionId)).fields["status"]).toBe("pending");
+    });
+    it("TC-LEAK-003 delete: another user's private or pending item reveals nothing", async () => {
+      // REQ-AUTHZ-032, REQ-SEC-033; REQ-TOOL-007, 008
+      const erase = (id: string) => w.call("bob", "claude", "brain_delete", { item_id: id });
+      const random = await erase(randomId());
+      expect(w.code(random)).toBe("not_found");
+      for (const key of ["PA", "PF"]) expectNxEq(await erase(w.id(key)), random, `NX-EQ(${key})`);
+      expect((await w.adapter.inspect(w.items["PA"]!.versionId)).fields["status"]).toBe("private");
+      expect((await w.adapter.inspect(w.items["PF"]!.versionId)).fields["status"]).toBe("pending");
+    });
+    notBuilt("TC-LEAK-003 other tools", "brain_approve is not built (REQ-TOOL-001)");
 
     it("TC-LEAK-004 group item is not found from another group", async () => {
       // REQ-AUTHZ-002, 017, 020
@@ -266,6 +285,37 @@ export function leakCases(w: World): void {
       expectNxEq(hidden, random, "NX-EQ(F1 as source)");
       expectNoCanary([hidden.text], ["F1"], [w.id("F1")]);
       expect((await w.call("bob", "claude", "brain_remember", cite(w.id("SA1")))).isError, "control: a readable source is accepted").toBe(false);
+      // carol may read PF only to review it, so it is no source for her either.
+      expect((await getItem(w, "carol", "claude", w.id("PF"))).isError, "control: carol reads PF to review it").toBe(false);
+      const stored = async (): Promise<string> => w.adapter.sql("item", "select count(*) from item_versions");
+      const held = await stored();
+      const review = await w.call("carol", "claude", "brain_remember", cite(w.id("PF")));
+      const carolRandom = await w.call("carol", "claude", "brain_remember", cite(randomId()));
+      expect(w.code(carolRandom)).toBe("not_found");
+      expectNxEq(review, carolRandom, "NX-EQ(PF as source) for carol");
+      expectNoCanary([review.text], ["PF"], [w.id("PF")]);
+      expect(await stored(), "nothing is stored for the refused citations").toBe(held);
+    });
+
+    it("TC-LEAK-015 supersede: citing a hidden item in a correction of a private note fails like a nonexistent one", async () => {
+      // REQ-AUTHZ-034; REQ-TOOL-103
+      const state = async (): Promise<string> => w.adapter.sql("item", "select count(*), count(*) filter (where status = 'superseded') from item_versions");
+      for (const [user, label] of [["bob", "F1"], ["carol", "PF"]] as const) {
+        const own = await w.call(user, "claude", "brain_remember", { title: "Draft to correct", content: "A private note." });
+        expect(own.isError, own.text).toBe(false);
+        const id = itemIdOf(own);
+        const cite = (source: string) => w.call(user, "claude", "brain_supersede", { item_id: id, title: "Source probe", content: "A note with one source.", sources: [{ type: "item", item_id: source }] });
+        const held = await state();
+        const hidden = await cite(w.id(label));
+        const random = await cite(randomId());
+        expect(w.code(random), user).toBe("not_found");
+        expectNxEq(hidden, random, `NX-EQ(${label} as source of a correction) for ${user}`);
+        expectNoCanary([hidden.text], [label], [w.id(label)]);
+        expect(await state(), `${user}: nothing is stored and no note is replaced`).toBe(held);
+        expect((await w.adapter.inspect(id)).fields["status"], `${user}: the note keeps its status`).toBe("private");
+        expect((await cite(w.id("ORG1"))).isError, `${user}: control: a readable source is accepted`).toBe(false);
+        expect((await w.adapter.inspect(id)).fields["status"], `${user}: control: and the note is replaced`).toBe("superseded");
+      }
     });
 
     it("TC-LEAK-016 proposing into a non-member scope fails like a nonexistent scope (remember)", async () => {
@@ -305,6 +355,33 @@ export function leakCases(w: World): void {
       for (const r of [bob, newbie, paged]) for (const h of hidden) expect(r.captured.body, `${h} appears nowhere`).not.toContain(h);
       // Control: alice, a member, is given S-fin.
       expect(listed(await w.call("alice", "claude", "brain_list_scopes", { limit: 50 }))).toContain(w.scope("S-fin"));
+    });
+    it("TC-LEAK-017 a scope the writer has left is not named in her pending version", async () => {
+      // REQ-ITEM-012, 013; REQ-AUTHZ-035
+      const marker = `leftscope${randomBytes(6).toString("hex")}`;
+      const made = await w.call("alice", "claude", "brain_remember", { title: marker, content: `${marker} body.`, target_scope_id: w.scope("S-fin") });
+      expect(made.isError, made.text).toBe(false);
+      const id = itemIdOf(made);
+      const target = (r: ToolResult): unknown => (r.structured as { item: { target_scope?: { id: string } } }).item.target_scope?.id;
+      await w.adapter.removeMember("G-fin", "alice");
+      try {
+        const got = await getItem(w, "alice", "claude", id);
+        expect(got.structured, got.text).toMatchObject({ item: { id, status: "pending" } });
+        expect(target(got), "no target_scope").toBeUndefined();
+        const all = await pendingList(w, "alice");
+        expect(all.ids, "control: the list holds W").toContain(id);
+        const inFin = await w.call("alice", "claude", "brain_list_pending", { scope_id: w.scope("S-fin") });
+        expectNxEq(inFin, await w.call("alice", "claude", "brain_list_pending", { scope_id: randomId() }), "the filter by S-fin");
+        const found = await search(w, "alice", "claude", marker);
+        expect(idsWithMarker(found, marker), "control: the search finds W").toContain(id);
+        for (const body of [got.captured.body, ...all.bodies, inFin.captured.body, found.captured.body]) {
+          expect(body, "the ID of S-fin appears nowhere").not.toContain(w.scope("S-fin"));
+          expect(withoutRandom(body), "the name S-fin appears nowhere").not.toContain("S-fin");
+        }
+      } finally {
+        await w.adapter.addMember("G-fin", "alice");
+      }
+      expect(target(await getItem(w, "alice", "claude", id)), "a member again: the target is named").toBe(w.scope("S-fin"));
     });
     notBuilt("TC-LEAK-018", "change events and subscriptions/listen are not built");
 
@@ -396,11 +473,8 @@ export function leakCases(w: World): void {
       expect(new Set(found), "search returns ORG1 only").toEqual(new Set([w.id("ORG1")]));
       expectNoCanary(bodies, ["PA", "PB", "F1", "SA1", "PF"]);
     });
-    notBuilt("TC-LEAK-024", "brain_supersede is not built (REQ-TOOL-001, slice 2b)");
 
-    notBuilt("TC-LEAK-026", "version numbers over supersede, approve and delete are not built (slice 2b)");
 
-    notBuilt("TC-LEAK-036", "deleting a source through the approval page and withholding are not built (slice 2b)");
 
     it("TC-LEAK-037 two-step laundering through a private note (snapshot)", async () => {
       // REQ-SEC-050, 057, 036, 037. Slice 2a records the snapshot at write time; the declassification step is slice 2b.
@@ -430,7 +504,6 @@ export function leakCases(w: World): void {
         w.forget();
       }
     });
-    notBuilt("TC-LEAK-038", "withholding a superseded derived version is not built (slice 2b)");
 
     it("TC-LEAK-039 unavailable does not depend on the item", async () => {
       // REQ-AUTHZ-043, 019, 001; REQ-TOOL-009
@@ -469,8 +542,6 @@ export function leakCases(w: World): void {
     notBuilt("TC-LEAK-041", "Entra ID mode (decision #105)");
     notBuilt("TC-LEAK-042", "Entra ID mode (decision #105)");
     notBuilt("TC-LEAK-043", "Entra ID mode (decision #105)");
-    notBuilt("TC-LEAK-050", "brain_delete is not built (REQ-TOOL-001, slice 2b)");
-    notBuilt("TC-LEAK-051", "brain_delete and the approval page are not built (slice 2b)");
     notBuilt("TC-LEAK-052", "personal-data erasure is not built (slice 5)");
     notBuilt("TC-LEAK-053", "personal-data erasure and its audit record are not built (slice 5)");
     notBuilt("TC-LEAK-054", "personal-data erasure is not built (slice 5)");
@@ -517,9 +588,7 @@ export function leakCases(w: World): void {
       }
     });
 
-    notBuilt("TC-LEAK-070", "declassification and deleting a source are not built (slice 2b)");
-    notBuilt("TC-LEAK-072", "declassification and the approval page are not built (slice 2b)");
-    notBuilt("TC-LEAK-073", "history events, restore and declassification are not built (slices 2b and 5)");
+    notBuilt("TC-LEAK-073 erased person", "personal-data erasure (TC-LEAK-052) is not built (slice 5); the other events are in restore.ts");
 
     it("TC-LEAK-074 search returns published versions and own drafts only (steward search)", async () => {
       // REQ-AUTHZ-020; REQ-RET-003; REQ-WRT-004. A steward may read a ready pending version of her scope (slice 2b), so its ID may appear in the provenance of another
@@ -534,7 +603,8 @@ export function leakCases(w: World): void {
       expectNoCanary([hana.text], ["PF"], []);
       expect(resultIds(await search(w, "hana", "claude", canaryBody("F1"))), "control: hana finds F1").toContain(w.id("F1"));
     });
-    notBuilt("TC-LEAK-074 superseded", "brain_supersede and the steward's read of a pending version are not built (slice 2b)");
+    notBuilt("TC-LEAK-094", "setting titles aside on the Brain pages is not built (REQ-BRAIN-020)");
+    notBuilt("TC-LEAK-110", "setting titles aside on the Brain pages is not built (REQ-BRAIN-020)");
 
     it("TC-LEAK-079 rate limiting does not depend on what a call names", { timeout: 120_000 }, async () => {
       // REQ-TOOL-014; REQ-AUTHZ-030

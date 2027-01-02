@@ -70,8 +70,9 @@ describe("builtin directory", () => {
     const b = newPersonHandle();
     expect(a).not.toBe(b);
     expect(a).toMatch(/^[a-z2-7]{26}$/); // 128 bits in base32
-    const handle = await addUser("alice@example.com", "correct horse battery");
-    expect(handle).not.toContain("alice");
+    // A name of thirteen letters: a short one (`alice`) can stand in a random handle by chance.
+    const handle = await addUser("alicefinanced@example.com", "correct horse battery");
+    expect(handle).not.toContain("alicefinanced");
   });
 
   it("stores passwords as Argon2id, in the sealed record, and keeps no hash column", async () => {

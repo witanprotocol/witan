@@ -7,13 +7,14 @@
 // is made on the admin page, never through the seam. Clauses that need a setup this file does not build stay declared in the earlier files, with the reason reworded.
 import { randomBytes } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { ADMIN_PATH, outcomeOf } from "../admin-driver.js";
+import { ADMIN_PATH, nextPageHref, outcomeOf } from "../admin-driver.js";
 import { FIXTURE_AGENT_GRANTS, keyForm } from "../fixture.js";
 import { nameCanary } from "../grep.js";
-import { uniq } from "./approval-support.js";
+import { confirmDeclass, confirmOnPage, deleteOnPage, propose, rejectOnPage, stateOf, uniq } from "./approval-support.js";
 import { adminSupport } from "./admin-support.js";
 import { firstDifference, withoutTable } from "./dir-support.js";
-import { fixtureSanity, itemIdOf, randomId } from "./leak.js";
+import { fixtureSanity, getItem, itemIdOf, randomId } from "./leak.js";
+import { newPageAlerts, notBuilt } from "./support.js";
 import { canaryBody, expectNxEq, resultIds, type World } from "./world.js";
 
 export function adminClauseCases(w: World): void {
@@ -285,6 +286,134 @@ export function adminClauseCases(w: World): void {
       for (const p of pages) for (const s of secrets) expect(p.html.includes(s), `${p.url.pathname} shows nothing of ${s.slice(0, 14)}`).toBe(false);
     });
 
+    /** The row of this action on the audit page of `user`, without its time: found by its place among the entries about notes, newest first. */
+    const entryFor = async (user: string, action: string): Promise<string> => {
+      const order = (await a.sql("item", `select f.action_id from (select distinct on (action_id) action_id, time_text from audit_records order by action_id, seq) f
+        where exists (select 1 from audit_records r where r.action_id = f.action_id and r.action like 'version.%') order by f.time_text collate "C" desc, f.action_id collate "C" desc`)).trim().split("\n");
+      let at = order.indexOf(action);
+      expect(at, "the log holds the action").toBeGreaterThanOrEqual(0);
+      const b = await S.fresh(user);
+      for (let page = await adm.auditPage(b, { what: "versions" }); ; ) {
+        const entries = [...page.html.matchAll(/<tr\b[^>]*>([\s\S]*?)<\/tr>/g)].map((x) => x[1] as string).filter((x) => x.includes("<td"));
+        const row = entries[at];
+        if (row !== undefined) return row.replace(/<time\b[\s\S]*?<\/time>/g, "TIME");
+        const next = nextPageHref(page);
+        expect(entries.length > 0 && next !== undefined, `${user}'s audit page lists the action`).toBe(true);
+        at -= entries.length;
+        page = await b.get(next as string);
+      }
+    };
+
+    it("TC-AUD-006 second run: the entry of a rejection tells an admin only of their own note that came back (REQ-AUD-051)", { timeout: 1_200_000 }, async () => {
+      // The two deployments of the case are two rejections in this one: without and with the notes H and C. An account of this case with a second factor stands for
+      // hana, who has none and could not open the admin page.
+      const hana = await D.totpAccount("hana", { groups: ["G-fin"] });
+      const carol2 = await D.plainAccount("carol2", { groups: ["G-fin"] });
+      const fin = w.scope("S-fin");
+      for (const u of [hana, carol2]) await a.addSteward(fin, u.user);
+      /** alice's P, rejected by carol, and the notes that were written from it. The ID of the action. */
+      const rejection = async (readers: string[]) => {
+        await w.quiesceReads(600);
+        const p = await propose(w, "alice", "S-fin");
+        const built = [];
+        for (const user of readers) {
+          expect((await getItem(w, user, "claude", p.itemId)).isError, `${user} reads P`).toBe(false);
+          built.push(await propose(w, user, "org"));
+        }
+        const m = await S.mark();
+        await rejectOnPage(await S.fresh("carol"), p.marker);
+        for (const x of [p, ...built]) expect(await stateOf(w, x), `${x.title} is private again`).toBe("private");
+        const recs = (await S.since(m)).filter((r) => r.action.startsWith("version."));
+        const action = (await a.sql("item", `select distinct action_id from audit_records where seq > ${String(m)} and action = 'version.reject'`)).trim();
+        return { p, built, recs, action };
+      };
+      try {
+        const alone = await rejection([]);
+        const both = await rejection([hana.user, carol2.user]);
+        const [h] = both.built as [(typeof both.built)[number]];
+        expect(both.recs.filter((r) => r.action === "version.system_reject").map((r) => r.refs.filter(([t]) => t === "version").map(([, id]) => id)).sort(), "the log holds one record for H and one for C").toEqual(both.built.map((x) => [x.versionId]).sort());
+        await S.makeAdmin(await S.fresh("dave"), hana.user);
+        const without = await entryFor("dave", alone.action);
+        const daves = await entryFor("dave", both.action);
+        expect(without, "control: the row is the rejection").toMatch(/rejected/);
+        expect(daves, "dave's entry is the same in both").toBe(without);
+        const hanas = await entryFor(hana.user, both.action);
+        expect(hanas, "hana reads that a note came back").toMatch(/returned/);
+        expect(hanas, "control: the other rejection returned none of hers").not.toBe(await entryFor(hana.user, alone.action));
+        expect(hanas.match(/returned/g), "and of one line, hers").toHaveLength(1);
+        for (const x of both.built) for (const s of [x.itemId, x.versionId, x.marker]) expect(hanas + daves, "no ID and no title").not.toContain(s);
+        // With no other note built on P, her entry is the same: no sign of C.
+        const hers = await rejection([hana.user]);
+        expect(hanas, "and no sign that there was another").toBe(await entryFor(hana.user, hers.action));
+
+        const again = await w.call(hana.user, "claude", "brain_propose", { item_id: h.itemId, target_scope_id: w.scope("org") });
+        expect(again.isError, again.text).toBe(false);
+        await confirmDeclass(await S.fresh("carol"), h.marker);
+        await confirmOnPage(await S.fresh("dave"), h.marker);
+        expect(await stateOf(w, h), "H is published").toBe("published");
+        expect((await getItem(w, "dave", "claude", h.itemId)).isError, "control: dave reads H now").toBe(false);
+        expect(await entryFor("dave", both.action), "dave's entry does not change").toBe(daves);
+      } finally {
+        await S.unmakeAdmin("dave", [hana.handle]);
+        for (const u of [hana, carol2]) await a.removeSteward(fin, u.user);
+      }
+    });
+
+    it("TC-AUD-006 third run: the entry of a delete tells of the notes it hid only an admin who may read the place of one, and never how many (REQ-AUD-051)", { timeout: 1_200_000 }, async () => {
+      // The two deployments of the case are two deletes in this one: without and with the notes B and A. Accounts of this case stand for alice, carol and frank as admins.
+      const [alice, carol, frank] = [await D.totpAccount("alice", { groups: ["G-fin"] }), await D.totpAccount("carol", { groups: ["G-fin"] }), await D.totpAccount("frank", { groups: ["G-sales"] })];
+      const published = async (writer: string, target: string, steward: string, sources: unknown[] = []) => {
+        const p = await propose(w, writer, target, { sources });
+        await confirmOnPage(await S.fresh(steward), p.marker);
+        expect(await stateOf(w, p), `setup: ${p.title} is published`).toBe("published");
+        return p;
+      };
+      const deletion = async (built: boolean) => {
+        await w.quiesceReads(600);
+        const o = await published("erin", "org", "dave");
+        await w.quiesceReads(600);
+        const cite = [{ type: "item", item_id: o.itemId }];
+        const b = built ? await published("bob", "S-sales", "frank", cite) : undefined;
+        const back = built ? await propose(w, alice.user, "S-fin", { sources: cite }) : undefined;
+        const m = await S.mark();
+        await deleteOnPage(w, "dave", await S.fresh("dave"), o);
+        if (b && back) expect([await stateOf(w, b), await stateOf(w, back)], "setup").toEqual(["withheld", "private"]);
+        const action = (await a.sql("item", `select distinct action_id from audit_records where seq > ${String(m)} and action = 'version.delete'`)).trim();
+        return { b, back, action, recs: (await S.since(m)).filter((r) => r.action.startsWith("version.")) };
+      };
+      const plain = await deletion(false);
+      const built = await deletion(true);
+      const [b, back] = [built.b, built.back] as [NonNullable<typeof built.b>, NonNullable<typeof built.back>];
+      const named = (action: string) => built.recs.filter((r) => r.action === action).map((r) => r.refs.filter(([t]) => t === "version").map(([, id]) => id));
+      expect([named("version.withhold"), named("version.system_reject")], "the log holds both").toEqual([[[b.versionId]], [[back.versionId]]]);
+      try {
+        for (const u of [alice, carol, frank]) await S.makeAdmin(await S.fresh("dave"), u.user);
+        const without = await entryFor("dave", plain.action);
+        const entries: Record<string, string> = {};
+        for (const u of ["dave", alice.user, carol.user, frank.user]) entries[u] = await entryFor(u, built.action);
+        const of = (u: string): string => entries[u] as string;
+        expect(of("dave"), "dave's entry is the same in both").toBe(without);
+        for (const u of [alice.user, carol.user, frank.user]) expect(await entryFor(u, plain.action), "control: the delete that hid nothing is the same for everyone").toBe(without);
+        expect(of(carol.user), "carol's is the same as dave's").toBe(of("dave"));
+        expect(of(alice.user), "alice reads that her own came back").toMatch(/returned/);
+        expect(of(alice.user), "and not that a note was hidden").not.toMatch(/withh|hid/i);
+        expect(of(frank.user), "frank's has one more action").not.toBe(of("dave"));
+        expect(of(frank.user), "with the marker").toMatch(/cannot see/);
+        expect(of(frank.user), "and not that a note came back").not.toMatch(/returned/);
+        for (const html of Object.values(entries)) {
+          for (const p of [b, back]) for (const s of [p.itemId, p.versionId, p.marker]) expect(html, "no ID and no title").not.toContain(s);
+          expect(html, "the number of hidden notes stands nowhere").not.toMatch(/withheld[^<]*\d|\d[^<]*withheld/i);
+        }
+        const again = await w.call(alice.user, "claude", "brain_propose", { item_id: back.itemId, target_scope_id: w.scope("S-fin") });
+        expect(again.isError, again.text).toBe(false);
+        await confirmOnPage(await S.fresh("carol"), back.marker);
+        expect((await getItem(w, carol.user, "claude", back.itemId)).isError, "control: carol reads A now").toBe(false);
+        expect(await entryFor(carol.user, built.action), "carol's entry does not change").toBe(of(carol.user));
+      } finally {
+        await S.unmakeAdmin("dave", [alice.handle, carol.handle, frank.handle]);
+      }
+    });
+
     it("TC-LEAK-025 admin page: 20 scopes created on the admin page have IDs that are random, not increasing and without the scope name (REQ-AUTHZ-036)", { timeout: 1_200_000 }, async () => {
       const d = await S.fresh("dave");
       const made: { name: string; id: string }[] = [];
@@ -303,6 +432,7 @@ export function adminClauseCases(w: World): void {
       expect(new Set(ids).size, "and no two are equal").toBe(20);
     });
 
+    notBuilt("TC-LEAK-081 (c), (d), (e)", "not written yet: what a lowered and a raised window do to the notes alice writes hours later");
     it("TC-LEAK-081 (a) and (b) admin page: a window of 59 minutes or 24 hours and 1 minute is refused; a change to 1 hour needs the freshness window and is applied inside it (REQ-SEC-072, 048)", { timeout: 900_000 }, async () => {
       const windowNow = async (): Promise<string> => (await a.sql("item", "select window_seconds from read_log_state")).trim();
       // The test build runs with a window of 600 seconds, which no setting.observation_window record can name (3600 to 86400): the case starts from 2
@@ -439,8 +569,8 @@ export function adminClauseCases(w: World): void {
       try {
         w.forget();
         await w.call("carol", "claude", "brain_get", { item_id: w.id("PA") });
+        expect(await newPageAlerts(a, before), "dave sees a new alert").not.toBe(before);
         const page = await (await S.fresh("dave")).get(ADMIN_PATH.alerts);
-        expect((await adm.alertRows(await S.fresh("dave"))).join("\n"), "dave sees a new alert").not.toBe(before);
         const added = cardHtml(page.html).filter((c) => !beforeCards.has(textOf(c)));
         expect(added.length, "the tampering added an alert card").toBeGreaterThan(0);
         for (const s of [w.id("PA"), pa, "CANARY-PA", await w.handle("carol")]) expect(added.some((c) => c.includes(s)), `the alert names no ${s.slice(0, 12)}`).toBe(false);

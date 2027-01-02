@@ -33,7 +33,7 @@ The optional tunnel profile connects from another address that is not trusted, s
 
 ## The limit on tool calls (REQ-TOOL-014)
 
-The server limits how many tool calls an agent can make, which slows down an agent caught in a loop or misled by a note. It does not stop one: at the default numbers one person can still store up to 2000 notes or changes a day, which is about 0.03 GB of plain text, and the records of up to 10000 calls. Keep watching the disk. An agent of a steward can still return 5 proposals an hour to their writers. Five limits apply to one person through one agent. The same person through all their agents together gets twice each number.
+The server limits how many tool calls an agent can make, which slows down an agent caught in a loop or misled by a note. It does not stop one: at the default numbers one person can still store up to 2000 notes or changes a day, which is about 0.03 GB of plain text, and the records of up to 10000 calls. Keep watching the disk. An agent of a steward can still return 5 proposals an hour to their writers, and an agent can delete 10 of the person's own private or waiting notes an hour. A request for the link to delete a shared note counts as one of these 10; the note itself is only deleted when a steward confirms on the page. Six limits apply to one person through one agent. The same person through all their agents together gets twice each number.
 
 | Setting | Default | Meaning |
 |---|---|---|
@@ -42,10 +42,11 @@ The server limits how many tool calls an agent can make, which slows down an age
 | `WITAN_TOOL_WRITES_PER_MINUTE` | `20` | Of those, calls of tools that change something, such as `brain_remember`, `brain_propose` and `brain_reject`. |
 | `WITAN_TOOL_WRITES_PER_DAY` | `1000` | The same, in 24 hours. |
 | `WITAN_TOOL_REJECTS_PER_HOUR` | `5` | Of those, calls of `brain_reject` in one hour. A steward with a longer queue goes on at `/approvals`, which this limit does not touch. |
+| `WITAN_TOOL_DELETES_PER_HOUR` | `10` | Of those, calls of `brain_delete` in one hour. A deletion cannot be undone. The earlier private drafts of a note go with it, and the call counts once. A call for a shared note only makes a link, and counts too. |
 
 Each value is a whole number from 1 to 10000 (100000 for the two day limits), set in `deploy/compose/.env` and read at the start; the limit cannot be turned off. A minute, hour or day begins with the first call that is let through, and when it ends the full number is allowed again, so up to twice the number can fall close together around that moment. Every call that is let through counts the same, whatever it names and whatever it returns. A refused call counts nowhere, so an agent that keeps trying does not make the wait longer.
 
-A refused call gets HTTP status 429 with a `Retry-After` header in seconds. The answer is the same whatever the call named. No limit is shared between people, so nobody can see from it that others are busy. An agent can notice that the same person's other agents are.
+A refused call gets HTTP status 429 with a `Retry-After` header in seconds. The answer is the same whatever the call named. These limits are not shared between people, so nobody can see from them that others are busy; the places for searches below are shared. An agent can notice that the same person's other agents are.
 
 An older client can send several calls in one request. They are let through together or not at all, so a request with more calls than the limit never gets through, whatever `Retry-After` says. One request holds at most 10 messages of any kind.
 
@@ -57,6 +58,26 @@ Two agents that use up their numbers use up everything their person has, also fo
 - For everybody at once, clear the counts. Stop the server first, because it writes its counts again when it stops: `docker compose -f deploy/compose/compose.yaml stop witan`, then `docker compose -f deploy/compose/compose.yaml exec db psql -U witan -d witan -c "delete from tool_call_counts"`, then start the server again.
 
  Requests without a valid token are refused with 401 and count on no limit here; put a limit for them at the proxy.
+
+## Many searches at once
+
+At most 6 searches run at the same time; the others wait for their turn, and turns go round the people who wait. The other tools and the pages keep the rest of the server's 10 database connections, so they still answer during a burst.
+
+One server has places for 400 searches, waiting and running together, and for 60 of one person. A search without a place gets the answer of the limit above: HTTP status 429, with `Retry-After: 5`. It counts on no limit. One agent can use up the 60 places of its own person, and that person's other agents then get the same answer. The 400 places are shared by everybody on the server, so an agent that is refused with few searches of its own can tell that others are busy. A search that has waited 30 seconds for its turn answers `unavailable`, without a time to try again. After the wait the server decides again whether the call is allowed.
+
+A full queue needs about 14 searches a second to get through within those 30 seconds. On a slower server the searches at its end answer `unavailable`.
+
+These numbers are fixed. What you can size is the processor of the database: a burst takes about as long as its number of searches divided by the searches your server answers in a second.
+
+Measured on one developer machine (18 cores, in use by other work), with the local embedding model and one server:
+
+| Database | Notes | 100 at once | 200 at once | 400 at once |
+|---|---|---|---|---|
+| All cores | 1000 | 1 s | 1.5 s | 3 s |
+| Half a core | 1000 | 2 s | 4 s | 8 s |
+| 1 core | 10000 | 6 s | 12 s | not measured |
+
+Every search in the table was answered. If searches answer 429 with `Retry-After: 5` or the log says `context unavailable: search_queue`, give the database more processor time first.
 
 ## Opening it to the network
 
@@ -153,13 +174,65 @@ Recovery codes are shown once, when a holder binds the first second factor. Keep
 - A version whose status and scope do not belong together stays denied and raises one alert per version per period (REQ-CRYPT-130 item 9).
 - This release has no out-of-band channel (such as email): admins learn of alerts, and of notices, only on the admin page and at their next sign-in.
 
+**Finding the note an alert is about.** The alerts screen never says which note it is, because an admin may not be allowed to read it. On the host, with your compose files:
+
+```sh
+docker compose -f deploy/compose/compose.yaml exec witan witan alerts
+```
+
+If the server does not run, use `run --rm --no-deps witan witan alerts` instead of `exec witan witan alerts`, with the database started. The command changes nothing. It lists every stored alert with its kind, the times it first and last happened, and how often. For a note (a kind that starts with `item_`, and `status_scope`) it adds the version ID and the data key ID, never a title, a place or a person. "No stored note has this ID now" means that the row is gone or that its ID was changed. An alert stays in the list for 90 days after it last happened, also when its cause is gone, and it happens again only when something tries to open the note.
+
+**An alert alone is no reason to restore.** The cause can be gone, and alerts from before a backup come back with it. First ask somebody who may read the note to open it. If it opens, there is nothing to do. If it does not, and the last time in the list moves on, the note is damaged.
+
+A damaged note stays hidden from everyone, and the other notes are not affected. A damaged note that was already hidden, because a note it was built on was deleted, stays on the list "Hidden notes" of its stewards as long as its data key opens. The list does not show its title, and the page tells them to ask you. They can also delete it for good. After that, a backup of the database alone cannot bring it back. Do not repair the row by hand. The way back is a restore from a backup made before the damage, and that takes the whole brain back to that time (see "Backups"); the damage can be older than the first time in the list. Keep the output to yourself: it says which note is damaged, and that is not for every admin to know.
+
 **Drafts.** What an admin typed before a step-up is kept in the server's memory only, for 30 minutes. A restart loses it, and it may end up in a core dump or in swap; turn off core dumps for the server process and use encrypted swap where you can.
 
 **Not built.** The page compares new account, group and scope names by their exact key form; the look-alike check of UTS #39 (a SHOULD) is planned for v0.1, so two names that only look alike are both accepted.
 
+## The read audit: who opened which notes (REQ-CRYPT-073, 074, 131)
+
+Every request that decrypts the title or the content of a note leaves one record, whether an agent asked for it or a person opened a page of the site. If the record cannot be written, the request gives no text: the agent gets `unavailable` and the page says "Unavailable". The server log then has a line that starts with `read audit:`. It names the kind of failure where the server knows it, and `error` where it does not. `period_key` means that the key of this week and the one made in its place both did not open: the keyring is damaged and needs a look, or a restore.
+
+A record says who (the person handle), through which agent (or none, on a page: `agent` is its entry on the admin page, `client_id` the ID the agent signed in with, cut at 200 characters with `"client_id_cut": true`), in which session, when, which versions were decrypted, and what was shown of each: `content`, `title` or `none`. `none` means that the server opened the version but the answer did not carry it, for example because the request failed later. A record never holds a title, content or a name. It is written before the answer is sent, so it can say more than was sent: that something was shown when the connection broke on the way, or `content` for a proposal, a rejection or a withdrawal that was then refused.
+
+Private notes are included. A record never shows a title or text, but with the database you can see that a person opened one of their own private notes, when, and through which AI app. A search lists every note in its results, also those the person did not look at. Tell the people who use this server that these records exist.
+
+**Reading it.** Only you can, on the host. No page, tool or agent shows these records, and an admin cannot see them.
+
+```sh
+docker compose exec -T witan witan read-audit --from 2026-12-01T00:00:00Z --to 2026-12-08T00:00:00Z > reads.jsonl
+```
+
+- `--from` is included and `--to` is not. Leave both out for everything.
+- `--person` takes a person handle, not a name. The address of a person's page on the admin page ends with it (`/admin/accounts/<handle>`).
+- The records are in order of their day, not of their time; sort them by `time` if you need to.
+- The command writes a `read_audit.read` record to the audit log before it writes anything else. It says which person and which range you asked for. Admins see it in the audit log.
+- Treat the output like the log of a door: it says who read what. Delete the file when you are done with it.
+- A line with `"damaged": true` is a row that was changed in the database, or whose key is gone (`missing_key`) or damaged (`bad_key`). You get it whatever person or range you asked for, because its handle and its day cannot be trusted, and the command then exits with status 1. The admins get one alert for such a run, which does not say whose record it is or how many there are. A row whose day was changed to a date in the future is not deleted by itself; you may delete it once you have looked at it.
+- Exit statuses: 0 done, 1 refused, failed or a damaged row found, 64 wrong arguments.
+
+**What the database shows.** A row has four readable fields: a random ID, the person handle, the day, and the ID of its key. The rest is sealed under a random key of that week, which is kept in the keyring. So a copy of the item store alone shows on which days a person's requests opened notes, and how often, but not which notes, when on that day, or through which agent. Every record is padded, so its size does not show the agent, or how many notes were opened up to about ten; a larger request takes a larger row. Three limits:
+
+- Someone who can change the database can delete rows, and nothing shows it.
+- "Not when on that day" holds for a dump. A copy of the database files with the write-ahead log also holds commit times, so it can show the time.
+- The running database also holds the read log of the last observation window, which is not sealed, and for a day after a note is deleted which notes and groups it was written from (IDs only); a copy of the database files can hold these IDs for longer.
+
+**A damaged key.** When the key of the current week does not open, the server makes a second one for that week, so reads go on, and the admins get an alert. The records under the damaged key show as `bad_key`. The damaged key is left in place: if you restore it from a keyring backup, they open again.
+
+**How much space it takes.** One row for each request that opened a note, about 1.5 KB on disk with its indexes, kept for about 91 days. The limits on tool calls (see "The limit on tool calls") bound what agents add: at the default numbers one person can cause at most 10,000 rows a day through their agents, about 15 MB. Pages have no such limit. Set an alert on free disk space: when the disk is full, reads stop too.
+
+| Requests that open a note | Rows a day | Disk a day | Disk after 91 days |
+|---|---|---|---|
+| 10,000 a day (100 people, 100 each) | 10,000 | 15 MB | 1.4 GB |
+| 1 a second, all day | 86,400 | 130 MB | 12 GB |
+| 100 a second, all day | 8.6 million | 13 GB | 1.2 TB |
+
+**How long it stays.** A record is deleted once 90 full days have passed after its day, and the key of a week once that is true for all its records. The server does this when it starts and every 15 minutes, by the date of the database. `witan backup` takes the records with the item store and the keys with the keyring, so both come back with `witan load`, and what has expired since then is deleted at the next start. A backup of the item store that you keep longer still holds the rows; without the key of their week they stay unreadable, also when you load it with `--keep-keyring`. This release does not delete the records of one person earlier.
+
 ## Backups
 
-`witan backup` is the backup of a Witan deployment. It writes two files, first the item store and then the keyring, and seals each one to a public key while it is being written, so nothing is on disk in the open. It leaves out the search index and the read log; the server makes both again. **A copy of the whole database volume is not a backup**: it holds the words of every live item and the read log in plain form, both stores in one file, and nothing deletes it in time. Such a copy has one use, as the way back during an upgrade (see "Upgrading from one alpha to the next"). The same goes for a snapshot of the disk or the virtual machine that holds the volume.
+`witan backup` is the backup of a Witan deployment. It writes two files, first the item store and then the keyring, and seals each one to a public key while it is being written, so nothing is on disk in the open. It leaves out the search index and the read log; the server makes both again. It also leaves out what the server keeps for a day about the sources of a deleted note. **A copy of the whole database volume is not a backup**: it holds the words of every live item and the read log in plain form, both stores in one file, and nothing deletes it in time. Such a copy has one use, as the way back during an upgrade (see "Upgrading from one alpha to the next"). The same goes for a snapshot of the disk or the virtual machine that holds the volume.
 
 It runs in its own compose service, `backup`, which is not part of `up`: each run starts a container, does one thing and ends. Only that service can write to the backup folder. The server cannot, so whoever takes over the server cannot delete or replace the backups in it.
 
@@ -224,6 +297,61 @@ Witan erases by destroying a key. A backup of the keyring still holds that key, 
 - **It does not protect against someone who has the key file.** The running server has it. After the server or its host was taken over, load only a backup from before that: the later ones can hold what the attacker put into the live database, and loading a backup runs the SQL in it with the rights of the database owner.
 - **An old backup stays genuine.** Someone can put an old pair in place of the new one. `witan load` prints when both files were made, and refuses a file whose name says something else; check that the times are the ones you expect.
 
+### Clearing the database files: `witan maintain` (REQ-CRYPT-056)
+
+When PostgreSQL deletes a row, the bytes stay in its files until they are written over. That is true for a key that Witan destroys, for example a signing key that was replaced, and for the words that leave the search index when it is built again. PostgreSQL's own clean-up (autovacuum) runs often on these tables, but it can leave such bytes in a page. `witan maintain` writes the tables again without them: the keys, the search index, the records of who read what, the lists of which note was built on which, and the planner statistics of both databases. It then checks each one. Exit status 0 means that this was proven for every table.
+
+Run it **at least once a week**, after a backup. Run it once more after each upgrade, after a restore or a loaded backup (a backup can bring back keys that the restore then destroys again), and, in a release that can erase a person, after each erasure. It runs in the `backup` service, needs no setting of its own, and the server keeps running. With your own path, compose files and project name:
+
+```sh
+docker compose -f deploy/compose/compose.yaml run --rm --no-deps -T backup witan maintain
+```
+
+(If you use the Caddy file, both files must be named, here and in `cron`: `-f deploy/compose/compose.yaml -f deploy/compose/compose.caddy.yaml`. With one of them the command stops and cleans nothing.)
+
+A line for `cron`, an hour after the backup of the same night, with the same changes:
+
+```
+15 4 * * 0 cd /srv/witan && COMPOSE_PROJECT_NAME=compose docker compose -f deploy/compose/compose.yaml run --rm --no-deps -T backup witan maintain
+```
+
+- **It never runs beside a backup, a load, a restore or a second `witan maintain`.** It says what is in the way and exits with 1. If your backup takes longer than an hour, leave more time.
+- **What waits.** While a table is written again, nobody can read or write it: search, opening a note, saving a note and signing in wait. Nobody can save a note while the list of which note was built on which is written. On a laptop, with rows made for the test, 500,000 keys (106 MB) took half a second and a search index of 100,000 notes (680 MB) took 3 seconds. Your times depend on your disk and your notes; each run prints its own. The server gives up on a statement after 10 seconds, so when a table takes longer than that, requests fail and do not only wait. Choose a quiet hour.
+- **Disk space.** The disk of the database needs room for **two copies of the largest of these tables, and some reserve**: the new table, and its copy in the write-ahead log. It also writes about as much to the write-ahead log as the tables with keys and the records of who read what are large. Soon after a load, a restore or another run it asks for more, up to the size of those tables once more, because PostgreSQL can then log their old pages too; when PostgreSQL has vacuumed the tables, the number is lower again. For a quiet table that can take weeks, so if a run is refused for space, run the two `VACUUM` commands below first and try again. They need some room for the write-ahead log too. Before it starts, it prints the largest table and the space it needs. Then it tries whether the space is there: it writes temporary files of that size with a smaller reserve, and removes them at once. If they do not fit, it writes no table and exits with 1; for that moment the disk is full, so the server can refuse a request. The space can still run out later, when other things write to the same disk or when many rows were deleted shortly before, so leave clearly more than the number, and more still if a replication slot keeps the log. Compare the number with your disk yourself (`docker compose -f deploy/compose/compose.yaml exec db df -h /var/lib/postgresql`). If the write-ahead log has a disk of its own, compare the same number with that disk too: the run does not look there, and it asks the disk of the tables for the room of both, so it can refuse a run that would fit. If the two databases are on two PostgreSQL servers, it prints one number for each; if those share a disk, add the two. **A full disk can stop the database**, and it may not start again until you give it more room. When it meets a full disk or an error of the disk, the run ends there with exit status 1 and does not write the tables after it.
+
+  ```sh
+  docker compose -f deploy/compose/compose.yaml exec db psql -U witan -d witan -c "VACUUM"
+  docker compose -f deploy/compose/compose.yaml exec db psql -U witan -d witan_keyring -c "VACUUM"
+  ```
+
+- **When a table is in use.** It waits 2 seconds for a table, lets the others go on, and tries 5 times. A transaction that stays open (a monitoring tool, a `pg_dump` of your own), a replication slot or a standby with `hot_standby_feedback` can stop it. It then prints "not clean", the table, who has it and what to do, and exits with 1. The other tables are done. Do what it says, then run it again.
+- **The rights** are those of the rewrite of the planner statistics (see "The rights it needs" further down). The shipped compose file has them.
+
+**A file that no table owns.** When PostgreSQL is killed while it writes a table again (a power cut, the memory limit, a full disk), it leaves the half-written copy on the disk. No table uses that file and nothing removes it, so a key that is deleted later stays readable in it. At its end `witan maintain` looks for such files. When it finds one it prints the folder and the names, for example `18325 in base/16385`, and exits with 1, also at the next run, until the file is gone. There are two ways:
+
+- **A backup, and a load into a new volume** (see "Loading a backup"). Then destroy the old volume.
+- **Delete it by hand.** Make a backup. Stop the server (`docker compose -f deploy/compose/compose.yaml stop witan`) and end every other session in the database, such as a tool of your own or an index that is being built. Then run `witan maintain` once more, and **delete only what this run prints**: while another session is still making a table, the file of that table looks the same. Stop the database too (`stop db`), so that it has ended in the normal way. Delete the file and its parts, with the folder and the name that were printed:
+
+  ```sh
+  docker compose -f deploy/compose/compose.yaml run --rm --no-deps -T --entrypoint sh db -c \
+    'cd "$PGDATA/base/16385" && rm -f 18325 18325.* 18325_*'
+  ```
+
+  Start both again with `up -d --wait` and run `witan maintain`. Never use `18325*`: it also matches the files of other tables.
+
+An owner role that is no superuser needs `GRANT EXECUTE ON FUNCTION pg_ls_dir(text, boolean, boolean), pg_stat_file(text, boolean) TO <role>` in both databases for this check. Without it, the command prints a note and does not look.
+
+**What it does not reach.** Treat each of these as a keyring backup, under the same bound (see above):
+
+- **The write-ahead log.** It moves the log on and has a few old files written over. A busy database can have more of them, which PostgreSQL writes over later, and an archive of the log keeps them all.
+- **Copies:** replicas (they clear their files when they have followed the log), snapshots and copies of the volume, database dumps, and the backups of Witan until their date.
+- **The disk itself.** The old files are deleted, not overwritten. Their blocks stay readable to somebody with the raw disk until something else uses them. Use an encrypted disk.
+- **Memory** of the database and of the host.
+
+**Earlier names of groups and places, and earlier details of an account that still exists,** can stay in the database files themselves, without a date by which they are gone. They are sealed, but somebody with the key file and the disk could open them.
+
+The start of the last run that proved everything is in the table `storage_maintenance` of the item store. What is deleted while it runs is cleared by the next run. The server does not warn yet when a run is late, so watch the exit status.
+
 ### Loading a backup
 
 Use the release that made the backup. The output of the backup names it; if you no longer have that, use any release that has `witan load`: it refuses the files and names the right one. Tags of releases are never deleted, so you can always check it out. If that release was withdrawn, use it for the load only and do not start its server. Then check out the current release and start that one.
@@ -265,9 +393,32 @@ A later release adds a copy of the erasure log to the backup folder, under a nam
 
 A restore puts back an older state. It can bring back a second factor the holder had removed, recovery codes that were already used, and reset the throttle counters (R16 in `spec/security/threat-model.md`). It also empties the read log, so the server pauses calls that create a version for one observation window after every restore (REQ-SEC-071); reads and confirming proposals go on. Tell the holders of factors that were removed on purpose to remove them again.
 
-A restore from an older backup also undoes every change made after that backup. Besides the removals above, these come back: group memberships, steward and admin roles, scope mappings, agent grants and blocks, names shown to colleagues that were changed or removed, disabled accounts, revoked sessions, rejected and withdrawn proposals (such a proposal is pending again, so a steward can approve it), cancelled setup codes, revoked token signing keys, and changed passwords (the old password works again). `witan restore` does not replay the erasure log or replace the signing keys, and says so when it ends.
+A restore from an older backup also undoes every change made after that backup. Besides the removals above, these come back: notes that were deleted (with their data keys, if the keyring is restored too), group memberships, steward and admin roles, scope mappings, agent grants and blocks, names shown to colleagues that were changed or removed, disabled accounts, revoked sessions, rejected and withdrawn proposals (such a proposal is pending again, so a steward can approve it), cancelled setup codes, revoked token signing keys, and changed passwords (the old password works again). `witan restore` does not replay the erasure log or replace the signing keys, and says so when it ends.
 
-The audit log is restored with the item store, so after the restore it no longer lists what was done after the backup. Before you put the backup back, while the deployment being replaced can still be read, run `witan audit export --open-details > <file>` and keep the file outside the deployment. Without it, the removals and the IDs of revoked signing keys must come from records outside the deployment: the admins, and the shell history of the host for `witan keys revoke`.
+**Deleting a shared note.** A steward deletes one with a link that `brain_delete` gives their AI app: the link works once, for 1 hour, only for that person, and only while that app may still read and delete notes in that place. The server makes such links only when `WITAN_PUBLIC_BASE_URL` starts with `https://`, or with `http://` and an address of the computer itself (`localhost`, `127.0.0.1`, `[::1]`), as in a trial. With `http://` and any other address the tool answers that it is unavailable, and the log says why. The notes that were built on the deleted one are hidden or go back to their writers in the same step. That step has a time limit, 60 seconds unless `WITAN_TRANSITION_TIMEOUT_SECONDS` says otherwise. It was tested with 5000 hidden notes and 1000 that go back. The stewards of a hidden note's place find it under Approvals, Hidden notes, and can bring it back there or delete it for good. When it was built on content of another place, a steward of that place may have to agree first. A restore of a backup cancels every link that is still open. It also ends every open request to bring a hidden note back, so the stewards have to ask again.
+
+**"Witan could not finish this" on the delete page:** the server was busy, or too many notes were built on the note. When the link still shows the note, nothing was changed. The log says where it stopped. "delete of a shared note did not finish" says how many notes it had to hide and send back, or "number not known" when it ended before the list was complete; a line "delete confirm unavailable" follows it. "delete page unavailable" means that already the page could not be made. A line that ends in `time_limit`, `db_57014`, `db_25P03` or `db_25P04` means that it took too long.
+
+These times were measured on a busy laptop:
+
+| What was built on the deleted note | Time |
+|---|---|
+| 3000 private notes of one writer, each written after reading all earlier ones. They stay | under 1 second |
+| 5000 shared notes that are hidden and 1000 waiting notes that go back | 6 to 14 seconds |
+| a chain of 4000 shared notes, in which each one was built on the one before it | 5 seconds |
+| 5000 waiting notes that go back | 33 seconds |
+
+Waiting notes cost the most, because each one gets a new key wrap. Anyone who can read the note can propose many notes built on it, and this release has no limit on how many one person may have waiting. With far more than 5000 a delete can reach the 60 seconds; the log then gives the number. Longer chains were not tested.
+
+When a delete keeps running into the limit, trying again does not help. With a long chain, let a steward first delete a note about halfway along it, or nearer to its end when that does not finish either. The notes after it are hidden by that, and the next delete passes over them. With many waiting notes, let the stewards of the places they wait for reject them first.
+
+While a large delete runs, other changes can wait for it, and some can be answered with "unavailable" for a few seconds. Reading goes on. Trying again after the delete works.
+
+**A keyring that was damaged or incomplete for a time.** Notes that were withdrawn, rejected or sent back in that time can stay unreadable after you put the right keyring back. Their text and their keys are still there. Do not delete them: a later release of `witan restore` makes them readable again.
+
+**A delete that cannot be finished.** Before the server destroys the data key of a deleted note, it checks that the key belongs to that note. When it cannot show that, it destroys nothing: the note is gone for everybody, the admins get one integrity alert ("The stored data of a note does not match what Witan recorded about it"), and the server log has one line for each try, with the action ID and which check failed. The delete stays in progress and is tried again every hour and at each start; no command or button ends it. It means that the item store was changed by hand or is damaged. Restore the item store and keep the live keyring. If the note comes back with the restore, the person deletes it again.
+
+The audit log is restored with the item store, so after the restore it no longer lists what was done after the backup. Before you put the backup back, while the deployment being replaced can still be read, run `witan audit export --open-details > <file>` and keep the file outside the deployment. The read audit goes back in the same way: run `docker compose exec -T witan witan read-audit > <file>` first as well, or the record of who opened what since the backup is lost. `witan load` refuses a keyring file that is older than the item store file. If a keyring is older all the same, for example after a restore by other means, `witan read-audit` reports the records whose key is missing as `missing_key` and exits with status 1, for up to 90 days; that is expected. Without the exported audit log, the removals and the IDs of revoked signing keys must come from records outside the deployment: the admins, and the shell history of the host for `witan keys revoke`.
 
 After `witan restore`, in this order:
 
@@ -328,7 +479,7 @@ From slice 2c on, account names, password hashes and group names are no longer s
 
 **The rights it needs.** The same as the directory upgrade (see "What you need" above): a superuser, or the database owner (or, on PostgreSQL 17 and later, the MAINTAIN privilege on `pg_statistic` and `pg_statistic_ext_data`), with the privileges of `pg_checkpoint` (a grant with INHERIT, the default). The rewrite's own session also needs messages in English: the server proves the rewrite by the count of kept rows that PostgreSQL reports, and reads that count only in English. That is automatic for a superuser, for a role granted `SET` on the parameter `lc_messages` (`GRANT SET ON PARAMETER lc_messages TO <role>`, PostgreSQL 15 and later; the server then switches its session to `C`), for a role with `ALTER ROLE <role> SET lc_messages = 'C'`, and on a server whose `lc_messages` is English, as in the shipped image. The shipped compose file has all of this. Without it the server refuses to start and the message names what is missing. The statistics are already off and the collected ones removed from the live catalog by then; grant the right and start again, and the server finishes the rewrite.
 
-**What holds the rewrite, and how to release it.** A rewrite copies every row version that some transaction may still see, so the server first waits, up to 60 seconds, until nothing can still see the removed rows. These can: a long transaction in the same database, for example a `pg_dump` that was running during the upgrade; a replication slot, for example one used for change data capture; a prepared transaction; and a standby with `hot_standby_feedback` on (one connected without a slot is named as a session with no database). If one still holds after the wait, the server refuses to start and names it (a session by its process ID and application name, a slot or a prepared transaction by its name). A transaction that has read `pg_stats` or `pg_statistic` (or, for the directory upgrade, `users` or `groups`) and stays open, for example a monitoring session idle in a transaction, blocks the rewrite as well: after 10 seconds the server refuses to start and names the table and the session that holds it. End that transaction, advance or drop that slot, commit or roll back that prepared transaction, or turn off `hot_standby_feedback` on that standby until the server has started, then start again. The server never names a query or its text.
+**What holds the rewrite, and how to release it.** A rewrite copies every row version that some transaction may still see, so the server first waits, up to 60 seconds, until nothing can still see the removed rows. These can: a long transaction in the same database, for example a `pg_dump` that was running during the upgrade; a transaction that has written something and stays open, in any database of the same PostgreSQL server; a replication slot, for example one used for change data capture; a prepared transaction; and a standby with `hot_standby_feedback` on (one connected without a slot is named as a session with no database). If one still holds after the wait, the server refuses to start and names it (a session by its process ID and application name, a slot or a prepared transaction by its name). A transaction that has read `pg_stats` or `pg_statistic` (or, for the directory upgrade, `users` or `groups`) and stays open, for example a monitoring session idle in a transaction, blocks the rewrite as well: after 10 seconds the server refuses to start and names the table and the session that holds it. End that transaction, advance or drop that slot, commit or roll back that prepared transaction, or turn off `hot_standby_feedback` on that standby until the server has started, then start again. The server never names a query or its text.
 
 **Backups taken soon after, standbys and whole WAL files.** After the rewrite the server switches to a new WAL segment and forces a checkpoint, so a backup taken from the primary afterwards starts past the old rows. Two cases need care:
 - A backup taken on a standby is clean only after that standby has replayed a checkpoint in a later WAL segment than the upgrade's. Take the first backup after the upgrade from the primary, or wait until the standby has replayed the next checkpoint.
@@ -437,6 +588,22 @@ Without Caddy, drop the second file. With your project name set as above, this s
 - The server serves nothing until the migrations and its startup checks have ended, and the first start can take minutes (the health check allows five). Watch `docker compose -f deploy/compose/compose.yaml logs -f witan` for the line `witan: listening`.
 - A start can refuse. The message names the failed check and nothing is served. Typical causes are a missing or different key file, and a database password that no longer matches `.env`.
 - Whether sessions, passkeys, agent approvals and settings carry over is not promised. After it starts, sign in as two people, check the agents under `/admin/agents`, and run `witan audit verify` in the server container (see `docs/audit-log.md`).
+- **A database role that took over only half of the deployment is refused at migration 0082**, with `must be owner of table entries`. This is a role that owns the schemas `public` and `search` but has only grants on the schema `readlog`. Make it the owner of `readlog` too, with its tables and functions. As a superuser, in the database `witan`, with your role in place of `<role>`:
+
+  ```sql
+  do $$
+  declare r record;
+  begin
+    alter schema readlog owner to <role>;
+    alter function readlog.ensure_partitions() owner to <role>;
+    alter function readlog.purge() owner to <role>;
+    for r in select c.oid::regclass as t from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = 'readlog' and c.relkind in ('r', 'p') loop
+      execute format('alter table %s owner to <role>', r.t);
+    end loop;
+  end $$;
+  ```
+
+  Then start the server again.
 
 **If it fails and you want the old release back.** Stop the new stack with the new release's compose files (the `down` below names the Caddy file; leave it out if you did not use Caddy), put the volume copy back, put the old tag back and rebuild the old images. After the checkout use the compose files of the old release: for alpha.2 and earlier that is the base file only, which defines Caddy itself (the Caddy file does not exist there). alpha.2 does not read `WITAN_PROXY_SUBNET` or `WITAN_PROXY_ADDRESS`; if you had changed its subnet, make the same edit in its `compose.yaml` again after the checkout. Without the rebuild Compose reuses the images it built for the new release (`<project>-witan`, `<project>-kek-init`), and every later command runs the new release on the restored copy, which then migrates it forward again.
 

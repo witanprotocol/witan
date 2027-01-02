@@ -5,6 +5,7 @@ import { decodeProtectedHeader, jwtVerify, importJWK, SignJWT, generateKeyPair, 
 import pg from "pg";
 import { runner } from "node-pg-migrate";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { surviveLostConnections } from "../../src/db/lost-connection.js";
 import { KeyServiceUnavailable } from "../../src/crypto/key-service.js";
 import { createSigner, newSigningKey, SIGNER_RELOAD_MS, SIGNER_REVOCATION_BOUND_MS } from "../../src/oauth/signer.js";
 import { createTokenService, InvalidToken } from "../../src/oauth/tokens.js";
@@ -86,6 +87,7 @@ describe("sealed signing key (REQ-CRYPT-031, 123)", () => {
   it("a sealed key whose row was moved to another kid does not open (the AAD binds the kid)", async () => {
     const owner = await createKeyringOwner(k.db.cfg);
     const pool = new pg.Pool({ connectionString: k.db.cfg.keyringDatabaseUrl });
+    surviveLostConnections(pool);
     await pool.query("update signing_keys set kid = kid || 'x'");
     await owner.close();
     await expect(createSigner({ keys: k.keys, ring: k.ring, clock: k.clock, log: () => undefined })).rejects.toThrow();
@@ -221,6 +223,7 @@ describe("only a public key that the sealed private part derives is trusted (REQ
   beforeAll(async () => {
     k = await startKeyed();
     keyring = new pg.Pool({ connectionString: k.db.cfg.keyringDatabaseUrl });
+    surviveLostConnections(keyring);
   });
   afterAll(async () => {
     await keyring.end();

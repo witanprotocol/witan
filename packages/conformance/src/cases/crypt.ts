@@ -595,10 +595,9 @@ export function cryptCases(w: World): void {
     it.skip("TC-CRYPT-019 provider-managed KEK is per deployment and not exportable", () => undefined);
     it.skip("TC-CRYPT-020 switch to bring your own key without data migration", () => undefined);
     it.skip("TC-CRYPT-021 every key use is logged on both sides", () => undefined);
-    notBuilt("TC-CRYPT-022", "erasure, read audit, key rotation and the erasure bound are not built (slices 4 and 5)");
-    notBuilt("TC-CRYPT-023", "erasure, read audit, key rotation and the erasure bound are not built (slices 4 and 5)");
-    notBuilt("TC-CRYPT-024", "erasure, read audit, key rotation and the erasure bound are not built (slices 4 and 5)");
-    notBuilt("TC-CRYPT-025", "erasure, read audit, key rotation and the erasure bound are not built (slices 4 and 5)");
+    // TC-CRYPT-023 needs a page session of carol: it runs with the cases of src/cases/crypt-2b.ts.
+    notBuilt("TC-CRYPT-024", "erasure, key rotation and the erasure bound are not built (slices 4 and 5)");
+    notBuilt("TC-CRYPT-025", "erasure, key rotation and the erasure bound are not built (slices 4 and 5)");
 
     describe("TC-CRYPT-026 wrong or missing key file fails closed", () => {
       const runs: { name: string; keyFile: string; keyring: string }[] = [
@@ -706,6 +705,7 @@ export function cryptCases(w: World): void {
     notBuilt("TC-CRYPT-031", "needs harness-generated signing key pairs, tokens signed by them with the claim set of a real access token, and storage access that adds or changes keyring records (restart supports key file and keyring states only); runs (c) to (e) also need signing-key rotation (REQ-SEC-067) and org key rotation, which are not built; not built in 2a");
     notBuilt("TC-CRYPT-030 (a)","the harness cannot point the server at a new empty item store while keeping this deployment's keyring and key file (restart supports key file and keyring states only); the sweep itself is covered by server tests");
     notBuilt("TC-CRYPT-030 (b)", "needs a seam or storage route that deletes and restores item rows (with a copy) and the server's documented per-pass bound N; not built in 2a");
+    notBuilt("TC-CRYPT-030 (d)", "not written yet: needs storage access that changes the org record and puts it back, and a way to trigger one sweep pass before the next periodic unwrap");
     notBuilt("TC-CRYPT-030 (c)", "needs a seam or storage route that deletes one item row and puts it back, and a way to run one sweep pass on the moved clock; not built in 2a");
     notBuilt("TC-CRYPT-029", "backups and the documented restore are not built (slice 4)");
   });

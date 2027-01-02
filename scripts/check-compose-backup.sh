@@ -41,6 +41,8 @@ backup || fail "witan backup failed"
 items="$(backup sh -c 'ls /backups/witan-items-*.age')"
 keyring="$(backup sh -c 'ls /backups/witan-keyring-*.age')"
 if backup sh -c 'grep -l -e backup-admin -e PGDMP /backups/*'; then fail "a backup file is not sealed"; fi
+# The clean-up runs in the same service, beside the running server.
+backup witan maintain || fail "witan maintain failed"
 
 # With the server and the database down, a run fails but still deletes a keyring file past its bound.
 $DC stop witan db
@@ -55,5 +57,6 @@ printf '%s\n' "$IDENTITY" | backup witan load --items "$items" --keyring "$keyri
 $DC up -d --wait db witan
 n=$($DC exec -T db psql -U witan -d witan -tA -c "select (select count(*) from users) || ':' || (select count(*) from account_records)")
 [ "$n" = "1:1" ] || fail "the account is not back (users:records=$n)"
-$DC exec -T witan witan audit verify --json | grep -q '"result":"intact"' || fail "the audit log of the loaded backup is not intact"
+verdict="$($DC exec -T witan witan audit verify --json)" || fail "witan audit verify failed on the loaded backup"
+[[ "$verdict" == *'"result":"intact"'* ]] || fail "the audit log of the loaded backup is not intact"
 echo "compose backup check: ok"

@@ -12,7 +12,7 @@ import { grep, grepDirectory } from "../grep.js";
 import type { Browser } from "../pages.js";
 import { otpauthUris } from "../totp.js";
 import { confirmOnPage, propose, rejectOnPage, stateOf, stepUpAccepted, uniq, withdraw } from "./approval-support.js";
-import { notBuilt } from "./support.js";
+import { lateAlerts, notBuilt } from "./support.js";
 import { fixtureSanity, getItem, itemIdOf, randomId } from "./leak.js";
 import { expectNxEq, type World } from "./world.js";
 
@@ -128,6 +128,9 @@ export function cryptAuthnCases(w: World): void {
       // The session also proposes, approves and withdraws: alice proposes into S-fin, carol confirms on the page, alice takes another proposal back.
       const proposal = await propose(w, "alice", "S-fin", { content: `Session body ${uniq("sb")}.` });
       await confirmOnPage(await session("carol"), proposal.marker);
+      const corrected = uniq("sc");
+      expect((await w.call("alice", "claude", "brain_supersede", { item_id: proposal.itemId, title: `Session ${corrected}`, content: `Corrected body ${corrected}.` })).isError, "and corrects it").toBe(false);
+      await confirmOnPage(await session("carol"), corrected);
       const takenBack = await propose(w, "alice", "S-fin");
       await withdraw(w, "alice", takenBack);
       const recovered = await acc.signIn(user, { factor: "recovery" });
@@ -146,6 +149,7 @@ export function cryptAuthnCases(w: World): void {
         ...tokens,
         user,
         proposal.marker,
+        corrected,
         takenBack.marker,
       ];
       expect(grep(Buffer.from(logs.server), strings), "application log").toEqual([]);
@@ -158,8 +162,7 @@ export function cryptAuthnCases(w: World): void {
       expect(whole.server.length + whole.database.length, "control: the log reader returns the containers' logs").toBeGreaterThan(0);
     });
 
-    notBuilt("TC-CRYPT-006 rewrap run (supersede)", "the last steps of the first run need brain_supersede, which is not built");
-    notBuilt("TC-CRYPT-011 other tools", "the session's calls to brain_supersede and the other tools of the eight are not built in 2b; the propose, approval and withdraw calls are in the second-factor session case");
+    notBuilt("TC-CRYPT-011 other tools", "brain_approve is not built, and the session makes no call to brain_list_pending or brain_delete yet; the propose, approval, withdraw and supersede calls are in the second-factor session case");
 
     it("TC-CRYPT-006 rewrap run, withdraw: alice reads PA while pending and after she took it back, and a storage change back to pending leaves it unreadable", { timeout: 300_000 }, async () => {
       // REQ-CRYPT-002, 022, 032 item 4. A version of its own stands in for PA, so no fixture row is touched.
@@ -180,13 +183,21 @@ export function cryptAuthnCases(w: World): void {
       await reads("while pending");
       await withdraw(w, "alice", p);
       await reads("after the withdraw");
-      expect(await alerts(), "no integrity alert").toBe(before);
+      expect(await lateAlerts(alerts), "no integrity alert").toBe(before);
       await a.tamper({ store: "item", versionId: p.versionId, set: { status: "pending", targetScopeId: w.scope("S-fin") } });
       for (const who of ["alice", "carol"]) {
         const got = await getItem(w, who, "claude", itemId);
         expectNxEq(got, await getItem(w, who, "claude", randomId()), `${who}: the wrap of the earlier pending state was removed`);
         expect(got.text, "no canary of the version appears").not.toContain(marker);
       }
+      // Without storage access again: PA's row is as the server left it, and alice corrects PA with a private successor.
+      await a.tamper({ store: "item", versionId: p.versionId, set: { status: "private", targetScopeId: null } });
+      const settled = await alerts();
+      const next = await w.call("alice", "claude", "brain_supersede", { item_id: itemId, title: `Next ${marker}`, content: `Next body ${marker}.` });
+      expect(next.isError, next.text).toBe(false);
+      expect(await stateOf(w, p), "PA is a superseded private draft").toBe("superseded");
+      await reads("after it was superseded");
+      expect(await alerts(), "no integrity alert").toBe(settled);
     });
 
     it("TC-CRYPT-006 rewrap run, reject run: carol rejects PF on the approval page and alice reads it", { timeout: 300_000 }, async () => {

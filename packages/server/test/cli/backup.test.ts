@@ -12,16 +12,19 @@ import type { StartedPostgreSqlContainer } from "@testcontainers/postgresql";
 import { Encrypter, generateIdentity, generateX25519Identity, identityToRecipient } from "age-encryption";
 import pg from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { surviveLostConnections } from "../../src/db/lost-connection.js";
 import { SERVING_LOCK, takeRestoreLock } from "../../src/audit/serving-lock.js";
 import type { StartTool } from "../../src/backup/pg-tools.js";
 import { readBackupKey, sealToFile, verifyBackup, type BackupHeader } from "../../src/backup/seal.js";
 import { createServer } from "../../src/bootstrap.js";
 import { runBackupCli } from "../../src/cli/backup.js";
 import { runLoadCli } from "../../src/cli/load.js";
+import { runReadAudit } from "../../src/cli/read-audit.js";
 import type { RestoreHooks } from "../../src/cli/restore.js";
 import { loadConfig, type Config } from "../../src/config.js";
 import { unlockKeys } from "../../src/crypto/key-service.js";
 import { openVersions } from "../../src/items/sealing.js";
+import { createReadAuditSink, readAuditOpener } from "../../src/items/read-audit.js";
 import { writesPausedUntil } from "../../src/items/read-log.js";
 import { createKeyringStore } from "../../src/keyring/store.js";
 import { makeWorld, type World } from "../helpers/authz.js";
@@ -53,9 +56,15 @@ describe("witan backup and witan load", () => {
     const body = { title: `${CANARY} title`, content: `${CANARY} body` };
     note = await seedVersion(env, { orgId: w.orgId, scopeId: w.scopes.priv.alice, scopeKind: "private", status: "private", writer: w.alice, body });
     shared = await seedVersion(env, { orgId: w.orgId, scopeId: w.scopes.fin, scopeKind: "group", status: "published", writer: w.alice, versionNumber: 1, body });
+    for (const e of ["write", "approve"]) await k.db.pool.query("insert into version_events (version_id, event) values ($1, $2)", [shared.id, e]);
     await k.db.pool.query("select readlog.ensure_partitions()");
     await k.db.pool.query("insert into readlog.entries (person_handle, version_id, recorded_scope_id) values ($1, 'readlog-canary', $2)", [w.bob, w.scopes.fin]);
+    await k.db.pool.query("insert into erased_sources (version_id, source_version_id, recorded_scope_id, kind) values ('iv_deleted_canary', 'iv_source', $1, 'observed')", [w.scopes.fin]);
     await k.db.pool.query("insert into search.entries (version_id, tsv, embedding) values ($1, to_tsvector('searchcanary'), '[1,2,3]')", [note.id]);
+    // Two records of the read audit: one of now, and one long past its 90 days, as in an old backup.
+    for (const clock of [k.clock, { now: () => new Date("2020-01-01T00:00:00Z") }]) {
+      await createReadAuditSink({ pool: k.db.app, ring: k.ring, keys: k.keys, clock }).write({ person: w.bob, agent: null, session: "s", versions: [{ id: shared.id, shown: "content" }] });
+    }
     target = await startPostgres();
     identity = await generateIdentity();
     recipient = await identityToRecipient(identity);
@@ -182,6 +191,7 @@ describe("witan backup and witan load", () => {
       const srv = await createServer(envOf(target), k.clock, { log: () => undefined });
       const cfg = loadConfig(envOf(target));
       const pool = new pg.Pool({ connectionString: cfg.databaseUrl });
+      surviveLostConnections(pool);
       const keys = await unlockKeys(cfg, k.clock, { log: () => undefined });
       const ring = createKeyringStore(cfg);
       try {
@@ -189,11 +199,24 @@ describe("witan backup and witan load", () => {
         const opened = await openVersions([permitFor(note.ref, w.alice), permitFor(shared.ref, w.bob)], ctx);
         expect(opened.opened.get(note.id)?.content).toBe(`${CANARY} body`);
         expect(opened.opened.get(shared.id)?.content).toBe(`${CANARY} body`);
+        // The order of the events decides who is asked about a source (REQ-SEC-059): their numbers came along, the next ones are higher, and the counter sets none aside.
+        const events = async (p: typeof pool) => (await p.query<{ id: string; event: string }>("select id, event from version_events order by id")).rows;
+        const before = await events(k.db.pool);
+        expect(before.map((e) => e.event)).toEqual(["write", "approve"]);
+        expect(await events(pool)).toEqual(before);
+        await pool.query("insert into version_events (version_id, event) values ($1, 'restore')", [shared.id]);
+        expect(BigInt((await events(pool)).find((e) => e.event === "restore")?.id ?? 0)).toBeGreaterThan(BigInt(before[1]?.id ?? 0));
+        expect((await pool.query("select cache_size::int as n from pg_sequences where sequencename = 'version_events_id_seq'")).rows).toEqual([{ n: 1 }]);
         const rec = (await pool.query("select attrs from audit_records where action = 'deployment.restore'")).rows;
         expect(rec, "the restore record names the start of the item store dump").toEqual([{ attrs: { backup_time: (await content(file("items"))).header.items_started_at } }]);
         expect(await writesPausedUntil(srv.pool, k.clock)).not.toBeNull();
         expect((await pool.query("select 1 from readlog.entries")).rowCount).toBe(0);
         expect((await pool.query("select window_seconds from read_log_state")).rows).toEqual([{ window_seconds: 28800 }]);
+        // The read audit came with its keys, and what had expired went again before the server served (REQ-CRYPT-073, 074).
+        expect((await pool.query("select count(*)::int as n from read_audit")).rows).toEqual([{ n: 1 }]);
+        const lines: string[] = [];
+        expect(await runReadAudit([], { cfg, clock: k.clock, out: (m) => lines.push(m), err: () => undefined })).toBe(0);
+        expect(lines.map((x) => JSON.parse(x) as unknown)).toMatchObject([{ person: w.bob, versions: [{ id: shared.id, shown: "content" }] }]);
       } finally {
         await ring.close();
         await keys.close();
@@ -212,6 +235,12 @@ describe("witan backup and witan load", () => {
       await emptyTarget();
       await backup();
       expect((await load(["--items", file("items"), "--keyring", file("keyring")])).code).toBe(0);
+      // The live keyring destroys the period key of an expired record; the item store backup still holds the record.
+      const cfg = loadConfig(envOf(target));
+      const keyring = new pg.Pool({ connectionString: cfg.keyringDatabaseUrl });
+      surviveLostConnections(keyring);
+      expect((await keyring.query("select witan_read_audit_destroy_keys()")).rowCount).toBe(1);
+      await keyring.end();
       await loseItemStore();
       const refused = await load(["--items", file("items"), "--keyring", file("keyring")]);
       expect(refused.code).toBe(1);
@@ -219,6 +248,18 @@ describe("witan backup and witan load", () => {
       const kept = await load(["--items", file("items"), "--keep-keyring"]);
       expect(kept.text).toContain("deployment.restore written");
       expect(kept.code).toBe(0);
+      const pool = new pg.Pool({ connectionString: cfg.databaseUrl });
+      surviveLostConnections(pool);
+      const ring = createKeyringStore(cfg);
+      try {
+        const rows = (await pool.query<{ record_id: string; person_handle: string; day: string; key_id: string; sealed: Buffer }>("select record_id, person_handle, day::text, key_id, sealed from read_audit order by day")).rows;
+        const open = readAuditOpener({ ring, keys: k.keys, onBadKey: async () => undefined });
+        const opened = await Promise.all(rows.map((x) => open({ recordId: x.record_id, person: x.person_handle, day: x.day, keyId: x.key_id, sealed: x.sealed })));
+        expect(opened, "the expired record stays unreadable (TC-CRYPT-023 (c)), the other one opens").toMatchObject([{ ok: false, reason: "missing_key" }, { ok: true }]);
+      } finally {
+        await ring.close();
+        await pool.end();
+      }
     });
 
     it("counts the notes without a data key: a live keyring older than the item store is loaded with an error, and not restored", async () => {
@@ -349,7 +390,11 @@ describe("witan backup and witan load", () => {
   });
 
   describe("what the files hold (TC-CRYPT-002, 016, 017)", () => {
-    it("no canary, name or key bytes in either file, sealed or opened, and no search or read log data", async () => {
+    it("no canary, name or key bytes in either file, sealed or opened, and no search or read log data, no copy of a deleted note's sources, no delete link and no request to bring a note back", async () => {
+      await k.db.pool.query("insert into erased_sources (version_id, source_version_id, recorded_scope_id, kind) values ('iv_deleted_canary', 'iv_source', 'sc_x', 'observed')");
+      await k.db.pool.query("insert into delete_links values (sha256('x'), $1, 'ph_x', 'link-canary', now(), now() + interval '1 hour')", [note.id]);
+      await k.db.pool.query("insert into restore_requests values ($1, true, 'request-canary', 'act_x', now(), '{}', '{}')", [note.id]);
+      await k.db.pool.query("insert into restore_confirmations (version_id, scope_id, confirmed_by, confirmed_at) values ($1, 'sc_x', 'answer-canary', now())", [note.id]);
       expect((await backup()).code).toBe(0);
       const kek = readFileSync(k.kf.path);
       const forbidden = [CANARY, "alice", "G-fin", "G-hr", k.kf.secret, k.kf.secret.toString("base64"), k.kf.secret.toString("base64url"), k.kf.secret.toString("hex"), kek.toString("utf8").trim()];
@@ -366,7 +411,7 @@ describe("witan backup and witan load", () => {
           expect(dump.includes(s), `${kind} opened`).toBe(false);
           expect(sql.includes(typeof s === "string" ? s : s.toString("hex")), `${kind} as SQL`).toBe(false);
         }
-        expect(sql).not.toMatch(/searchcanary|readlog-canary/);
+        expect(sql).not.toMatch(/searchcanary|readlog-canary|iv_deleted_canary|link-canary|request-canary|answer-canary/);
         expect(sql).not.toMatch(/COPY (readlog|search)\.|CREATE TABLE readlog\./);
       }
     });

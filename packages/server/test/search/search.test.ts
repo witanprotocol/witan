@@ -171,7 +171,8 @@ describe("search: filtering before ranking", () => {
         if (node?.["Node Type"] === "WindowAgg") loops.push(node["Actual Loops"]);
         return node;
       });
-      expect(loops).toEqual([1, 1]);
+      // The third is how rare each word is, for a search of the Brain pages; a tool does not ask for it.
+      expect(loops).toEqual([1, 1, 0]);
     } finally {
       await ctx.abort();
     }

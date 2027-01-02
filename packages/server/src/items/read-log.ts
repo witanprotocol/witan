@@ -14,8 +14,13 @@ type Db = Pick<Pool | PoolClient, "query">;
 export interface ReadEntry {
   versionId: string;
   recordedScopeId: string;
-  /** `request`: a proposal shown while its declassification is open, or a source of it (REQ-SEC-070 item 5). Counts as a read; never shown as a source. */
-  kind?: "read" | "request";
+  /**
+   * `request`: a proposal shown while its declassification is open, or a source of it (REQ-SEC-070 item 5). Counts as a read; never shown as a source.
+   * `listed`: only the title was shown (REQ-SEC-084). It is no read: a later version keeps its scope alone (`items/listed.ts`).
+   */
+  kind?: "read" | "request" | "listed";
+  /** A source that was removed already when the page was made: nothing of it is shown, and an erase of it has nothing left to wait for. */
+  removed?: boolean;
 }
 
 /**
@@ -32,25 +37,28 @@ export function recordedScope(v: { scopeId: string; status: string; writerHandle
  */
 export async function record(db: Db, person: string, entries: readonly ReadEntry[]): Promise<void> {
   if (entries.length === 0) return;
-  await db.query("insert into readlog.entries (person_handle, version_id, recorded_scope_id, kind) select $1, v, s, k from unnest($2::text[], $3::text[], $4::text[]) as t(v, s, k)", [
+  // `witan_hold_reads` keeps an erase of these versions out until the commit, and fails when one was erased since the request looked (REQ-SEC-070 item 7).
+  await db.query(`with held as materialized (select witan_hold_reads($5::text[]) as ok)
+    insert into readlog.entries (person_handle, version_id, recorded_scope_id, kind) select $1, v, s, k from held, unnest($2::text[], $3::text[], $4::text[]) as t(v, s, k) where held.ok`, [
     person,
     entries.map((e) => e.versionId),
     entries.map((e) => e.recordedScopeId),
     entries.map((e) => e.kind ?? "read"),
+    entries.filter((e) => !e.removed).map((e) => e.versionId),
   ]);
 }
 
 /**
  * The versions returned to this person within W (the database clock and the setting row, never an argument): each version read, with the scope it was
  * recorded against the last time, and besides it every scope a version was recorded under with the kind `request`. Through any agent: the log is keyed by the
- * person (REQ-SEC-035). An unknown kind counts as `read` (REQ-SEC-070 items 1 and 5).
+ * person (REQ-SEC-035). An unknown kind counts as `read` (REQ-SEC-070 items 1 and 5); a `listed` entry is left out and takes no part (REQ-SEC-084 item 2).
  */
-export async function recentReads(db: Db, person: string): Promise<Array<Required<ReadEntry>>> {
+export async function recentReads(db: Db, person: string): Promise<Array<{ versionId: string; recordedScopeId: string; kind: "read" | "request" }>> {
   const { rows } = await db.query<{ version_id: string; recorded_scope_id: string; request: boolean }>(
     `with recent as materialized (
        select e.version_id, e.recorded_scope_id, e.read_at, e.kind = 'request' as request
          from readlog.entries e, read_log_state s
-        where e.person_handle = $1 and e.read_at > now() - make_interval(secs => s.window_seconds)
+        where e.person_handle = $1 and e.kind <> 'listed' and e.read_at > now() - make_interval(secs => s.window_seconds)
      )
      (select distinct on (version_id) version_id, recorded_scope_id, request from recent where not request order by version_id, read_at desc)
      union all
@@ -58,6 +66,16 @@ export async function recentReads(db: Db, person: string): Promise<Array<Require
     [person],
   );
   return rows.map((r) => ({ versionId: r.version_id, recordedScopeId: r.recorded_scope_id, kind: r.request ? "request" : "read" }));
+}
+
+/** The versions of which this person saw the title alone within W, with every scope each was recorded under (REQ-SEC-084 item 3 (a)). */
+export async function recentListed(db: Db, person: string): Promise<Array<{ versionId: string; recordedScopeId: string }>> {
+  const { rows } = await db.query<{ version_id: string; recorded_scope_id: string }>(
+    `select distinct e.version_id, e.recorded_scope_id from readlog.entries e, read_log_state s
+      where e.person_handle = $1 and e.kind = 'listed' and e.read_at > now() - make_interval(secs => s.window_seconds)`,
+    [person],
+  );
+  return rows.map((r) => ({ versionId: r.version_id, recordedScopeId: r.recorded_scope_id }));
 }
 
 /** The server runs both every 15 minutes: an entry then leaves the storage files at most 45 minutes after it passes W. */
@@ -70,6 +88,18 @@ export async function ensurePartitions(db: Db): Promise<number> {
 
 export async function purge(db: Db): Promise<number> {
   const { rows } = await db.query<{ n: number }>("select readlog.purge() as n");
+  return rows[0]?.n ?? 0;
+}
+
+/** Removes the copies of the sources and listed scopes of erased versions once they are past a day (REQ-SEC-070 item 7). */
+export async function dropErasedSources(db: Db): Promise<number> {
+  const { rows } = await db.query<{ n: number }>("select witan_drop_erased_sources() as n");
+  return rows[0]?.n ?? 0;
+}
+
+/** Removes the delete links that are past their time (REQ-WRT-027). */
+export async function dropDeleteLinks(db: Db): Promise<number> {
+  const { rows } = await db.query<{ n: number }>("select witan_drop_delete_links() as n");
   return rows[0]?.n ?? 0;
 }
 
@@ -102,6 +132,13 @@ async function setReadLogMarker(c: pg.Client, marker: Buffer): Promise<void> {
   await c.query("insert into readlog.marker (singleton, marker) values (true, $1) on conflict (singleton) do update set marker = excluded.marker", [marker]);
 }
 
+const EMPTIED_BY_A_RESTORE = [
+  "public.erased_sources", // only used together with the read log, which is gone (REQ-SEC-070 item 7)
+  "public.delete_links", // a link that was used since the backup could work again
+  "public.restore_confirmations", // a refusal since the backup is not in it, so an answer before it could still count (REQ-SEC-053)
+  "public.restore_requests",
+] as const;
+
 /**
  * Starts the write pause (REQ-SEC-071 items 5, 6). The resume time is the longer of the stored one and now plus the window in the item store, so a
  * pause that starts while another is in force never shortens it. Order: resume time and the item store's new marker in one transaction, then the
@@ -119,6 +156,9 @@ export async function startPause(c: pg.Client, clock: Clock, log: (m: string) =>
     const fresh = new Date(clock.now().getTime() + row.window_seconds * 1000);
     resume = row.resume_at !== null && row.resume_at.getTime() > fresh.getTime() ? row.resume_at : fresh;
     await c.query("update read_log_state set resume_at = $1, marker = $2", [resume, marker]);
+    // A store from an earlier release that is restored has not all of them yet. In one statement, because one of them refers to another.
+    const there = (await c.query<{ t: string }>("select t from unnest($1::text[]) t where to_regclass(t) is not null", [[...EMPTIED_BY_A_RESTORE]])).rows.map((r) => r.t);
+    if (there.length > 0) await c.query(`truncate ${there.join(", ")}`);
     await c.query("commit");
   } catch (e) {
     await c.query("rollback").catch(() => undefined);
@@ -167,6 +207,8 @@ export async function readLogStartup(cfg: Config, clock: Clock, log: (m: string)
     await ensureEntryKind(c);
     await ensurePartitions(c);
     await purge(c);
+    await dropErasedSources(c);
+    await dropDeleteLinks(c);
     const stored = (await c.query<{ window_seconds: number }>("select window_seconds from read_log_state")).rows[0]?.window_seconds;
     if (cfg.readLogWindowSeconds !== undefined && stored !== undefined && cfg.readLogWindowSeconds !== stored) {
       log("witan: WITAN_READ_LOG_WINDOW_SECONDS differs from the stored observation window and is ignored. Only an admin changes the window after setup.");
@@ -176,7 +218,7 @@ export async function readLogStartup(cfg: Config, clock: Clock, log: (m: string)
   }
 }
 
-/** Calls `ensure_partitions` and `purge` on a timer. A failure is logged without detail and retried at the next tick. */
+/** Calls `ensure_partitions`, `purge`, `dropDeleteLinks` and `dropErasedSources` on a timer. A failure is logged without detail and retried at the next tick. */
 export function startReadLogMaintenance(db: Db, log: (m: string) => void, intervalMs = MAINTENANCE_INTERVAL_MS): { stop(): void } {
   const timer = setInterval(() => {
     void (async () => {
@@ -187,6 +229,17 @@ export function startReadLogMaintenance(db: Db, log: (m: string) => void, interv
         await purge(db);
       } catch {
         log("read log maintenance failed; will retry");
+      }
+      // Each on its own: a read log that cannot be purged does not keep the links, or the copies past their hour (REQ-SEC-070 item 7).
+      try {
+        await dropDeleteLinks(db);
+      } catch {
+        log("removing the links to delete a note failed; will retry");
+      }
+      try {
+        await dropErasedSources(db);
+      } catch {
+        log("removing the copied sources of deleted notes failed; will retry");
       }
     })();
   }, intervalMs);

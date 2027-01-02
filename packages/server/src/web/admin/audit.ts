@@ -166,6 +166,8 @@ export function whatOf(entry: AuditEntryView, a: AuditEntryView["actions"][numbe
   // Only the references of this action's own records: another action of the entry can name other groups and scopes.
   const e: AuditEntryView = { ...entry, refs: a.refs };
   const objects = e.hasHidden ? html`${AUDIT.hidden}` : html`a version in ${scopeOf(e)}`;
+  // An answer to a request to restore a withheld version. Not where anything is hidden: another sentence there would tell what kind of version it is about.
+  const ofWithheld = !e.hasHidden && e.refs.some((r) => r.role === "withheld" && (r.type === "version" || (r.type === "other" && r.refType === "version")));
   switch (a.action) {
     case "account.create":
       return html`created the account of ${personOf(e)}`;
@@ -242,6 +244,10 @@ export function whatOf(entry: AuditEntryView, a: AuditEntryView["actions"][numbe
       const changed = attr(a, "fields").split("+").map((f) => words[f] ?? f).join(" and ");
       return attr(a, "change") === "added" ? html`registered ${agentOf(e)} as a client` : html`changed the registration of ${agentOf(e)}: its ${changed} changed`;
     }
+    case "read_audit.read": {
+      const [from, to] = [attr(a, "from"), attr(a, "to")];
+      return html`read the records of who opened which notes${refsOf(e, "person").length > 0 ? html`, for ${personOf(e)}` : ""}${from ? html`, from ${from}` : ""}${to ? html`, to ${to}` : ""}`;
+    }
     case "setting.org_name":
       return html`changed the organisation name`;
     case "setting.observation_window":
@@ -253,14 +259,19 @@ export function whatOf(entry: AuditEntryView, a: AuditEntryView["actions"][numbe
     case "version.approve":
       return html`published ${objects}${selfOf(e, a, "which they wrote themselves")}`;
     case "version.reject":
-    case "version.declassify_reject":
       return html`rejected ${objects}`;
+    case "version.declassify_reject":
+      return ofWithheld ? html`refused, for ${scopeOf(e)}, to restore a withheld version` : html`rejected ${objects}`;
     case "version.declassify":
+      if (ofWithheld) return html`agreed, for ${scopeOf(e)}, to restore a withheld version${selfOf(e, a, "which they wrote themselves")}`;
       return html`declassified ${objects}${selfOf(e, a, "a proposal they wrote themselves")}`;
     case "version.delete":
       return html`deleted ${objects}`;
+    case "version.restore_request":
+      return html`asked to restore ${e.hasHidden ? objects : html`a withheld version in ${scopeOf(e)}`}`;
     case "version.restore":
-      return html`restored ${objects}`;
+      // By the server when the last steward who was asked agreed, in the entry of the steward who asked.
+      return a.actorKind === "system" ? html`${AUDIT.server} later restored ${objects}` : html`restored ${objects}`;
     case "version.rollback":
       return html`rolled back ${objects}`;
     case "version.withhold":
@@ -276,8 +287,8 @@ function entryRows(e: AuditEntryView): { time: string; who: Html; what: Html }[]
   const first = e.actions[0];
   if (!first) return [];
   const lines = e.actions.map((a) => html`<li>${whatOf(e, a)}.</li>`);
-  // A person's action that made the server return versions is by both, and Who says so (#171).
-  const andServer = first.actorKind !== "system" && e.actions.some((a) => a.action === "version.system_reject");
+  // A person's action that made the server return versions, or restore one later, is by both, and Who says so (#171).
+  const andServer = first.actorKind !== "system" && e.actions.some((a) => a.action === "version.system_reject" || (a.action === "version.restore" && a.actorKind === "system"));
   return [{ time: e.time, who: andServer ? html`${whoOf(first)}, ${AUDIT.server}` : whoOf(first), what: html`${e.actions.length === 1 ? html`${whatOf(e, first)}.` : html`<ul class="stack">${lines}</ul>`}${clientIdLine(e)}${chosenName(e)}` }];
 }
 

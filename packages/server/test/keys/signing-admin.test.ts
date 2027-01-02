@@ -6,6 +6,7 @@ import { randomUUID } from "node:crypto";
 import { decodeProtectedHeader, jwtVerify } from "jose";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { surviveLostConnections } from "../../src/db/lost-connection.js";
 import type { AdminActor, FormToken, SigningKeyId } from "../../src/admin/api.js";
 import { listKeys, revokeKey, rotateKey, type KeyServiceDeps } from "../../src/admin/keys.js";
 import { AuditUnavailable } from "../../src/audit/errors.js";
@@ -58,6 +59,7 @@ describe("signing keys on the admin page", () => {
     };
     a = await admin();
     ringOwner = new pg.Pool({ connectionString: w.k.db.cfg.keyringDatabaseUrl, max: 2 });
+    surviveLostConnections(ringOwner);
   });
   afterAll(async () => {
     here?.stop?.();
@@ -448,6 +450,7 @@ describe("signing keys on the admin page", () => {
 
   it("the key states are one-way for the serving credentials, and there is at most one current key", async () => {
     const app = new pg.Pool({ connectionString: runtimeConfig(w.k.db.cfg).keyringDatabaseUrl, max: 1 });
+    surviveLostConnections(app);
     try {
       const rows = await w.ring.signingKeyRows();
       const destroyed = rows.find((r) => r.state === "destroyed")?.kid as string;

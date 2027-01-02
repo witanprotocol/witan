@@ -105,6 +105,34 @@ describe("audit log (wireframe 19)", () => {
     expect(t).not.toMatch(/cannot see[^.]*(Finance|waiting version)/);
   });
 
+  it("the records of a request to restore a withheld version say whom each answer was for; where anything is hidden, an answer reads as one to a proposal (REQ-SEC-053, REQ-AUD-051)", async () => {
+    const act = (action: string, actorKind: "person" | "system", refs: AuditRefView[], attrs: Record<string, string[]> = {}): ActionView => ({ action, actorKind, ...(actorKind === "person" ? { actor: ref(H.sam, "sam") } : {}), attrs, refs });
+    const [sales, source] = [{ type: "scope" as const, role: "", scope: scope("S1", "Sales") }, { type: "scope" as const, role: "source", scope: scope("S2", "Finance") }];
+    const version = (role: string): AuditRefView => ({ type: "version", role, scope: scope("S1", "Sales") });
+    const shown = async (...entries: AuditEntryView[]) => textOf((await (await auditApp(pageOf(entries))).get("/admin/audit", "admin")).body);
+    const request = act("version.restore_request", "person", [version("withheld"), sales]);
+    const t = await shown(
+      entry({ actions: [request, act("version.restore", "system", [version("restored"), sales], { status: ["published"] })] }),
+      entry({ actions: [act("version.declassify", "person", [version("withheld"), source])] }),
+      entry({ actions: [act("version.declassify", "person", [version("withheld"), source], { self: ["true"] })] }),
+      entry({ actions: [act("version.declassify_reject", "person", [version("withheld"), source])] }),
+      entry({ actions: [act("version.restore", "person", [version("restored"), sales], { status: ["published"] })] }),
+    );
+    for (const s of [
+      "UTC sam, Witan asked to restore a withheld version in Sales. Witan later restored a version in Sales.",
+      "UTC sam agreed, for Finance, to restore a withheld version.",
+      "UTC sam agreed, for Finance, to restore a withheld version, which they wrote themselves.",
+      "UTC sam refused, for Finance, to restore a withheld version.",
+      "UTC sam restored a version in Sales.",
+    ]) expect(t).toContain(s);
+    const hidden = async (role: string): Promise<string> =>
+      shown(...["version.declassify", "version.declassify_reject"].map((action) => entry({ hasHidden: true, actions: [act(action, "person", [version(role)], action === "version.declassify" ? { self: ["true"] } : {})] })));
+    expect(await hidden("withheld")).toBe((await hidden("pending")));
+    expect(await shown(entry({ hasHidden: true, actions: [act("version.restore_request", "person", [version("withheld")]), act("version.restore", "system", [])] }))).toContain(
+      "UTC sam, Witan asked to restore versions or scopes you cannot see. Witan later restored versions or scopes you cannot see.",
+    );
+  });
+
   it("a scope action reads as a sentence whether the scope is named or not (Ivy)", async () => {
     const sam = ref(H.sam, "sam");
     const a = await auditApp(
@@ -486,7 +514,7 @@ describe("settings (wireframe 21)", () => {
     expect(t).toContain("Hours (1 to 24)");
     expect(t).toContain("A shorter window takes effect after the current window has passed. A longer window takes effect at once.");
     expect(t).toContain("Your organisation holds the main key. It is in a file on this server, so anyone who can read this server's files can read the data.");
-    expect(t).toContain("90 days. After an erasure, the person's private notes in Witan's backups can no longer be opened once 90 days have passed. Shared notes they wrote stay. Copies made outside Witan's backup procedure are not covered. Deleting and erasure are not built in this alpha.");
+    expect(t).toContain("90 days. After an erasure, the person's private notes in Witan's backups can no longer be opened once 90 days have passed. Shared notes they wrote stay. Copies made outside Witan's backup procedure are not covered. Erasing a person is not built yet.");
     expect(t).toContain("No email channel is set up. Notices are shown at each person's next sign-in.");
     expect(t).not.toMatch(/out-of-band/i);
     expect(t).toContain("Agents' access tokens last 10 minutes. A sign-in on these pages lasts 8 hours. Approval links last 1 hour.");

@@ -5,6 +5,8 @@
 // a bound TOTP factor (never through a route), so the window of a page action is the test's to open and close.
 import { randomUUID } from "node:crypto";
 import type { FastifyInstance } from "fastify";
+import pg from "pg";
+import { vi } from "vitest";
 import { Guard } from "../../src/accounts/guard.js";
 import { AccountRecordStore } from "../../src/accounts/store.js";
 import { newSecret } from "../../src/accounts/totp.js";
@@ -13,6 +15,7 @@ import type { PersonHandle } from "../../src/directory/types.js";
 import { buildApp } from "../../src/http/app.js";
 import { makeIntegrityReporter } from "../../src/items/integrity.js";
 import { openProposal } from "../../src/items/declass.js";
+import type { ToolDeps } from "../../src/tools/shared.js";
 import { Browser, NO_WAIT } from "./factors.js";
 import { startAuditForTest, type AuditHarness } from "./audit.js";
 import { startToolEnv, type ToolEnv } from "./tools.js";
@@ -25,6 +28,8 @@ export interface ApprovalEnv {
   sessions: Sessions;
   guard: Guard;
   app: FastifyInstance;
+  /** What the app's pages and tools work with, so a test can put the real index check in place of the one that only reads the row. */
+  tools: ToolDeps;
   /** An active member of People (G-hr) who stewards it, and one who is a member of Finance and not a steward. */
   hana: string;
   erin: string;
@@ -65,6 +70,7 @@ export async function startApprovalEnv(): Promise<ApprovalEnv> {
   const sessions = createSessions(e.k.db.app, e.k.clock);
   const guard = new Guard({ pool: e.k.db.app, clock: e.k.clock, keys: e.k.keys, throttle: NO_WAIT, audit: audit.audit });
   await guard.recountUnknown(); // as the server does before it serves (decision 265)
+  const tools: ToolDeps = { ...e.depsFor(), accounts: store };
   const app = buildApp({
     cfg: e.k.db.cfg,
     pool: e.k.db.app,
@@ -76,7 +82,7 @@ export async function startApprovalEnv(): Promise<ApprovalEnv> {
     clock: e.k.clock,
     throttle: NO_WAIT,
     audit: audit.audit,
-    tools: e.depsFor(),
+    tools,
     log: (m) => logs.push(m),
   });
   await app.ready();
@@ -89,6 +95,7 @@ export async function startApprovalEnv(): Promise<ApprovalEnv> {
     sessions,
     guard,
     app,
+    tools,
     hana,
     erin,
     admin,
@@ -142,6 +149,25 @@ export async function startApprovalEnv(): Promise<ApprovalEnv> {
     },
   };
   return env;
+}
+
+/**
+ * Runs `change` at the latest moment that a read can be overtaken: the request has read and opened everything, and is about to record it. The first `times`
+ * tries to record are met. `tries` counts them all.
+ */
+export function overtakeReads(change: () => Promise<unknown>, times = 1): { tries: () => number; restore: () => void } {
+  let tries = 0;
+  let inside = false; // what `change` itself reads and records is not met
+  const query = pg.Client.prototype.query as (...args: unknown[]) => unknown;
+  const spy = vi.spyOn(pg.Client.prototype, "query").mockImplementation(function (this: pg.Client, ...args: unknown[]) {
+    if (inside || typeof args[0] !== "string" || !args[0].includes("witan_hold_reads")) return query.apply(this, args) as never;
+    if (++tries > times) return query.apply(this, args) as never;
+    inside = true;
+    return change()
+      .finally(() => (inside = false))
+      .then(() => query.apply(this, args)) as never;
+  });
+  return { tries: () => tries, restore: () => spy.mockRestore() };
 }
 
 /**

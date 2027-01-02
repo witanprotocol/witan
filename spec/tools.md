@@ -73,14 +73,16 @@ The server MUST NOT return `invalid_state`, or any other error or message that d
 
 **REQ-TOOL-012.** For every tool call, the server MUST check that the human may perform the user action, and the agent holds the grant, that `spec/security/access-model.md` assigns to that tool (REQ-AUTHZ-015; tool-to-action table REQ-AUTHZ-042), on the scope of each item or scope the call names. The role conditions stated for each tool below apply in addition to that check, never instead of it. For a named item or scope a failed check is `not_found` (step 2 of `REQ-TOOL-007`); for searches and lists it limits what is returned.
 
-**REQ-TOOL-013.** Once the access token of a `tools/call` request has been verified (REQ-SEC-001), a failure to establish the rest of the request context of `REQ-TOOL-009` (the session store, the directory, the agent registry, the decision point, the key provider and, for `brain_search`, the search index) MUST be returned as the `unavailable` tool execution error (`REQ-TOOL-005`), not as an HTTP error status. The server MAY answer with an HTTP 5xx status only when it cannot verify the token or parse the request at all, and that answer MUST NOT depend on the body of the request. A context that is established but no longer valid (a revoked session, a disabled user, a blocked agent) is answered with HTTP 401 (`REQ-TOOL-010`).
+**REQ-TOOL-013.** Once the access token of a `tools/call` request has been verified (REQ-SEC-001), a failure to establish the rest of the request context of `REQ-TOOL-009` (the session store, the directory, the agent registry, the decision point, the key provider and, for `brain_search`, the search index) MUST be returned as the `unavailable` tool execution error (`REQ-TOOL-005`), not as an HTTP error status. The server MAY answer with an HTTP 5xx status only when it cannot verify the token or parse the request at all, and that answer MUST NOT depend on the body of the request. A context that is established but no longer valid (a revoked session, a disabled user, a blocked agent) is answered with HTTP 401 (`REQ-TOOL-010`). Where the response of an older protocol version has already begun when this is found, the server can no longer change the HTTP status. It MUST then answer with the `unavailable` tool execution error and no item data.
 
 **REQ-TOOL-014.** Rate limiting. MCP 2026-07-28 requires servers to rate limit tool invocations (tools, security considerations). The server MUST limit the rate of `tools/call` requests, under these rules:
 
-1. Whether a call is limited MUST depend only on the request context (the human, the agent, the session and the org), the tool name, the time and the number of earlier calls in that context. It MUST NOT depend on the item or scope ids a call names, on its other arguments, or on the result of any call: every call the limit lets through counts the same, whatever its result. A call refused by the limit (item 2) MUST NOT count against any limit. The request context used for the limit MUST be the one established from a verified access token (REQ-SEC-001, `REQ-TOOL-013`); claims read from a token that has not been verified MUST NOT select or consume any context's limit. A request whose token is missing or does not verify MUST NOT count against any request context; the server SHOULD limit such requests separately, by network source. The server SHOULD key its limits on the human and the agent together. A limit shared by the whole org lets one user observe when others are busy; a server that has one MUST say so in the documentation of item 4.
+1. Whether a call is limited MUST depend only on the request context (the human, the agent, the session and the org), the tool name, the time and the number of earlier calls in that context. It MUST NOT depend on the item or scope ids a call names, on its other arguments, or on the result of any call: every call the limit lets through counts the same, whatever its result. A call refused by the limit (item 2) MUST NOT count against any limit. The request context used for the limit MUST be the one established from a verified access token (REQ-SEC-001, `REQ-TOOL-013`); claims read from a token that has not been verified MUST NOT select or consume any context's limit. A request whose token is missing or does not verify MUST NOT count against any request context; the server SHOULD limit such requests separately, by network source. The server SHOULD key its limits on the human and the agent together. A limit shared by the whole org lets one user observe when others are busy; a server that has one MUST say so in the documentation of item 4. A server MAY also limit how many calls are in progress at the same time, for one human and for the whole server. Such a limit depends, besides the inputs above, only on the number of calls that were let through and are not yet answered, and never on what those calls name or return, except that a call which takes longer counts longer. One human MUST NOT be able to take every place of a limit that is shared by the whole server.
 2. The server MUST answer a limited call with HTTP status 429 (RFC 6585 section 4) and a `Retry-After` header (RFC 9110 section 10.2.3). It MUST decide that a call is limited after the access token is verified, and before step 1 of `REQ-TOOL-007` and before it looks up any named item or scope.
-3. The answer to a limited call MUST carry no item data and no JSON-RPC result, and MUST be the same whatever the call names, apart from `Retry-After` and other timing values. The `Retry-After` value MUST depend only on the inputs item 1 allows.
+3. The answer to a limited call MUST carry no item data and no JSON-RPC result, and MUST be the same whatever the call names, apart from `Retry-After` and other timing values. The `Retry-After` value MUST depend only on the inputs item 1 allows. For a limit on calls in progress, `Retry-After` MUST NOT depend on how many calls of others are in progress.
 4. The server MUST document its limits, including that a refused call does not count against them. An admin MAY change them.
+5. A server MAY let a call wait for its turn. The wait MUST have an upper bound, which the server documents, and a call that gets no turn within it MUST be answered with `unavailable`. After the wait, and before it reads any item for the call, the server MUST check again that the session is not revoked, that the human is enabled and that the agent is not blocked, and MUST decide what they may read from the facts at that time. If that check fails, REQ-TOOL-013 applies.
+6. Deletes. Because an erase cannot be undone, the server MUST keep a limit of its own on `brain_delete`, besides its other limits: by default at most 10 calls an hour for one human through one agent, and at most 20 calls an hour for one human through all agents together. It counts calls, as item 1 states, so a call that returns only a confirmation link counts too, and a call that erases earlier drafts as well (`REQ-TOOL-901`) counts once. The approval page and the admin page are not bound by it.
 
 ### Error codes
 
@@ -105,7 +107,7 @@ Input: `title`, `content` (required); `target_scope_id`, `label`, `sources` (opt
 
 **REQ-TOOL-102.** `target_scope_id` MUST name a group or org scope the human is a member of and may propose to (REQ-AUTHZ-003, REQ-SEC-024), with the agent grant `REQ-TOOL-012` requires. Otherwise the server MUST return `not_found`, whether or not the scope exists.
 
-**REQ-TOOL-103.** Every item citation in `sources` MUST name a version that is visible to the caller at the time of the write and is not a `pending` version written by someone else (a steward may read another writer's proposal for review, but cannot cite it before it is published). Otherwise the server MUST reject the whole write with `not_found` (REQ-AUTHZ-034). External citations follow `REQ-PROV-006`.
+**REQ-TOOL-103.** Every item citation in `sources` MUST name a version that is visible to the caller at the time of the write and is not a `pending` version written by someone else (a steward may read another writer's proposal for review, but cannot cite it before it is published). Otherwise the server MUST reject the whole write with `not_found` (REQ-AUTHZ-034). External citations follow `REQ-PROV-006`. The result of a write MUST NOT hold a text that suggests a source to name, or that says a source seems to be missing. The field `observed_sources` (`REQ-PROV-007`, `REQ-PROV-014`) is not such a text; it MUST stand there without a comment. Informative: the description of `sources` in the input schemas tells an agent what to name. Each named source counts in the source checks, so naming too many can make a version wait, or be withheld when one of them is removed.
 
 **REQ-TOOL-104.** If the agent does not hold `write_private` on `private` (REQ-AUTHZ-042), the server MUST return `not_found`, the same result as `REQ-TOOL-008` gives, and MUST store nothing. The call names no item, so the result depends only on the request context. A successful call returns the new version even when the agent does not hold `read` on `private`, because the result holds only what the caller sent and what the server set; citations in it are filtered as for any read (`REQ-RET-007`).
 
@@ -221,7 +223,7 @@ Proposes one of the caller's `private` versions to a group or org scope (T14). T
 
 Input: `item_id`, `target_scope_id` (both required). Output: `{ "item": WireItem }`, the version now `pending`.
 
-**REQ-TOOL-111.** The caller MUST be the writer of the version and the call MUST pass `REQ-TOOL-012` (else `not_found`); `target_scope_id` MUST meet `REQ-TOOL-102` (else `not_found`); the version MUST be `private` (else `invalid_state`). For a version whose predecessor is in a group or org scope, `target_scope_id` MUST be that scope (`REQ-WRT-030`, else `invalid_input`, checked after step 2 of `REQ-TOOL-007`). The server MUST apply `REQ-WRT-035`.
+**REQ-TOOL-111.** The caller MUST be the writer of the version and the call MUST pass `REQ-TOOL-012` (else `not_found`); `target_scope_id` MUST meet `REQ-TOOL-102` (else `not_found`); the version MUST be `private` (else `invalid_state`). For a version whose predecessor is in a group or org scope, `target_scope_id` MUST be that scope (`REQ-WRT-030`, else `invalid_input`, checked after step 2 of `REQ-TOOL-007`). When that predecessor is `superseded`, `withheld` or `erased`, and both the person and the agent may read the scope it is in, the call MUST fail with `invalid_state`, checked last, and the version stays `private`; the answer MUST be the same for these three states. Its message SHOULD say that the item it corrects has been replaced or removed since, and that the newest version, if there is one, is the one to correct. When either may not read that scope, the server MUST NOT refuse for this reason and MUST NOT give a sign of it (REQ-AUTHZ-033). The server MUST apply `REQ-WRT-035`.
 
 **REQ-TOOL-112.** The returned item MUST have the same `id` as `item_id`, status `pending`, and a `target_scope`.
 
@@ -794,7 +796,7 @@ Lists `pending` versions the caller wrote (`relation: "writer"`) or whose target
 
 Input: `relation`, `scope_id`, `limit`, `cursor` (optional). Output: `{ "items": [{ "item", "relation" }], "next_cursor"? }`.
 
-**REQ-TOOL-501.** The server MUST list exactly the `pending` versions that are visible to the caller in the requested relation. A `scope_id` the caller cannot see MUST give the same empty result as a scope with no pending items.
+**REQ-TOOL-501.** The server MUST list exactly the `pending` versions that are visible to the caller in the requested relation. A `scope_id` the caller cannot see MUST give the same empty result as a scope with no pending items. A visible version that cannot be shown, for example because its content fails to open, MAY be left out. A page MAY then be short, or empty with a `next_cursor`; a client goes on until there is no `next_cursor`.
 
 **REQ-TOOL-502.** A version the caller both wrote and stewards MUST be listed once, with `relation: "writer"`.
 
@@ -1076,13 +1078,13 @@ Errors: `invalid_input`, `not_found`, `invalid_state`, `unavailable`.
 
 ### brain_supersede
 
-Writes a corrected version of an existing one. A correction of a `published` version is `pending`, proposed to the predecessor's scope (T2), and the predecessor stays as it is until the correction is published. A correction of one of the caller's `private` versions is `private` (T1), and the private predecessor becomes `superseded` (T6). See `REQ-WRT-030` to `REQ-WRT-033`.
+Writes a corrected version of an existing one. A correction of a `published` version is `pending`, proposed to the predecessor's scope (T2), and the predecessor stays as it is until the correction is published. A correction of one of the caller's `private` versions is `private` (T1), and the private predecessor becomes `superseded` (T6). A correction that was rejected or withdrawn cannot be corrected itself: its writer proposes it again or, when the shared version has been replaced since, supersedes the newest version. See `REQ-WRT-030` to `REQ-WRT-033`.
 
 Input: `item_id`, `title`, `content` (required); `label`, `sources` (optional). There is no target scope argument (`REQ-WRT-030`). Output: `{ "item": WireItem, "predecessor_id" }`.
 
-**REQ-TOOL-801.** The caller MUST be allowed to supersede the version under `REQ-WRT-033` and the call MUST pass `REQ-TOOL-012` (else `not_found`), and the version MUST be `published` or `private` (else `invalid_state`).
+**REQ-TOOL-801.** The caller MUST be allowed to supersede the version under `REQ-WRT-033` and the call MUST pass `REQ-TOOL-012` (else `not_found`), and the version MUST be `published`, or `private` with no predecessor in a group or org scope (else `invalid_state`).
 
-**REQ-TOOL-802.** The new version MUST set `supersedes` to `item_id`. `REQ-TOOL-101` to `REQ-TOOL-103` apply to it as to `brain_remember`.
+**REQ-TOOL-802.** The new version MUST set `supersedes` to `item_id`. A successor does not inherit its predecessor's `label`: it MUST carry the label the call gives, or none. `REQ-TOOL-101` to `REQ-TOOL-103` apply to it as to `brain_remember`.
 
 Request:
 
@@ -1206,13 +1208,18 @@ Errors: `invalid_input`, `not_found`, `invalid_state`, `unavailable`.
 
 ### brain_delete
 
-Deletes an item version. The writer's own versions in their private scope (`private`, `pending`, or a superseded private draft) are erased at once (T7). A `published` version, or a `superseded` version in a group or org scope, is erased only after a steward of its scope confirms on the approval page (T8). Deleting never restores an earlier version (`REQ-ERA-012`). Erasure semantics are in `spec/erasure.md`.
+Deletes an item version. The writer's own versions in their private scope (`private`, `pending`, or a superseded private draft) are erased at once (T7), together with the earlier private drafts that they replaced. A `published` version, or a `superseded` version in a group or org scope, is erased only after a steward of its scope confirms on the approval page (T8). Deleting never restores an earlier version (`REQ-ERA-012`). Erasure semantics are in `spec/erasure.md`.
 
-Input: `item_id`, `reason` (optional). Output: `{ "item_id", "outcome": "erased" | "confirmation_required", "confirmation_url"?, "expires_at"?, "message"? }`.
+Input: `item_id`, `reason` (optional). Output: `{ "item_id", "outcome": "erased" | "confirmation_required", "earlier_drafts_erased"?, "shared_version_remains"?, "confirmation_url"?, "expires_at"?, "message"? }`.
 
-**REQ-TOOL-901.** For a version in the caller's private scope (`private`, `pending`, or `superseded`), only its writer may delete it, and the call MUST pass `REQ-TOOL-012` (else `not_found`); the server MUST erase it before returning `outcome: "erased"` (T7). Erasing it MUST NOT withhold any other version (`REQ-ERA-011`).
+**REQ-TOOL-901.** For a version in the caller's private scope (`private`, `pending`, or `superseded`), only its writer may delete it, and the call MUST pass `REQ-TOOL-012` (else `not_found`); the server MUST erase it before returning `outcome: "erased"` (T7). The server MUST erase in the same operation the earlier drafts of that version, and MUST return their number: starting at the named version, each version reached by following `supersedes` that the caller wrote and that is in the caller's private scope. It MUST stop at the first version that is in a group or org scope, whatever its status, or that is `erased`, and MUST NOT erase that version or any version behind it. It MUST NOT erase a later version, or another version that corrects the same predecessor. Where it stops at a version in a group or org scope that the caller may read, the result says that a shared version remains, without naming it. Erasing these versions MUST NOT withhold any other version (`REQ-ERA-011`). In particular:
 
-**REQ-TOOL-902.** (REQ-SEC-040.) For a `published` version, or a `superseded` version in a group or org scope, only a steward of its scope may request deletion, and the call MUST pass `REQ-TOOL-012` (else `not_found`). The server MUST NOT erase it on the tool call; it MUST return `outcome: "confirmation_required"` with a confirmation link that meets `REQ-WRT-025` to `REQ-WRT-028`. The page rules `REQ-WRT-020` to `REQ-WRT-023` apply to the delete confirmation, including the fresh sign-in.
+1. An erased draft does not hide a draft behind it, because the drafts before it were erased with it. Whether a shared version has a later one is decided differently (`REQ-ERA-003`, `REQ-WRT-061`).
+2. The server MUST check, on the state that each version has in the transaction that erases them, that the caller wrote it and that it is in the caller's private scope. When an approval has published the named version at the same moment, the server MUST erase nothing, its earlier drafts included.
+3. The number is `earlier_drafts_erased`, which is present with every `outcome: "erased"`, also when it is 0. `shared_version_remains` is `true` when the walk stopped at a version in a group or org scope and both the person and the agent may read it now. In every other case the server MUST leave the field out, and MUST NOT return it as `false`, also when such a version exists that the caller may not read.
+4. All versions of one call share one action ID, and the erasure log holds an entry for each (REQ-CRYPT-054). If the data key of any of them cannot be destroyed now, the server MUST return `unavailable` and complete all of them under `spec/audit-log.md` REQ-AUD-020 item 5.
+
+**REQ-TOOL-902.** (REQ-SEC-040.) For a `published` version, or a `superseded` version in a group or org scope, only a steward of its scope may request deletion, and the call MUST pass `REQ-TOOL-012` (else `not_found`). The server MUST NOT erase it on the tool call; it MUST return `outcome: "confirmation_required"` with a confirmation link that meets `REQ-WRT-025` to `REQ-WRT-028`. `REQ-WRT-020` applies to the delete confirmation, including the fresh sign-in. The page MUST show the version as `REQ-WRT-021` says and name the agent that asked for the link. Where `REQ-WRT-021` asks for the sentence on who asks and for which target scope, this page MUST say in its place that the person is asked to delete this version, from which scope, and which agent asked for the link. It offers a way out that changes nothing instead of reject. The checks of REQ-SEC-030 and `REQ-WRT-021` on the writer and on the agent the version was written through MUST NOT stop a delete. At the confirm the server MUST check, in one atomic step with the erase, that the person is a steward of the version's scope now, that the link is theirs, unused and not expired, that the agent that asked for it still has the grants that `brain_delete` of this version needs (REQ-AUTHZ-042; a `blocked` agent has none), and that the version has not left the state it had when the link was made. If a check fails, nothing changes and the page is the one for a random link. The server MUST make the same checks when the page is opened, except the one on the fresh sign-in. The paragraph of `REQ-WRT-021` on a successor of a version in the target scope does not apply to a delete, and the page need not show the cited sources. Only a confirm that erases the version uses the link: one that fails because the counted versions changed, because the fresh sign-in is missing, or because the server could not finish, does not.
 
 Request (writer deleting her own pending version):
 
@@ -1252,12 +1259,13 @@ Response:
     "content": [
       {
         "type": "text",
-        "text": "{\"item_id\":\"itm_g9nwp9d0p2ff2qx5msq20w8mas\",\"outcome\":\"erased\"}"
+        "text": "{\"item_id\":\"itm_g9nwp9d0p2ff2qx5msq20w8mas\",\"outcome\":\"erased\",\"earlier_drafts_erased\":0}"
       }
     ],
     "structuredContent": {
       "item_id": "itm_g9nwp9d0p2ff2qx5msq20w8mas",
-      "outcome": "erased"
+      "outcome": "erased",
+      "earlier_drafts_erased": 0
     },
     "isError": false,
     "_meta": {
@@ -1308,7 +1316,7 @@ Response:
     "content": [
       {
         "type": "text",
-        "text": "{\"item_id\":\"itm_7t0tk3v9kf56wmq5q5d7d1d4rb\",\"outcome\":\"confirmation_required\",\"confirmation_url\":\"https://brain.example.com/confirm/c_4a48bh275z1289wdrqr3762mx8\",\"expires_at\":\"2026-11-28T11:40:00Z\",\"message\":\"Not yet deleted. Open the link in your browser, sign in and confirm the deletion.\"}"
+        "text": "{\"item_id\":\"itm_7t0tk3v9kf56wmq5q5d7d1d4rb\",\"outcome\":\"confirmation_required\",\"confirmation_url\":\"https://brain.example.com/confirm/c_4a48bh275z1289wdrqr3762mx8\",\"expires_at\":\"2026-11-28T11:40:00Z\",\"message\":\"Nothing is deleted yet. The person must open this link and confirm. It works once, for 1 hour, and only for them.\"}"
       }
     ],
     "structuredContent": {
@@ -1316,7 +1324,7 @@ Response:
       "outcome": "confirmation_required",
       "confirmation_url": "https://brain.example.com/confirm/c_4a48bh275z1289wdrqr3762mx8",
       "expires_at": "2026-11-28T11:40:00Z",
-      "message": "Not yet deleted. Open the link in your browser, sign in and confirm the deletion."
+      "message": "Nothing is deleted yet. The person must open this link and confirm. It works once, for 1 hour, and only for them."
     },
     "isError": false,
     "_meta": {

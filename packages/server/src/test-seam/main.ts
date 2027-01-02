@@ -68,7 +68,7 @@ async function main(): Promise<void> {
   // Set once the seam's own connections exist, below; the fault reads it only while it is on.
   const unchecked: { scan?: { pool: pg.Pool; store: AccountRecordStore } } = {};
   const upgradeFaults = upgradeFaultsFromEnv(env);
-  const { cfg, app, sessions, signer, keys, embedder, audit, gate, pool: appPool } = await createServer(env, clock, {
+  const { cfg, app, sessions, signer, keys, embedder, audit, gate, readAudit, pool: appPool } = await createServer(env, clock, {
     throttle,
     toolLimits,
     firstBindingHoldMs: firstBindingHoldSeconds * 1000,
@@ -112,7 +112,7 @@ async function main(): Promise<void> {
       { step },
     );
   registerTestSeam(app, {
-    pool, clock, env: env["WITAN_ENV"], sessions, signer, ring, keys, embedder, faults, keyringPool, sweep,
+    pool, clock, env: env["WITAN_ENV"], sessions, signer, ring, keys, embedder, faults, keyringPool, sweep, forgetReadAuditKey: () => readAudit.forgetKey(),
     entrySweep: () => sweepOrphanEntries({ pool, ring, keys, writesPaused: async () => (await writesPausedUntil(pool, clock)) !== null, log: operationalLog }),
     limits: { throttle, productionThrottle: production, firstBindingHoldSeconds, setupVoidFailures: SETUP_VOID_AFTER, toolLimits },
     audit: { audit, control, appPool, ring, gate, directory: withErasureBlock(new BuiltinDirectory(appPool, { keys, ring, accounts: new AccountRecordStore({ pool: appPool, keys, ring, clock, report: makeIntegrityReporter({ pool: appPool, ring, clock }) }) }), appPool) },

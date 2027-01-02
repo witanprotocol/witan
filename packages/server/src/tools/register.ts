@@ -6,6 +6,7 @@
 import { McpServer, type StandardSchemaWithJSON } from "@modelcontextprotocol/server";
 import { ContextRejected } from "../authz/context.js";
 import type { TokenContext } from "../oauth/tokens.js";
+import { brainDelete } from "./delete.js";
 import { brainGet } from "./get.js";
 import { brainListPending } from "./list-pending.js";
 import { brainListScopes } from "./list-scopes.js";
@@ -16,6 +17,7 @@ import { UNAVAILABLE, toCallToolResult, type ToolOutcome } from "./result.js";
 import { brainSearch } from "./search.js";
 import { ANNOTATIONS, TOOL_NAMES, descriptionOf, publishedSchemas, validOutput, type ToolName } from "./schemas.js";
 import type { ToolDeps } from "./shared.js";
+import { brainSupersede } from "./supersede.js";
 import { brainWithdraw } from "./withdraw.js";
 import { RELEASE } from "../version.js";
 
@@ -23,6 +25,8 @@ import { RELEASE } from "../version.js";
 export interface RequestState {
   token: TokenContext;
   rejected: boolean;
+  /** The tool calls this request started. They run on when the client hangs up. */
+  calls: Array<Promise<ToolOutcome>>;
 }
 
 /** The extension of REQ-EXT-002, 003: revision 0.1, no history in this slice. */
@@ -38,6 +42,8 @@ const RUN: Record<ToolName, (d: ToolDeps, t: TokenContext, args: unknown) => Pro
   brain_list_scopes: brainListScopes,
   brain_list_pending: brainListPending,
   brain_reject: brainReject,
+  brain_supersede: brainSupersede,
+  brain_delete: brainDelete,
 };
 
 /**
@@ -65,7 +71,9 @@ export function newToolServer(d: ToolDeps, state: RequestState): McpServer {
       async (args: unknown) => {
         let outcome: ToolOutcome;
         try {
-          outcome = await RUN[name](d, state.token, args);
+          const call = RUN[name](d, state.token, args);
+          state.calls.push(call);
+          outcome = await call;
         } catch (e) {
           if (e instanceof ContextRejected) state.rejected = true;
           else d.log?.(`tool ${name} failed unexpectedly`);

@@ -14,6 +14,7 @@ import { seal } from "../../src/crypto/aead.js";
 import { createOrgKey, personRecordKey, unlockKeys, type KeyService } from "../../src/crypto/key-service.js";
 import { LocalKeyProvider } from "../../src/crypto/local-provider.js";
 import { loadConfig, type Config } from "../../src/config.js";
+import { surviveLostConnections } from "../../src/db/lost-connection.js";
 import { provisionAppRole } from "../../src/db/roles.js";
 import { newPersonHandle } from "../../src/directory/builtin.js";
 import { ensureOrgId } from "../../src/directory/org.js";
@@ -98,6 +99,7 @@ export async function startLegacy2b(opts: { accounts: LegacyAccount[]; groups?: 
   await provisionAppRole(cfg);
   const owner = new pg.Pool({ connectionString: cfg.databaseUrl, max: 4 });
   const ringPool = new pg.Pool({ connectionString: cfg.keyringDatabaseUrl, max: 2 });
+  for (const pool of [owner, ringPool]) surviveLostConnections(pool);
   // The organisation's key, audit start and org row, as the earlier setup made them.
   const ring = await createKeyringOwner(cfg);
   const orgId = newPersonHandle();

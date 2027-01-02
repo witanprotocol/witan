@@ -116,6 +116,7 @@ services:
       WITAN_TOOL_WRITES_PER_MINUTE: ${WITAN_TOOL_WRITES_PER_MINUTE:-}
       WITAN_TOOL_WRITES_PER_DAY: ${WITAN_TOOL_WRITES_PER_DAY:-}
       WITAN_TOOL_REJECTS_PER_HOUR: ${WITAN_TOOL_REJECTS_PER_HOUR:-}
+      WITAN_TOOL_DELETES_PER_HOUR: ${WITAN_TOOL_DELETES_PER_HOUR:-}
     ports:
       - "127.0.0.1:${WITAN_PORT:-3000}:3000"
     # The image has no curl or wget, so the check runs node. `up --wait` returns only when this passes (migrations done, listening).

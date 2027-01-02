@@ -13,7 +13,7 @@ const file = (rel: string): Record<string, unknown> => JSON.parse(readFileSync(j
 
 describe("REQ-TOOL-001: the tool set, order and annotations", () => {
   it("offers the tools built so far in a fixed order", () => {
-    expect([...TOOL_NAMES]).toEqual(["brain_remember", "brain_search", "brain_get", "brain_propose", "brain_withdraw", "brain_list_scopes", "brain_list_pending", "brain_reject"]);
+    expect([...TOOL_NAMES]).toEqual(["brain_remember", "brain_search", "brain_get", "brain_propose", "brain_withdraw", "brain_list_scopes", "brain_list_pending", "brain_reject", "brain_supersede", "brain_delete"]);
   });
   it("carries the annotations of the table", () => {
     expect(ANNOTATIONS.brain_remember).toEqual({ readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false });
@@ -21,6 +21,7 @@ describe("REQ-TOOL-001: the tool set, order and annotations", () => {
     expect(ANNOTATIONS.brain_get).toEqual({ readOnlyHint: true, openWorldHint: false });
     expect(ANNOTATIONS.brain_withdraw).toEqual({ readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false });
     expect(ANNOTATIONS.brain_reject).toEqual({ readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false });
+    expect(ANNOTATIONS.brain_supersede).toEqual({ readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false });
     expect(ANNOTATIONS.brain_list_pending).toEqual({ readOnlyHint: true, openWorldHint: false });
     expect(ANNOTATIONS.brain_list_scopes).toEqual({ readOnlyHint: true, openWorldHint: false });
   });
@@ -93,6 +94,7 @@ describe("REQ-TOOL-003: published schemas are self-contained and equivalent to t
   INPUTS.brain_list_scopes = [{}, { limit: 1 }, { limit: 50 }, { limit: 0 }, { limit: 51 }, { cursor: "abc" }, { cursor: "" }, { name: "Sales" }, null, "x"];
   INPUTS.brain_list_pending = [{}, { relation: "writer" }, { relation: "steward", scope_id: "sc_1", limit: 50, cursor: "abc" }, { relation: "both" }, { scope_id: "" }, { limit: 51 }, { cursor: "" }, { count: true }, null];
   INPUTS.brain_reject = [{ item_id: "iv_1" }, {}, { item_id: "" }, { item_id: "iv_1", reason: "too vague" }, { item_id: 1 }, null, "x"];
+  INPUTS.brain_supersede = [{ item_id: "iv_1", title: "t", content: "c" }, { item_id: "iv_1", title: "t", content: "c", label: "Public", sources: [{ type: "item", item_id: "iv_1" }] }, { title: "t", content: "c" }, { item_id: "iv_1", content: "c" }, { item_id: "iv_1", title: "t" }, { item_id: "iv_1", title: "t", content: "c", target_scope_id: "sc_2" }, null, "x"];
   const OUTPUTS: Partial<Record<ToolName, unknown[]>> & Record<"brain_remember" | "brain_get" | "brain_search", unknown[]> = {
     brain_remember: [{ item }, { item: { ...item, status: "withheld" } }, { error: { code: "not_found", message: "m" } }, { error: { code: "other", message: "m" } }, { item, extra: 1 }, {}, { item: { ...item, trust_level: "reviewed" } }],
     brain_get: [{ item }, { item: { ...item, status: "pending" } }, { error: { code: "unavailable", message: "m" } }, { item: { ...item, scope: { ...item.scope, name: "Other" } } }, { error: {} }],
@@ -104,6 +106,7 @@ describe("REQ-TOOL-003: published schemas are self-contained and equivalent to t
   OUTPUTS.brain_list_scopes = [{ scopes: [] }, { scopes: [listed] }, { scopes: [listed], next_cursor: "c" }, { scopes: [{ ...listed, relations: [] }] }, { scopes: [{ ...listed, relations: ["admin"] }] }, { scopes: [{ ...listed, stewards: ["usr_1"] }] }, { scopes: [], total: 3 }, { error: { code: "unavailable", message: "m" } }, {}];
   OUTPUTS.brain_list_pending = [{ items: [] }, { items: [{ item, relation: "steward" }], next_cursor: "c" }, { items: [{ item }] }, { items: [{ item, relation: "member" }] }, { items: [], total: 0 }];
   OUTPUTS.brain_reject = [{ item }, { error: { code: "invalid_state", message: "m" } }, { item, reason: "too vague" }, {}];
+  OUTPUTS.brain_supersede = [{ item, predecessor_id: "iv_0" }, { item }, { predecessor_id: "iv_0" }, { error: { code: "invalid_state", message: "m" } }, { item, predecessor_id: "iv_0", extra: 1 }, {}];
   for (const t of TOOL_NAMES) {
     const ins = INPUTS[t] ?? [];
     const outs = OUTPUTS[t] ?? [];

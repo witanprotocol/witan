@@ -82,6 +82,34 @@ export function grep(target: Buffer, strings: (string | Buffer)[]): string[] {
   return hits;
 }
 
+/**
+ * The places of a page or an answer that hold a value drawn at random, by where they stand and their length: the cursor and the kept search of an address, the
+ * cursor of a tool's answer, the anti-CSRF field, the cookies, and the IDs, person handles and factor references the server mints. A name
+ * inside one of these values is not seen. The cursors and the kept search are checked by themselves in TC-LEAK-013 and 097 (`heldBy`). A new kind of random value
+ * is added here; until then it can only fail a case by chance.
+ */
+const RANDOM_VALUES: RegExp[] = [
+  /(?<=[?&;](?:cursor|s)=)[A-Za-z0-9_-]{22,}/g,
+  /(?<="next_cursor\\*":\s*\\*")[A-Za-z0-9_-]{22,}/g,
+  /(?<=name="csrf" value=")[A-Za-z0-9_-]{43}(?=")/g,
+  /(?<=__Host-witan_[a-z]+=)[A-Za-z0-9_-]{22,}/g,
+  /(?<![A-Za-z0-9])fac_[A-Za-z0-9_-]{22}(?![A-Za-z0-9_-])/g,
+  /(?:sc|it|iv|dk|ra|rk|act)_[0-9a-hjkmnp-tv-z]{26}(?![A-Za-z0-9])/g,
+  /(?<![A-Za-z0-9])[a-z2-7]{26}(?![A-Za-z0-9])/g,
+];
+/** The text without its random values: a short name (`S-fin`, `carol`) can stand in one of them by chance. Everything else stays, so a name is still found wherever else it is. */
+export const withoutRandom = (text: string): string => RANDOM_VALUES.reduce((t, re) => t.replace(re, "<random>"), text);
+
+/**
+ * The strings that a value which must say nothing (a cursor, the key of a kept search) holds after all: in the clear, in the encodings of `grep`, or once it is
+ * decoded from base64, from any of its first four characters on. `values` are made separately for the same page. A string under 8 bytes can stand in one of them
+ * by chance, so it counts when every one holds it, as a name put in there would be; a longer one counts in any.
+ */
+export function heldBy(values: readonly string[], strings: readonly string[]): string[] {
+  const holds = (v: string, s: string): boolean => grep(Buffer.from(v), [s]).length > 0 || [0, 1, 2, 3].some((at) => Buffer.from(v.slice(at), "base64url").includes(s));
+  return strings.filter((s) => (Buffer.byteLength(s) < 8 ? values.every((v) => holds(v, s)) : values.some((v) => holds(v, s))));
+}
+
 /** The members of an uncompressed tar (ustar, as `pg_basebackup -Ft` writes it): name and bytes. */
 export function tarMembers(tar: Buffer): { name: string; data: Buffer }[] {
   const out: { name: string; data: Buffer }[] = [];

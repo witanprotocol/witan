@@ -11,9 +11,9 @@ import { qualifyingStewards } from "../items/declass.js";
 
 type Db = Pick<Pool | PoolClient, "query">;
 
-export type ActionName = "read" | "write_private" | "propose" | "reject";
+export type ActionName = "read" | "write_private" | "propose" | "supersede" | "reject" | "delete";
 /** Actions of the human pages: evaluated for the user only, so a tool can never obtain them (REQ-AUTHZ-002 table). */
-export type PageActionName = "approve_read" | "declassify_read";
+export type PageActionName = "approve_read" | "declassify_read" | "withheld_manage" | "restore_answer";
 
 export interface RequestContext {
   org: string;
@@ -46,9 +46,58 @@ export interface ResourceSearchRequest {
   page?: { token?: string; limit?: number };
 }
 
+/** How many proposals one query asks the readiness of. */
+const READY_CHUNK = 500;
+
+/**
+ * The records the decision point reads while it decides one list of versions: each scope, membership, agent entry and steward list once for the list. It holds
+ * what was read, never a decision: every version is still decided on its own. The enforcement point makes one for one list and drops it with the list, so
+ * nothing is kept for a later check. A read that failed is not kept either: the version that asked is denied and the next one reads again.
+ */
+export class ListRecords {
+  private readonly reads = new Map<string, Promise<unknown>>();
+  private readonly chunks: Array<Array<{ id: string; target: string }>> = [];
+  private readonly chunkOf = new Map<string, number>();
+
+  /** `proposals`: the pending versions of the list that are not the caller's own, with the target each names. */
+  constructor(proposals: ReadonlyArray<{ id: string; target: string }>) {
+    for (let from = 0; from < proposals.length; from += READY_CHUNK) {
+      const chunk = proposals.slice(from, from + READY_CHUNK);
+      for (const p of chunk) this.chunkOf.set(pairKey(p.id, p.target), this.chunks.length);
+      this.chunks.push(chunk);
+    }
+  }
+
+  once<T>(key: string, read: () => Promise<T>): Promise<T> {
+    const known = this.reads.get(key);
+    if (known) return known as Promise<T>;
+    const p = read();
+    this.reads.set(key, p);
+    p.catch(() => this.reads.delete(key));
+    return p;
+  }
+
+  /** Whether this proposal is ready for this target, asked for its whole chunk at once; null for one that the list does not name. */
+  async ready(db: Db, id: string, target: string): Promise<boolean | null> {
+    const n = this.chunkOf.get(pairKey(id, target));
+    const chunk = n === undefined ? undefined : this.chunks[n];
+    if (!chunk) return null;
+    const ready = await this.once(`ready ${n}`, async () => {
+      const { rows } = await db.query<{ id: string; target: string }>("select id, target from unnest($1::text[], $2::text[]) as t(id, target) where witan_proposal_ready(id, target)", [
+        chunk.map((p) => p.id),
+        chunk.map((p) => p.target),
+      ]);
+      return new Set(rows.map((r) => pairKey(r.id, r.target)));
+    });
+    return ready.has(pairKey(id, target));
+  }
+}
+const pairKey = (a: string, b: string): string => `${a}\u0000${b}`;
+
 /** What the enforcement point talks to. A seam in the test build can wrap it to inject faults (Task 9). */
 export interface Pdp {
-  evaluations(req: AccessEvaluationsRequest): Promise<unknown>;
+  /** `records` is given when the request is one of a list; without it every record is read for this request alone. The decision is the same. */
+  evaluations(req: AccessEvaluationsRequest, records?: ListRecords): Promise<unknown>;
   searchResources(req: ResourceSearchRequest): Promise<unknown>;
   /** Whether the decision point can decide at all (REQ-AUTHZ-043). */
   health(): Promise<boolean>;
@@ -100,7 +149,10 @@ export function createPdp(deps: { db: Db; directory: Directory; orgId: string; o
     return f;
   };
 
-  async function scopeRecord(id: string): Promise<ScopeRecord | null> {
+  const once = <T>(records: ListRecords | undefined, key: string, read: () => Promise<T>): Promise<T> => (records ? records.once(key, read) : read());
+
+  const scopeRecord = (id: string, records?: ListRecords): Promise<ScopeRecord | null> => once(records, `scope ${id}`, () => readScope(id));
+  async function readScope(id: string): Promise<ScopeRecord | null> {
     const { rows } = await db.query<{ id: string; org_id: string; kind: ScopeRecord["kind"]; owner_handle: string | null }>(
       "select id, org_id, kind, owner_handle from scopes where id = $1",
       [id],
@@ -109,9 +161,15 @@ export function createPdp(deps: { db: Db; directory: Directory; orgId: string; o
     return r && r.org_id === orgId ? { id: r.id, orgId: r.org_id, kind: r.kind, ownerHandle: r.owner_handle } : null;
   }
 
-  const memberOf = (scope: ScopeRecord, f: DirectoryFacts): Promise<boolean> => memberOfScope(db, scope, f);
+  const memberOf = (handle: string, scope: ScopeRecord, f: DirectoryFacts, records?: ListRecords): Promise<boolean> => once(records, `member ${pairKey(handle, scope.id)}`, () => memberOfScope(db, scope, f));
+  const stewards = (handle: string, records?: ListRecords): Promise<string[]> => once(records, `steward ${handle}`, () => stewardScopesOf(db, handle, orgId));
 
-  async function agentGrants(clientId: string): Promise<{ status: string; grants: GrantRecord[] } | null> {
+  interface AgentRecord {
+    status: string;
+    grants: GrantRecord[];
+  }
+  const agentGrants = (clientId: string, records?: ListRecords): Promise<AgentRecord | null> => once(records, `agent ${clientId}`, () => readAgent(clientId));
+  async function readAgent(clientId: string): Promise<AgentRecord | null> {
     const a = await db.query<{ status: string }>("select status from agents where client_id = $1 and org_id = $2", [clientId, orgId]);
     const status = a.rows[0]?.status;
     if (!status) return null;
@@ -127,13 +185,15 @@ export function createPdp(deps: { db: Db; directory: Directory; orgId: string; o
    * person is a member of and stewards now; and the proposal is ready now (live, never stored: Kai PB1, REQ-AUTHZ-022). The database function checks
    * that the version is pending for exactly this target, so the `target_scope` property is never trusted.
    */
-  async function stewardMayRead(handle: string, f: DirectoryFacts, id: string, props: EvaluationRequest["resource"]["properties"]): Promise<boolean> {
+  async function stewardMayRead(handle: string, f: DirectoryFacts, id: string, props: EvaluationRequest["resource"]["properties"], records?: ListRecords): Promise<boolean> {
     const target = str(props.target_scope);
     if (!target) return false;
-    const [scope, targetScope] = await Promise.all([scopeRecord(props.scope), scopeRecord(target)]);
+    const [scope, targetScope] = await Promise.all([scopeRecord(props.scope, records), scopeRecord(target, records)]);
     if (!scope || scope.kind !== "private" || !targetScope || targetScope.kind === "private") return false;
-    if (!(await memberOf(targetScope, f))) return false;
-    if (!(await stewardScopesOf(db, handle, orgId)).includes(target)) return false;
+    if (!(await memberOf(handle, targetScope, f, records))) return false;
+    if (!(await stewards(handle, records)).includes(target)) return false;
+    const listed = await records?.ready(db, id, target);
+    if (typeof listed === "boolean") return listed;
     const { rows } = await db.query<{ ready: boolean }>("select witan_proposal_ready($1, $2) as ready", [id, target]);
     return rows[0]?.ready === true;
   }
@@ -145,6 +205,14 @@ export function createPdp(deps: { db: Db; directory: Directory; orgId: string; o
     const { rows } = await db.query<{ open: boolean }>("select witan_declass_open($1, $2) as open", [id, recorded]);
     if (rows[0]?.open !== true) return false;
     return (await qualifyingStewards(db, id, recorded)).includes(handle);
+  }
+
+  /** The page of a request to bring back a hidden version: a steward of a source's place who may answer it now (REQ-SEC-053). Never a tool. */
+  async function restoreStewardMayAnswer(handle: string, id: string, props: EvaluationRequest["resource"]["properties"]): Promise<boolean> {
+    const recorded = str(props.recorded_scope);
+    if (!recorded || props.status !== "withheld") return false;
+    const { rows } = await db.query<{ h: string }>("select witan_restore_may_answer as h from witan_restore_may_answer($1, $2)", [id, recorded]);
+    return rows.some((r) => r.h === handle);
   }
 
   /**
@@ -159,48 +227,62 @@ export function createPdp(deps: { db: Db; directory: Directory; orgId: string; o
   }
 
   /** REQ-AUTHZ-002: the user half. The scope record decides; the `writer` property and every other context key are ignored. */
-  async function decideUser(handle: string, action: string, props: EvaluationRequest["resource"]["properties"], id: string): Promise<boolean> {
+  async function decideUser(handle: string, action: string, props: EvaluationRequest["resource"]["properties"], id: string, records?: ListRecords): Promise<boolean> {
     const f = await factsOf(handle);
     if (f.status !== "active") return false;
-    const scope = await scopeRecord(props.scope);
+    const scope = await scopeRecord(props.scope, records);
     if (!scope) return false;
-    if ((action === "read" || action === "approve_read") && !allowedState(props, scope, id)) return false;
+    if ((action === "read" || action === "approve_read" || action === "withheld_manage") && !allowedState(props, scope, id)) return false;
     switch (action) {
       case "approve_read":
-        return props.status === "pending" && (await stewardMayRead(handle, f, id, props));
+        return props.status === "pending" && (await stewardMayRead(handle, f, id, props, records));
       case "declassify_read":
         return sourceStewardMayRead(handle, id, props);
+      case "withheld_manage":
+        // A steward and member of the scope sees a hidden version, asks for it back and deletes it (REQ-SEC-082). Apart from `read` and `delete`, which the tools use.
+        if (props.status !== "withheld" || scope.kind === "private") return false;
+        return (await memberOf(handle, scope, f, records)) && (await stewards(handle, records)).includes(scope.id);
+      case "restore_answer":
+        return restoreStewardMayAnswer(handle, id, props);
       case "read":
         if (props.status === "private") return scope.kind === "private" && scope.ownerHandle === handle;
-        if (props.status === "pending") return (scope.kind === "private" && scope.ownerHandle === handle) || (await stewardMayRead(handle, f, id, props));
-        if (props.status === "published") return memberOf(scope, f);
-        return false; // superseded, withheld, erased: nobody in 2a
+        if (props.status === "pending") return (scope.kind === "private" && scope.ownerHandle === handle) || (await stewardMayRead(handle, f, id, props, records));
+        if (props.status === "published") return memberOf(handle, scope, f, records);
+        // A replaced version is read by whoever could read it before: its owner for a private draft, the members for a shared version.
+        if (props.status === "superseded") return scope.kind === "private" ? scope.ownerHandle === handle : memberOf(handle, scope, f, records);
+        return false; // withheld, erased: nobody
       case "write_private":
         return scope.kind === "private" && scope.ownerHandle === handle;
+      case "delete":
+        // The owner in their own scope (T7); a steward of the scope, who is a member of it now, for a shared version that members can read (T8, REQ-TOOL-902).
+        if (scope.kind === "private") return scope.ownerHandle === handle;
+        if (props.status !== "published" && props.status !== "superseded") return false;
+        return (await memberOf(handle, scope, f, records)) && (await stewards(handle, records)).includes(scope.id);
       case "propose":
-        return scope.kind !== "private" && (await memberOf(scope, f));
+      case "supersede": // a shared version; the caller's own draft is `write_private` (REQ-AUTHZ-042)
+        return scope.kind !== "private" && (await memberOf(handle, scope, f, records));
       case "reject":
         // A steward of the target, for a proposal they may read as its steward (REQ-AUTHZ-022, 042), whoever wrote it; or a steward of the scope the version
         // is already in, so that the tool can answer that its state does not allow it.
-        if (props.status === "pending") return stewardMayRead(handle, f, id, props);
-        return scope.kind !== "private" && (await memberOf(scope, f)) && (await stewardScopesOf(db, handle, orgId)).includes(scope.id);
+        if (props.status === "pending") return stewardMayRead(handle, f, id, props, records);
+        return scope.kind !== "private" && (await memberOf(handle, scope, f, records)) && (await stewards(handle, records)).includes(scope.id);
       default:
         return false;
     }
   }
 
   /** REQ-AUTHZ-010, 012, 014 to 016: the agent half. `person` is the user of the paired evaluation, used only to resolve the `private` selector. */
-  async function decideAgent(clientId: string, person: string | null, action: string, props: EvaluationRequest["resource"]["properties"], ctx: RequestContext): Promise<boolean> {
-    const agent = await agentGrants(clientId);
+  async function decideAgent(clientId: string, person: string | null, action: string, props: EvaluationRequest["resource"]["properties"], ctx: RequestContext, records?: ListRecords): Promise<boolean> {
+    const agent = await agentGrants(clientId, records);
     if (!agent || agent.status === "blocked") return false;
-    let scope = await scopeRecord(props.scope);
+    let scope = await scopeRecord(props.scope, records);
     if (!scope) return false;
     // A pending version in someone else's private scope is read where its content will be visible if it is published: the agent needs `read` on the
     // target scope, as for a published version there (Kai PI9: an agent with `read` on `private` only reads nothing of it).
     // A rejection always needs its grant on the target, also for a steward who wrote the version (REQ-AUTHZ-042).
     if (props.status === "pending" && (action === "reject" || (action === "read" && scope.kind === "private" && scope.ownerHandle !== person))) {
       const target = str(props.target_scope);
-      scope = target ? await scopeRecord(target) : null;
+      scope = target ? await scopeRecord(target, records) : null;
       if (!scope || scope.kind === "private") return false;
     }
     const isOwnPrivate = person !== null && scope.kind === "private" && scope.id === ctx.private_scope && scope.ownerHandle === person;
@@ -239,7 +321,7 @@ export function createPdp(deps: { db: Db; directory: Directory; orgId: string; o
       return true;
     },
 
-    async evaluations(req) {
+    async evaluations(req, records) {
       const out: { decision: boolean }[] = [];
       const list = Array.isArray((req as { evaluations?: unknown }).evaluations) ? req.evaluations : [];
       const person = list.find((e) => e.subject?.type === "user")?.subject.id ?? null;
@@ -250,9 +332,9 @@ export function createPdp(deps: { db: Db; directory: Directory; orgId: string; o
         if (ctx && props && str(props.scope) && str(e.subject?.id)) {
           decision =
             e.subject.type === "user"
-              ? await decideUser(e.subject.id, e.action.name, props, str(e.resource.id) ?? "")
+              ? await decideUser(e.subject.id, e.action.name, props, str(e.resource.id) ?? "", records)
               : e.subject.type === "agent"
-                ? await decideAgent(e.subject.id, person, e.action.name, props, ctx)
+                ? await decideAgent(e.subject.id, person, e.action.name, props, ctx, records)
                 : false;
         }
         out.push({ decision });

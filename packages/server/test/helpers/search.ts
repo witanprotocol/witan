@@ -6,6 +6,7 @@
 import pg from "pg";
 import { establishContext, type ContextDeps, type RequestCtx } from "../../src/authz/context.js";
 import type { Pdp } from "../../src/authz/pdp.js";
+import { surviveLostConnections } from "../../src/db/lost-connection.js";
 import { runtimeConfig } from "../../src/db/roles.js";
 import type { PersonHandle } from "../../src/directory/types.js";
 import { ID_PREFIXES, mintId } from "../../src/ids.js";
@@ -17,7 +18,7 @@ import { createProjection, index, projectionId, tsvParams, tsvSql, vectorLiteral
 import type { SearchAlarm, SearchDeps } from "../../src/search/query.js";
 import { addAgent, addGrant, makeWorld, type World } from "./authz.js";
 import type { ExternalCitation } from "../../src/items/sealing.js";
-import { bodyOf, seedVersion, type SeedOptions } from "./items.js";
+import { bodyOf, noReadAudit, seedVersion, type SeedOptions } from "./items.js";
 import { startKeyed, type Keyed } from "./keys.js";
 
 const DIMS = 48;
@@ -99,18 +100,18 @@ export async function startSearchEnv(dbOpts: { hostPort?: number } = {}): Promis
   const w = await makeWorld(k.db.pool, { pool: k.db.pool, ring: k.ring, keys: k.keys, clock: k.clock });
   const idxRing = createKeyringStore(k.db.indexerCfg);
   const kr = new pg.Pool({ connectionString: k.db.cfg.keyringDatabaseUrl, max: 2 });
-  kr.on("error", () => undefined);
+  surviveLostConnections(kr);
   const alarms: SearchAlarm[] = [];
   const projection = createProjection({ indexer: k.db.indexer, app: k.db.app, keys: k.keys, ring: idxRing, embedder, clock: k.clock });
 
   await addAgent(k.db.pool, w.orgId, "ag-all", "approved");
-  for (const selector of ["groups", "org", "private"] as const) await addGrant(k.db.pool, "ag-all", { selector, actions: ["read", "write_private", "propose"], effect: "allow" });
+  for (const selector of ["groups", "org", "private"] as const) await addGrant(k.db.pool, "ag-all", { selector, actions: ["read", "write_private", "propose", "supersede"], effect: "allow" });
   await addAgent(k.db.pool, w.orgId, "ag-nopriv", "approved");
   for (const selector of ["groups", "org"] as const) await addGrant(k.db.pool, "ag-nopriv", { selector, actions: ["read"], effect: "allow" });
   await addGrant(k.db.pool, "ag-nopriv", { selector: "private", actions: ["read"], effect: "deny" });
 
   const token = (handle: string, clientId: string): TokenContext => ({ handle: handle as PersonHandle, clientId, sessionId: "sess-1", orgId: w.orgId, tokenId: "jti" });
-  const cdeps = (wrapPdp?: (pdp: Pdp) => Pdp): ContextDeps => ({ pool: k.db.app, directory: w.directory, keys: k.keys, clock: k.clock, ...(wrapPdp ? { wrapPdp } : {}) });
+  const cdeps = (wrapPdp?: (pdp: Pdp) => Pdp): ContextDeps => ({ pool: k.db.app, directory: w.directory, keys: k.keys, clock: k.clock, readAudit: noReadAudit, ...(wrapPdp ? { wrapPdp } : {}) });
   const seedOpts = { keys: k.keys, ring, pool: k.db.pool };
 
   return {
@@ -136,7 +137,7 @@ export async function startSearchEnv(dbOpts: { hostPort?: number } = {}): Promis
         ...(o.target ? { targetScopeId: o.target.id, targetScopeKind: o.target.kind } : {}),
         ...(o.supersedes ? { supersedes: o.supersedes } : {}),
         ...(o.agent !== undefined ? { agent: o.agent } : {}),
-        ...(status === "private" || status === "pending" ? {} : { versionNumber: 1 }),
+        ...(o.kind === "private" ? {} : { versionNumber: 1 }),
       });
       const text = indexTextOf({ title: o.title, content: o.content });
       await index(k.db.pool, s.id, text, (await embedder.embed([text]))[0] ?? []);

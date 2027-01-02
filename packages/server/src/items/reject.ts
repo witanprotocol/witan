@@ -71,8 +71,19 @@ export const privateState = (row: SealedRow): WrapState => ({ status: "private",
 
 // ---- The cascade (REQ-SEC-051) ----------------------------------------------------------------------------------------------------------------
 
-type PlanRow = { id: string; org_id: string; scope_id: string; scope_kind: string; status: string; writer_handle: string; target_scope_id: string | null; dek_id: string };
+/** A locked row as the functions of the item store give it, without its body. */
+export type LockedRow = { id: string; org_id: string; scope_id: string; scope_kind: string; status: string; writer_handle: string; target_scope_id: string | null; dek_id: string };
+export const sealedRow = (r: LockedRow): SealedRow => ({
+  id: r.id, orgId: r.org_id, scopeId: r.scope_id, scopeKind: r.scope_kind, status: r.status, writerHandle: r.writer_handle, targetScopeId: r.target_scope_id, dekId: r.dek_id,
+  body: Buffer.alloc(0), // the wrap never reads the body
+});
 const REWRAP_CONCURRENCY = 8;
+/** Gives each of these waiting versions, which go back in this transaction, the wrap of a private note. */
+export async function rewrapReturned(ctx: TransitionApplyCtx, rows: readonly LockedRow[]): Promise<void> {
+  for (let i = 0; i < rows.length; i += REWRAP_CONCURRENCY) {
+    await Promise.all(rows.slice(i, i + REWRAP_CONCURRENCY).map((r) => ctx.rewrapOther(sealedRow(r), privateState(sealedRow(r)))));
+  }
+}
 
 /**
  * Returns every pending version of another writer that depends on `root` to private, on the caller's transaction (`root` must have been moved to private by
@@ -85,22 +96,9 @@ export async function systemRejectCascade(
   ctx: TransitionApplyCtx,
   input: { root: string; actionId: ActionId; cause: "source_removed" | "source_withdrawn" | "rollback"; at: Date },
 ): Promise<AuditEntry[]> {
-  const plan = (await tx.query<PlanRow>("select id, org_id, scope_id, scope_kind, status, writer_handle, target_scope_id, dek_id from witan_system_reject_plan($1)", [input.root])).rows;
+  const plan = (await tx.query<LockedRow>("select id, org_id, scope_id, scope_kind, status, writer_handle, target_scope_id, dek_id from witan_system_reject_plan($1)", [input.root])).rows;
   if (plan.length === 0) return [];
-  const sealed = (r: PlanRow): SealedRow => ({
-    id: r.id,
-    orgId: r.org_id,
-    scopeId: r.scope_id,
-    scopeKind: r.scope_kind,
-    status: r.status,
-    writerHandle: r.writer_handle,
-    targetScopeId: r.target_scope_id,
-    dekId: r.dek_id,
-    body: Buffer.alloc(0), // the wrap never reads the body
-  });
-  for (let i = 0; i < plan.length; i += REWRAP_CONCURRENCY) {
-    await Promise.all(plan.slice(i, i + REWRAP_CONCURRENCY).map((r) => ctx.rewrapOther(sealed(r), privateState(sealed(r)))));
-  }
+  await rewrapReturned(ctx, plan);
   const moved = (await tx.query<{ n: number }>("select witan_system_reject_apply($1, $2, $3) as n", [input.root, plan.map((r) => r.id), input.at])).rows[0]?.n;
   if (moved !== plan.length) throw new RejectRefused();
   return plan.map((r) => actions.versionSystemReject({ actionId: input.actionId, returned: r.id, targetScope: r.target_scope_id as string, cause: input.cause }));
@@ -201,10 +199,10 @@ async function attemptRejectDeclassification(deps: RejectDeps, input: RejectDecl
         // The lock of the item version row, taken by the function that also decides whether this person may act on the requirement (migration 0051).
         const locked = (await tx.query<{ version_id: string; recorded_scope_id: string; proposal_ref: string }>("select version_id, recorded_scope_id, proposal_ref from witan_declass_lock($1)", [input.requirementId])).rows[0];
         if (!locked || locked.proposal_ref !== input.proposalRef) return null;
-        const r = (await tx.query<PlanRow>("select id, org_id, scope_id, scope_kind, status, writer_handle, target_scope_id, dek_id from witan_declass_reject_row($1)", [input.requirementId])).rows[0];
+        const r = (await tx.query<LockedRow>("select id, org_id, scope_id, scope_kind, status, writer_handle, target_scope_id, dek_id from witan_declass_reject_row($1)", [input.requirementId])).rows[0];
         if (!r) return null;
         recorded = locked.recorded_scope_id;
-        return { id: r.id, orgId: r.org_id, scopeId: r.scope_id, scopeKind: r.scope_kind, status: r.status, writerHandle: r.writer_handle, targetScopeId: r.target_scope_id, dekId: r.dek_id, body: Buffer.alloc(0) };
+        return sealedRow(r);
       },
       decide: async (_tx, row) => (row.status === "pending" && row.targetScopeId !== null ? privateState(row) : null),
       apply: async (tx, row, _to, ctx) => {

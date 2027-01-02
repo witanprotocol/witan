@@ -78,7 +78,31 @@ test("every fault and setting name the script forbids still exists in the seam's
 test("the script probes once per configuration source and checks the sign-in notice", () => {
   assert.match(script, /boot_app environment\nprobe_seam environment/);
   assert.match(script, /boot_app flag\nprobe_seam flag/);
+  // The authorization request on the harness host is sent for each source too: a listener left untouched proves nothing without it.
+  for (const source of ["environment", "flag"]) assert.match(script, new RegExp(`^probe_harness ${source}$`, "m"));
   assert.match(script, /grep -qi 'test build'/);
+});
+
+// A page longer than a pipe holds: with `printf | grep -q` under pipefail, grep stops at the notice, printf dies on the closed pipe, and the notice counts as absent.
+test("a test-build notice on the sign-in page fails the check, however long the page is", () => {
+  const fn = /^probe_seam\(\) \{[\s\S]*?^\}/m.exec(script)?.[0];
+  assert.ok(fn);
+  const probe = (head) =>
+    spawnSync("bash", ["-c", `set -euo pipefail\nROUTES="GET /x"; HOOK_TOKEN=t; PORT=1\ncurl() { case "$*" in *http_code*) echo 404 ;; *) printf '%s\\n' '${head}'; seq 1 40000 ;; esac; }\n${fn}\nprobe_seam flag`], { encoding: "utf8" });
+  const clean = probe('<input name="csrf">');
+  assert.equal(clean.status, 0, clean.stderr);
+  for (const bad of ['<input name="csrf"> This is a Test Build', "no form"]) {
+    const r = probe(bad);
+    assert.equal(r.status, 1, bad);
+    assert.match(r.stderr, /FAIL: the sign-in page is missing, or shows a test-build notice/);
+  }
+});
+
+test("no check script lets grep -q end a pipe early", () => {
+  for (const name of ["check-release-image.sh", "check-compose-keys.sh", "check-compose-backup.sh", "check-no-egress.sh"]) {
+    const lines = readFileSync(fileURLToPath(new URL(`./${name}`, import.meta.url)), "utf8").split("\n");
+    assert.deepEqual(lines.filter((l) => !/^ *#/.test(l) && /(?<!\|)\| *grep -[a-zA-Z]*q/.test(l)), [], name);
+  }
 });
 
 test("the script checks the counters without swallowing a failed read", () => {

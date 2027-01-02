@@ -3,45 +3,166 @@
 import { readFileSync } from "node:fs";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { applyRlsSettings } from "../../src/authz/context.js";
-import { openProposal, qualifyingStewards, removedSourceWalk, requirementScopes } from "../../src/items/declass.js";
+import { openProposal, qualifyingStewards, removedSourceWalk, requirementScopes, type SourceFact } from "../../src/items/declass.js";
 import type { SnapshotRow } from "../../src/items/provenance.js";
+import { storedSources } from "../../src/items/restore.js";
 import { startToolEnv, type ToolEnv } from "../helpers/tools.js";
 
 const row = (versionId: string, recordedScopeId: string, kind: SnapshotRow["kind"] = "declared", viaVersionId: string | null = null): SnapshotRow => ({ versionId, recordedScopeId, kind, viaVersionId });
-const ids = (r: Array<{ versionId: string }>) => r.map((x) => x.versionId).sort();
 
-// The removed-source walk (REQ-SEC-059): a pure function of the stored snapshot and the set of removed versions.
+// The removed-source walk (REQ-SEC-059): a pure function of the stored snapshot and the facts of its sources.
 describe("removedSourceWalk", () => {
-  it("every direct member is checked, published or not; a chain entry is not reached while its via version is still there", () => {
+  /** A source that can be read: let through by event `letThrough`, and written by event `written`. */
+  const passing = (letThrough: bigint | null, written: bigint | null = null): SourceFact => ({ known: true, passes: true, goneFrom: null, goneAt: null, letThrough, written });
+  const gone = (goneFrom: string | null = null, written: bigint | null = null): SourceFact => ({ known: true, passes: false, goneFrom, goneAt: null, letThrough: null, written });
+  const walk = (rows: SnapshotRow[], facts: Record<string, SourceFact>, restored?: string) => removedSourceWalk(rows, new Map(Object.entries(facts)), restored).map((r) => `${r.versionId} ${r.recordedScopeId}`).sort();
+
+  it("every direct source is checked, and what is behind one that can be read is not met", () => {
     const rows = [row("a", "s1"), row("b", "s2", "observed"), row("c", "s3", "chain", "a")];
-    expect(ids(removedSourceWalk(rows, new Set()))).toEqual(["a", "b"]);
+    expect(walk(rows, { a: passing(1n), b: passing(1n), c: gone() })).toEqual(["a s1", "b s2"]);
   });
-  it("passes through a removed member to the entries reached through it, and through a removed chain entry to the next", () => {
+  it("behind a source that does not pass: one that does not pass either is checked and walked behind, one that passes ends the walk", () => {
     const rows = [row("a", "s1"), row("c", "s3", "chain", "a"), row("d", "s4", "chain", "c"), row("e", "s5", "chain", "d")];
-    expect(ids(removedSourceWalk(rows, new Set(["a"])))).toEqual(["a", "c"]);
-    expect(ids(removedSourceWalk(rows, new Set(["a", "c"])))).toEqual(["a", "c", "d"]);
-    expect(ids(removedSourceWalk(rows, new Set(["a", "c", "d"])))).toEqual(["a", "c", "d", "e"]);
+    expect(walk(rows, { a: gone(null, 9n), c: passing(1n), d: gone(), e: gone() })).toEqual(["a s1"]);
+    expect(walk(rows, { a: gone(null, 9n), c: gone(null, 8n), d: passing(1n), e: gone() })).toEqual(["a s1", "c s3"]);
+    expect(walk(rows, { a: gone(), c: gone(), d: gone(), e: gone() })).toEqual(["a s1", "c s3", "d s4", "e s5"]);
   });
-  it("a version that is still published or superseded stops the walk (it is checked, not looked through)", () => {
-    const rows = [row("a", "s1"), row("c", "s3", "chain", "a"), row("d", "s4", "chain", "c")];
-    expect(ids(removedSourceWalk(rows, new Set(["c"])))).toEqual(["a"]); // a is not removed: c and d are not reached
+  it.each([
+    ["before the version it was met through was written", 4n, 5n, false],
+    ["after it", 6n, 5n, true],
+    ["never, as far as is known", null, 5n, true],
+    ["when the other was written is not known", 4n, null, true],
+  ] as const)("a source that passes, let through %s", (_when, letThrough, written, asked) => {
+    const rows = [row("a", "s1"), row("c", "s3", "chain", "a")];
+    expect(walk(rows, { a: gone(null, written), c: passing(letThrough) })).toEqual(asked ? ["a s1", "c s3"] : ["a s1"]);
   });
-  it("cycles end: each version is expanded once", () => {
-    const rows = [row("a", "s1"), row("b", "s2", "chain", "a"), row("a", "s1", "chain", "b")];
-    expect(ids(removedSourceWalk(rows, new Set(["a", "b"])))).toEqual(["a", "b"]);
+  // REQ-SEC-059, the walk of a version that is restored: a direct source is asked for by the same order, against the write of that version itself.
+  it.each([
+    ["a published source is not asked for", 4n, 5n, []],
+    ["unless it was let through after the note was written", 6n, 5n, ["a s1"]],
+    ["the write event of the note is missing", 4n, null, ["a s1"]],
+    ["the source was never let through, as far as is known", null, 5n, ["a s1"]],
+  ] as const)("brought back: %s", (_when, letThrough, written, asked) => {
+    const rows = [row("a", "s1"), row("c", "s3", "chain", "a")];
+    expect(walk(rows, { a: passing(letThrough), c: gone(), h: gone("t", written) }, "h")).toEqual(asked);
+    // Behind a source that is gone the order is the one against that source.
+    expect(walk([row("z", "s0"), row("a", "s1", "chain", "z")], { z: gone(null, written), a: passing(letThrough), h: gone("t", 1n) }, "h")).toEqual([...asked, "z s0"]);
   });
-  it("the same version recorded in two scopes is judged in each", () => {
-    const rows = [row("a", "s1"), row("a", "s2", "observed")];
-    expect(removedSourceWalk(rows, new Set()).map((r) => r.recordedScopeId).sort()).toEqual(["s1", "s2"]);
+  it("one that the walk met through two versions is checked when it was let through after one of them", () => {
+    const rows = [row("a", "s1"), row("b", "s1"), row("c", "s3", "chain", "a"), row("c", "s3", "chain", "b")];
+    for (const [a, b] of [[7n, 5n], [5n, 7n]] as const) expect(walk(rows, { a: gone(null, a), b: gone(null, b), c: passing(6n) })).toEqual(["a s1", "b s1", "c s3"]);
   });
-  it("a long chain through removed versions is walked to its end", () => {
+  it("a source is checked under every place recorded for it, and under the place it went from", () => {
+    const rows = [row("a", "s1"), row("a", "s2", "observed"), row("b", "mine"), row("c", "s4", "chain", "b"), row("c", "s5", "chain", "x")];
+    expect(walk(rows, { a: passing(1n), b: gone("s3"), c: gone("s4") })).toEqual(["a s1", "a s2", "b mine", "b s3", "c s4", "c s5"]);
+  });
+  it("cycles end, and a long chain is walked to its end", () => {
+    expect(walk([row("a", "s1"), row("b", "s2", "chain", "a"), row("a", "s1", "chain", "b")], {})).toEqual(["a s1", "b s2"]);
     const rows = [row("v0", "s0")];
-    const removed = new Set(["v0"]);
-    for (let i = 1; i <= 500; i++) {
-      rows.push(row(`v${i}`, `s${i}`, "chain", `v${i - 1}`));
-      removed.add(`v${i}`);
+    for (let i = 1; i <= 500; i++) rows.push(row(`v${i}`, `s${i}`, "chain", `v${i - 1}`));
+    expect(walk(rows, {})).toHaveLength(501);
+  });
+});
+
+// REQ-SEC-053: what an answer is given for, with the real walk. Random notes built on random notes, and one hidden note, which is looked at now and then while the others are
+// approved, hidden, brought back and deleted. An answer ends when a recorded source left since the last look and is still gone, and for no other reason.
+describe("storedSources", () => {
+  it("in random graphs a source that leaves always adds an entry, and nothing else adds one", () => {
+    interface Made {
+      scope: string;
+      status: "pending" | "published" | "withheld" | "erased";
+      events: Array<[string, bigint]>;
+      rows: SnapshotRow[];
     }
-    expect(removedSourceWalk(rows, removed)).toHaveLength(501);
+    let seed = 7;
+    const random = (n: number): number => (seed = (seed * 48271) % 2147483647) % n;
+    const seen = { looks: 0, left: 0, missed: 0, forNothing: 0 };
+    for (let graph = 0; graph < 60_000; graph++) {
+      let clock = 0n;
+      const notes = new Map<string, Made>();
+      const at = (id: string) => notes.get(id) as Made;
+      const gone = (id: string) => ["withheld", "erased"].includes(at(id).status);
+      const record = (n: Made, event: string, status: Made["status"]) => {
+        n.events.push([event, ++clock]);
+        n.status = status;
+      };
+      /** With the rows that a real write stores: the direct ones, some also recorded in a private place, and all that these name, through what they have it from. */
+      const add = (id: string, scope: string, direct: ReadonlySet<string>, status: "pending" | "published") => {
+        const rows = [...direct].flatMap((d) => [row(d, at(d).scope, "observed"), ...(random(6) === 0 ? [row(d, "private", "observed")] : [])]);
+        for (const d of direct) {
+          for (const r of at(d).rows) {
+            const via = r.viaVersionId ?? d;
+            const there = rows.some((x) => x.versionId === r.versionId && x.recordedScopeId === r.recordedScopeId && (x.kind !== "chain" || x.viaVersionId === via));
+            if (r.recordedScopeId !== "private" && !there) rows.push(row(r.versionId, r.recordedScopeId, "chain", via));
+          }
+        }
+        const made: Made = { scope, status, events: [], rows };
+        record(made, "write", status);
+        if (status === "published") record(made, "approve", status);
+        notes.set(id, made);
+      };
+      const ids = Array.from({ length: 3 + random(5) }, (_, i) => `v${i}`);
+      for (const [i, id] of ids.entries()) {
+        const direct = new Set(Array.from({ length: i && random(3) }, () => `v${random(i)}`));
+        add(id, ["s1", "s2", "s3"][random(3)] as string, direct, random(8) === 0 ? "pending" : "published");
+      }
+      add("hidden", "org", new Set([ids.at(-1) as string, ...Array.from({ length: random(3) }, () => `v${random(ids.length)}`)]), "published");
+      const hidden = at("hidden");
+      const sources = [...new Set(hidden.rows.map((r) => r.versionId))];
+      const factOf = (id: string): SourceFact => {
+        const n = at(id);
+        const last = (...events: string[]) => n.events.findLast(([e]) => events.includes(e))?.[1] ?? null;
+        const letThrough = last("approve", "restore");
+        return {
+          known: true,
+          passes: n.status === "published" && hidden.rows.every((r) => r.versionId !== id || r.recordedScopeId === n.scope),
+          goneFrom: gone(id) ? n.scope : null,
+          goneAt: n.events.find(([e, when]) => (e === "withhold" || e === "delete") && when > (letThrough ?? 0n))?.[1] ?? null,
+          letThrough,
+          written: last("write"),
+        };
+      };
+      const look = () => {
+        const facts = new Map([...sources, "hidden"].map((id) => [id, factOf(id)]));
+        return storedSources(hidden.rows, facts, removedSourceWalk(hidden.rows, facts, "hidden"));
+      };
+      const left = new Set<string>();
+      let before: string[] | null = null;
+      for (let step = 0; step < 14; step++) {
+        const id = `v${random(ids.length)}`;
+        const n = at(id);
+        if (n.status === "pending") record(n, "approve", "published");
+        else if (n.status === "withheld" && random(3)) record(n, "restore", "published");
+        else if (n.status === "withheld") record(n, "delete", "erased");
+        else if (n.status === "published" && random(2)) {
+          record(n, "delete", "erased");
+          left.add(id);
+          for (const [other, built] of notes) {
+            if (built.status !== "published" || !built.rows.some((r) => r.versionId === id)) continue;
+            record(built, "withhold", "withheld");
+            left.add(other);
+          }
+        }
+        // Before the note itself is hidden nobody can answer for it.
+        if (hidden.status === "published") left.clear();
+        if (hidden.status === "published" || random(3)) continue;
+        const now = look();
+        if (before) {
+          const was = before;
+          const stillGone = sources.some((s) => left.has(s) && gone(s));
+          const ends = now.some((x) => !was.includes(x));
+          seen.looks++;
+          if (stillGone) seen.left++;
+          if (stillGone && !ends) seen.missed++;
+          if (!stillGone && ends) seen.forNothing++;
+        }
+        before = now;
+        left.clear();
+      }
+    }
+    expect(seen).toMatchObject({ missed: 0, forNothing: 0 });
+    expect(seen.left).toBeGreaterThan(1000);
+    expect(seen.looks).toBeGreaterThan(2 * seen.left);
   });
 });
 
@@ -85,17 +206,35 @@ describe("the requirement over the stored snapshot, stewards and readiness", () 
   describe("requirementScopes (REQ-SEC-036)", () => {
     it("the org scope, the target and the writer's own private scope are compatible; any other scope, a private scope of someone else included, is not", async () => {
       const rows = [row("a", e.w.scopes.org), row("b", e.w.scopes.fin), row("c", e.w.scopes.priv.alice), row("d", e.w.scopes.other), row("f", e.w.scopes.priv.bob)];
-      const got = await requirementScopes(db(), { rows, targetScopeId: e.w.scopes.fin, ownPrivateScopeId: e.w.scopes.priv.alice });
+      const got = await requirementScopes(db(), { rows, listed: [], targetScopeId: e.w.scopes.fin, ownPrivateScopeId: e.w.scopes.priv.alice });
       expect(got).toEqual([e.w.scopes.other, e.w.scopes.priv.bob].sort());
-      const toOrg = await requirementScopes(db(), { rows, targetScopeId: e.w.scopes.org, ownPrivateScopeId: e.w.scopes.priv.alice });
+      const toOrg = await requirementScopes(db(), { rows, listed: [], targetScopeId: e.w.scopes.org, ownPrivateScopeId: e.w.scopes.priv.alice });
       expect(toOrg).toEqual([e.w.scopes.fin, e.w.scopes.other, e.w.scopes.priv.bob].sort());
     });
     it("an entry reached only through a removed version counts; one behind a published version does not", async () => {
       const published = await e.put({ scope: e.w.scopes.org, kind: "org", status: "published", writer: e.w.carol, title: "Pub", content: "x" });
       const withheld = await e.put({ scope: e.w.scopes.org, kind: "org", status: "withheld", writer: e.w.carol, title: "Wh", content: "x" });
       const rows = [row(published, e.w.scopes.org), row(withheld, e.w.scopes.org), row("x1", e.w.scopes.other, "chain", withheld), row("x2", e.w.scopes.priv.bob, "chain", published)];
-      const got = await requirementScopes(db(), { rows, targetScopeId: e.w.scopes.org, ownPrivateScopeId: e.w.scopes.priv.alice });
+      const got = await requirementScopes(db(), { rows, listed: [], targetScopeId: e.w.scopes.org, ownPrivateScopeId: e.w.scopes.priv.alice });
       expect(got).toEqual([e.w.scopes.other]);
+      // Also the place where a source was hidden or deleted, which the snapshot does not name when its writer read it before it was shared.
+      const fromFinance = await e.put({ scope: e.w.scopes.fin, kind: "group", status: "withheld", writer: e.w.alice, title: "Mine once", content: "x" });
+      expect(await requirementScopes(db(), { rows: [row(fromFinance, e.w.scopes.priv.alice)], listed: [], targetScopeId: e.w.scopes.org, ownPrivateScopeId: e.w.scopes.priv.alice })).toEqual([e.w.scopes.fin]);
+    });
+    it("a source that is private, waiting, or published in another place, or in only one of two places recorded for it, is looked through", async () => {
+      const { org, fin, other, priv } = e.w.scopes;
+      const put = (scope: string, kind: "private" | "group" | "org", status: "private" | "pending" | "published" | "superseded") =>
+        e.put({ scope, kind, status, writer: e.w.bob, title: "Between", content: "x", ...(status === "pending" ? { target: { id: org, kind: "org" as const } } : {}) });
+      const asked = async (between: string) =>
+        requirementScopes(db(), { rows: [row(between, org, "observed"), row("iv_gone", other, "chain", between)], listed: [], targetScopeId: org, ownPrivateScopeId: priv.alice });
+      for (const between of [await put(priv.bob, "private", "private"), await put(priv.bob, "private", "pending"), await put(priv.bob, "private", "superseded"), await put(fin, "group", "published")]) {
+        expect(await asked(between)).toEqual([other]);
+      }
+      for (const between of [await put(org, "org", "published"), await put(org, "org", "superseded")]) {
+        expect(await asked(between)).toEqual([]);
+        const rows = [row(between, org, "observed"), row(between, fin, "request"), row("iv_gone", other, "chain", between)];
+        expect(await requirementScopes(db(), { rows, listed: [], targetScopeId: org, ownPrivateScopeId: priv.alice })).toEqual([fin, other].sort());
+      }
     });
   });
 
@@ -174,6 +313,29 @@ describe("the requirement over the stored snapshot, stewards and readiness", () 
       await open(toFin, e.w.scopes.fin, [e.w.scopes.org]);
       const admins = (await db().query<{ person_handle: string }>("select p.person_handle from persons p join users u on u.person_id = p.id where u.is_admin and u.status = 'active'")).rows.map((r) => r.person_handle).sort();
       expect(await qualifyingStewards(db(), toFin, e.w.scopes.org)).toEqual(admins);
+    });
+    it("with a request among the sources, the place that a direct source was hidden in or deleted from counts too (REQ-SEC-036, 037)", async () => {
+      const id = await pending(e.w.scopes.org, "org");
+      await open(id, e.w.scopes.org, [e.w.scopes.fin]);
+      await db().query("insert into scope_stewards (scope_id, person_id) values ($1, $2)", [e.w.scopes.fin, await personId(e.w.carol)]);
+      // Read in Finance, and now in People, where carol is no member.
+      const s = await e.put({ scope: e.w.scopes.other, kind: "group", writer: e.w.alice, title: "S", content: "s" });
+      await e.source(id, s, "observed", e.w.scopes.fin);
+      const as = async (status: string) => {
+        await db().query("update item_versions set status = $2 where id = $1", [s, status]);
+        return qualifyingStewards(db(), id, e.w.scopes.fin);
+      };
+      expect(await as("withheld")).toEqual([e.w.carol]);
+      const request = await e.put({ scope: e.w.scopes.fin, kind: "group", writer: e.w.alice, title: "R", content: "r" });
+      await e.source(id, request, "request", e.w.scopes.fin);
+      expect(await as("published")).toEqual([e.w.carol]);
+      expect(await as("withheld")).toEqual([]);
+      await db().query(
+        `update item_versions set status = 'erased', body = null, trust_level = null, agent_written = null, agent_client_id = null, agent_level = null, agent_name = null, version_number = null,
+                supersedes = null, approver_handle = null, erased_at = now(), erase_action_id = 'act_x' where id = $1`,
+        [s],
+      );
+      expect(await qualifyingStewards(db(), id, e.w.scopes.fin)).toEqual([]);
     });
     it("a void requirement does not count against a steward", async () => {
       const id = await pending(e.w.scopes.org, "org");

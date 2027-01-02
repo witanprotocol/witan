@@ -22,18 +22,19 @@ import { ContextRejected, ContextUnavailable } from "../authz/context.js";
 import type { PagePermit, VersionRef } from "../authz/permit.js";
 import type { Clock } from "../clock.js";
 import type { Config } from "../config.js";
-import type { PersonHandle } from "../directory/types.js";
-import { isOwnProposal, offeredTo, removedAmong, removedSourceWalk, storedSnapshot, type OfferedRequest } from "../items/declass.js";
+import { isOwnProposal, sourceFacts, offeredTo, removedSourceWalk, storedSnapshot, type OfferedRequest } from "../items/declass.js";
 import { confirmDeclassification } from "../items/declassify.js";
+import { storedListedScopes } from "../items/listed.js";
 import { rejectDeclassification } from "../items/reject.js";
 import { makeIntegrityReporter } from "../items/integrity.js";
 import { openScopeNames, type ItemBody } from "../items/sealing.js";
-import type { ToolDeps } from "../tools/shared.js";
+import { overtaken, type ToolDeps } from "../tools/shared.js";
 import { externalLink, html, markerNote, showText, titleHtml, written, type Html } from "./html.js";
-import { doneLine, forbiddenPage, notFoundPage, page, sendHtml, steppedLine } from "./layout.js";
+import { doneLine, forbiddenPage, notFoundPage, notOpenedPage, page, sendHtml, steppedLine } from "./layout.js";
 import { fillPage, InvalidCursor, openPageCursor, sealPageCursor, type PageCursor } from "./page-cursor.js";
 import { pageOpener } from "./page-open.js";
 import { shellFor } from "./shell.js";
+import { isBackground, isPreload } from "./opened-by.js";
 import { humanRoute } from "./pages.js";
 import { declassPath, isProposalRef, isRequirementRef, oneValue } from "./refs.js";
 import { csrfOk, issueCsrf } from "./signin.js";
@@ -63,6 +64,9 @@ interface SourceLine {
   body: ItemBody | null;
 }
 
+/** Why a scope is asked when it is a listed one (REQ-SEC-084 item 6): the writer saw titles there, or, with a source of the kind `request`, may have. */
+type Titles = "seen" | "or request" | null;
+
 export function registerDeclassifications(app: FastifyInstance, deps: DeclassifyPageDeps): void {
   const { sessions, tools, clock } = deps;
   const sessionOf = (req: FastifyRequest): Promise<PageSession | null> => sessions.getPageSession(req.cookies[SESSION_COOKIE] ?? "");
@@ -70,9 +74,9 @@ export function registerDeclassifications(app: FastifyInstance, deps: Declassify
   const reportIntegrity = makeIntegrityReporter({ pool: tools.context.pool, ring: tools.ring, clock });
   const open = pageOpener(tools, reportIntegrity);
 
-  async function contextFor(reply: FastifyReply, handle: PersonHandle): Promise<PageCtx | null> {
+  async function contextFor(reply: FastifyReply, session: PageSession): Promise<PageCtx | null> {
     try {
-      return await establishPageContext(tools.context, handle);
+      return await establishPageContext(tools.context, session.handle, session.id);
     } catch (e) {
       if (e instanceof ContextRejected) notFoundPage(reply);
       else {
@@ -90,7 +94,7 @@ export function registerDeclassifications(app: FastifyInstance, deps: Declassify
     if (!session) return toSignin(req, reply);
     const cursorText = (req.query as Record<string, unknown> | undefined)?.["cursor"];
     if (cursorText !== undefined && typeof cursorText !== "string") return notFoundPage(reply);
-    const ctx = await contextFor(reply, session.handle);
+    const ctx = await contextFor(reply, session);
     if (!ctx) return reply;
     try {
       // REQ-WRT-029: the offer rule first, then 25 a page in the order of the request IDs, with a sealed cursor bound to the page session; no filters.
@@ -167,21 +171,24 @@ ${items}
    * The sources this confirmation covers (REQ-SEC-037, 059), recorded in this steward's scope: the effective source set and what the removed-source walk reaches,
    * and no other entry of the chain. The ones the human may read are shown in full, the others as removed.
    */
-  async function sourcesOf(ctx: PageCtx, offered: OfferedRequest): Promise<{ items: SourceLine[]; refs: VersionRef[]; later: () => Promise<void> }> {
+  async function sourcesOf(ctx: PageCtx, offered: OfferedRequest): Promise<{ items: SourceLine[]; refs: VersionRef[]; titles: Titles; later: () => Promise<void> }> {
     const rows = await storedSnapshot(ctx.client, offered.versionId);
-    const reached = removedSourceWalk(rows, await removedAmong(ctx.client, rows.map((r) => r.versionId)));
+    const reached = removedSourceWalk(rows, await sourceFacts(ctx.client, rows));
     const ids = reached.filter((r) => r.recordedScopeId === offered.recordedScopeId).map((r) => r.versionId).sort().slice(0, SOURCE_LIMIT);
+    const isListed = (await storedListedScopes(ctx.client, offered.versionId)).includes(offered.recordedScopeId);
+    const titles: Titles = !isListed ? null : rows.some((r) => r.kind === "request") ? "or request" : "seen";
     const refs = await ctx.versionRefs(ids);
     const permits = (await Promise.all(refs.map((r) => checkSourceForPage(ctx, r)))).filter((p): p is PagePermit => p !== null);
     const opened = await open(ctx, permits);
     return {
       items: ids.map((id) => ({ body: opened.bodies.get(id) ?? null })),
       refs: refs.filter((r) => opened.bodies.has(r.id)),
+      titles,
       later: opened.later,
     };
   }
 
-  function view(body: ItemBody, names: Map<string, string | undefined>, offered: OfferedRequest, sources: SourceLine[], csrf: string, own: boolean, toOrg: boolean): Html {
+  function view(body: ItemBody, names: Map<string, string | undefined>, offered: OfferedRequest, sources: SourceLine[], csrf: string, own: boolean, toOrg: boolean, titles: Titles): Html {
     let markers = 0;
     const show = (s: string): Html => {
       const r = showText(s);
@@ -192,24 +199,28 @@ ${items}
     const content = written(show(body.content), "pre");
     const target = html`<bdi>${show(names.get(offered.targetScopeId) ?? "another scope")}</bdi>`;
     const recorded = html`<bdi>${show(names.get(offered.recordedScopeId) ?? "a scope")}</bdi>`;
-    const external = body.external.map((c) => html`<li>${written(externalLink(c.uri))}${c.title ? html` <span class="muted">${written(show(c.title))}</span>` : ""}</li>`);
+    const external = body.external.map((c) => html`<li>${written(externalLink(c.uri, deps.cfg.publicBaseUrl))}${c.title ? html` <span class="muted">${written(show(c.title))}</span>` : ""}</li>`);
     const sourceItems = sources.map((s) =>
       s.body
         ? html`<li><strong>${titleHtml(show, s.body.title)}</strong>${written(show(s.body.content), "pre")}</li>`
         : html`<li>A source recorded in ${recorded} that is removed or that you cannot read. Its content is not shown.</li>`,
     );
+    const why =
+      titles === null
+        ? html`This note was written with content from <strong>${recorded}</strong>.`
+        : html`The writer saw titles of notes in <strong>${recorded}</strong>, or of their own notes that draw on ${recorded}, ${titles === "or request" ? "or was shown a request of someone else whose text may carry them, " : ""}before they wrote this note. Which titles is not kept.`;
     const note = markerNote(markers);
     // What the confirm leads to, and who decides about the text from then on (REQ-SEC-037, REQ-SEC-070 item 5).
     const next = toOrg
       ? html`If you confirm, the admins must still approve it. After that, everyone in <strong>${target}</strong> can read it.`
       : html`If you confirm, the stewards of <strong>${target}</strong> must still approve it. After that, people who cannot read ${recorded} can read it. Once you confirm, ${target} decides about this text: it can go further, even to everyone, without ${recorded} being asked again.`;
     return html`<h1>Allow content of ${recorded} into ${target}?</h1>
-${note}<p>This note was written with content from <strong>${recorded}</strong>. ${next}</p>
+${note}<p>${why} ${next}</p>
 <h2>${title}</h2>
 ${content}
-${external.length > 0 ? html`<h3>External citations</h3>\n<ul class="links">\n${external}\n</ul>\n` : ""}<h2>Sources recorded in ${recorded}</h2>
+${external.length > 0 ? html`<h3>External citations</h3>\n<ul class="links">\n${external}\n</ul>\n` : ""}${titles !== null && sourceItems.length === 0 ? "" : html`<h2>Sources recorded in ${recorded}</h2>
 ${sourceItems.length === 0 ? html`<p>None are shown.</p>` : html`<ul class="links sources">\n${sourceItems}\n</ul>`}
-${own ? html`<p role="note" class="self"><strong>You wrote this proposal. No other steward of ${recorded} will review this declassification.</strong></p>\n` : ""}<div class="decision">
+`}${own ? html`<p role="note" class="self"><strong>You wrote this proposal. No other steward of ${recorded} will review this declassification.</strong></p>\n` : ""}<div class="decision">
 <form method="post" action="${declassPath(offered.id)}/confirm">
 <input type="hidden" name="csrf" value="${csrf}">
 <input type="hidden" name="requirement" value="${offered.id}">
@@ -226,12 +237,13 @@ ${own ? html`<p role="note" class="self"><strong>You wrote this proposal. No oth
 <p><a href="/declassifications">Back to the requests</a></p>`;
   }
 
-  humanRoute(app, { method: "GET", path: "/declassifications/:ref", session: "page" }, async (req, reply) => {
+  const requestPage = async (req: FastifyRequest, reply: FastifyReply, again = false): Promise<FastifyReply> => {
+    if (isPreload(req) || isBackground(req)) return notOpenedPage(reply);
     const session = await sessionOf(req);
     if (!session) return toSignin(req, reply);
     const id = (req.params as { ref: string }).ref;
     if (!isRequirementRef(id)) return notFoundPage(reply);
-    const ctx = await contextFor(reply, session.handle);
+    const ctx = await contextFor(reply, session);
     if (!ctx) return reply;
     const laters: Array<() => Promise<void>> = [];
     try {
@@ -250,18 +262,23 @@ ${own ? html`<p role="note" class="self"><strong>You wrote this proposal. No oth
       const names = await openScopeNames(tools.keys, ctx.client, [offered.targetScopeId, offered.recordedScopeId]);
       const toOrg = (await ctx.scopeInfo([offered.targetScopeId])).get(offered.targetScopeId)?.kind === "org";
       // Recorded and committed before the first byte: the proposal under its target scope with every source it draws on, shown here or not (REQ-SEC-070 item 5).
-      await commitPageReads(ctx, [ref, ...sources.refs]);
+      await commitPageReads(ctx, [ref, ...sources.refs], "content");
       const csrf = issueCsrf(reply);
       await ctx.abort().catch(() => undefined);
-      return sendHtml(reply, 200, page("Declassification", html`${steppedLine(req.query, "Now choose Confirm declassification, or Reject.")}${view(body, names, offered, sources.items, csrf, own, toOrg)}`, { shell: await shellFor(reply, session.handle, "approvals", csrf) }));
+      return sendHtml(reply, 200, page("Declassification", html`${steppedLine(req.query, "Now choose Confirm declassification, or Reject.")}${view(body, names, offered, sources.items, csrf, own, toOrg, sources.titles)}`, { shell: await shellFor(reply, session.handle, "approvals", csrf) }));
     } catch (e) {
+      if (overtaken(e) && !again) {
+        await ctx.abort().catch(() => undefined);
+        return await requestPage(req, reply, true);
+      }
       deps.log?.(`declassification page unavailable: ${e instanceof Error ? e.constructor.name : "unexpected"}`);
       return unavailablePage(reply);
     } finally {
       await ctx.abort().catch(() => undefined);
       for (const later of laters) await later();
     }
-  });
+  };
+  humanRoute(app, { method: "GET", path: "/declassifications/:ref", session: "page" }, (req, reply) => requestPage(req, reply));
 
   // ---- Reject ------------------------------------------------------------------------------------------------------------------------------------
 
@@ -273,7 +290,7 @@ ${own ? html`<p role="note" class="self"><strong>You wrote this proposal. No oth
     const formRequirement = oneValue(req.body, "requirement");
     const formRef = oneValue(req.body, "proposal");
     if (!isRequirementRef(id) || formRequirement !== id || !isProposalRef(formRef)) return notFoundPage(reply);
-    const ctx = await contextFor(reply, session.handle);
+    const ctx = await contextFor(reply, session);
     if (!ctx) return reply;
     let privateScopeId: string;
     try {
@@ -313,7 +330,7 @@ ${own ? html`<p role="note" class="self"><strong>You wrote this proposal. No oth
     if (!isRequirementRef(id) || formRequirement !== id || !isProposalRef(formRef)) return notFoundPage(reply);
 
     // The access check, before anything else, so that a human to whom it is not offered gets the response of a random reference.
-    const ctx = await contextFor(reply, session.handle);
+    const ctx = await contextFor(reply, session);
     if (!ctx) return reply;
     let privateScopeId: string;
     try {

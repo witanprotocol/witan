@@ -24,13 +24,14 @@ interface VersionRow {
   target_scope_id: string | null;
   writer_handle: string;
   agent_client_id: string | null;
-  agent_written: boolean;
-  trust_level: string;
+  agent_written: boolean | null;
+  trust_level: string | null;
   version_number: number | null;
   supersedes: string | null;
   approver_handle: string | null;
-  dek_id: string;
-  body: Buffer;
+  /** Null once the version is erased: the body at once, the data key ID when the key is destroyed. */
+  dek_id: string | null;
+  body: Buffer | null;
 }
 
 export function registerInspect(app: FastifyInstance, d: InspectDeps): void {
@@ -113,7 +114,7 @@ export function registerInspect(app: FastifyInstance, d: InspectDeps): void {
         : {},
       stores: {
         item_row: row !== undefined,
-        ciphertext: row !== undefined && row.body.length > 0,
+        ciphertext: (row?.body?.length ?? 0) > 0,
         data_key: wrap !== undefined,
         projection_row: proj !== undefined,
         embedding: proj?.embedding === true,
@@ -129,7 +130,7 @@ export function registerInspect(app: FastifyInstance, d: InspectDeps): void {
         request: src.filter((r) => r.kind === "request").map(ref),
       },
       sealed:
-        row && wrap && row.body.length >= 2
+        row?.body && wrap && row.body.length >= 2
           ? { format: row.body[0], algorithm: row.body[1], dekId: row.dek_id, wrapKind: wrap.wrap_kind, epochOrKeyVersion: Number(wrap.key_ref), keyPresent }
           : null,
     };

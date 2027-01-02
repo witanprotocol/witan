@@ -2,6 +2,7 @@
 // Copyright 2026 The Witan Authors
 import pg from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { surviveLostConnections } from "../../src/db/lost-connection.js";
 import { runtimeConfig } from "../../src/db/roles.js";
 import { guardedSweep, MAX_ORPHANS, resolveStatesFrom, sweepStaleWraps } from "../../src/items/wrap-sweep.js";
 import { createKeyringStore, type KeyringStore } from "../../src/keyring/store.js";
@@ -22,6 +23,7 @@ describe("the stale-wrap sweep", () => {
     w = await makeWorld(k.db.pool);
     ring = createKeyringStore(runtimeConfig(k.db.cfg));
     kr = new pg.Pool({ connectionString: k.db.cfg.keyringDatabaseUrl, max: 2 });
+    surviveLostConnections(kr);
   });
   afterAll(async () => {
     await kr.end().catch(() => undefined);
@@ -75,6 +77,41 @@ describe("the stale-wrap sweep", () => {
     await age(match as number, 7200);
     expect(await sweep()).toBe(1);
     expect(await ids(v)).toEqual([match]);
+  });
+
+  const erasedRow = (v: Seeded) =>
+    k.db.pool.query(
+      "update item_versions set status = 'erased', body = null, trust_level = null, agent_written = null, agent_client_id = null, agent_level = null, agent_name = null, erased_at = now(), erase_action_id = 'act_x' where dek_id = $1",
+      [v.dekId],
+    );
+  const logged = (v: Seeded) => kr.query("insert into erasure_log (entry, kind, version_id, dek_id, at, action_id) select 1 + count(*), 'version', $1, $2, now(), 'act_x' from erasure_log", [v.id, v.dekId]);
+
+  it("a row that says erased removes nothing: only the erasure log shows that a key was destroyed, and the pass says how many wraps it left", async () => {
+    const vs = [await pending(), await pending()];
+    for (const v of vs) {
+      await erasedRow(v);
+      await age((await ids(v))[0] as number, 3600);
+    }
+    const held: number[] = [];
+    expect(await sweepStaleWraps(ring, resolveStatesFrom({ query: (sql, params) => k.db.app.query(sql, params) }), { onErasedHeld: (n) => held.push(n) })).toBe(0);
+    for (const v of vs) expect(await ids(v)).toHaveLength(1);
+    expect(held).toEqual([2]);
+    await kr.query("delete from item_data_keys where dek_id = any ($1)", [vs.map((v) => v.dekId)]);
+  });
+
+  it.each(["erased", "gone", "private"] as const)("removes every wrap of a data key that the erasure log names once it is old, and leaves a young one: the item row is %s", async (row) => {
+    const v = await pending();
+    const [first] = await ids(v); // with a private row this one matches it: the log wins
+    const late = await addOther(v, { statusClass: "pending", targetScopeId: w.scopes.fin });
+    if (row === "erased") await erasedRow(v);
+    if (row === "gone") await k.db.pool.query("delete from item_versions where dek_id = $1", [v.dekId]);
+    await logged(v);
+    await age(first as number, 3600);
+    expect(await sweep()).toBe(1);
+    expect(await ids(v)).toEqual([late]);
+    await age(late, 3600);
+    expect(await sweep()).toBe(1);
+    expect(await ids(v)).toEqual([]);
   });
 
   it("removes the wraps of a data key that no item row holds (a write that rolled back), but only once they are old", async () => {

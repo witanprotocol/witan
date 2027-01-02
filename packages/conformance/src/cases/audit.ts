@@ -9,7 +9,7 @@ import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { DEFAULT_CLIENT, type AuditHead, type AuditRecordOut, type AuditVerify, type ServerAdapter } from "../adapter.js";
 import { canary, FIXTURE_DIRECTORY } from "../fixture.js";
 import { grep } from "../grep.js";
-import { notBuilt } from "./support.js";
+import { newAlerts, notBuilt } from "./support.js";
 import type { World } from "./world.js";
 
 const ADMIN = "dave";
@@ -297,7 +297,7 @@ export function auditCases(a: ServerAdapter, w: World): void {
           expect(await floorSeq()).toBe(o.floor);
         };
         const alertAndRestoreHint = async (since: string): Promise<void> => {
-          const alerts = Number((await sqlItem("select coalesce(sum(occurrences), 0) from integrity_alerts")).trim());
+          const alerts = await newAlerts(async () => Number((await sqlItem("select coalesce(sum(occurrences), 0) from integrity_alerts")).trim()), (n) => n > 0);
           expect(alerts, "the integrity alert is raised").toBeGreaterThan(0);
           const logs = (await a.logs(since)).server;
           expect(logs, "the log line names a restore as the way back").toMatch(/restore/i);
@@ -462,9 +462,7 @@ export function auditCases(a: ServerAdapter, w: World): void {
         await verifyIntact();
         await actionsDone(1);
       });
-      notBuilt("TC-AUD-001 (d)", "person erase and version delete are not built (slice 5): the keyring step that fails after the first item-store transaction");
-      notBuilt("TC-AUD-001 version delete", "brain_delete and version.delete are not built (slice 5)");
-      notBuilt("TC-AUD-001 version system reject", "version.system_reject is not built (rollback and source removal, slices 4 and 5)");
+      notBuilt("TC-AUD-001 (d)", "person erase is not built (slice 5); the version delete whose keyring step fails is in erase.ts");
       notBuilt("TC-AUD-001 factor bind", "factor.bind and the second factor pages are not built (slice 2b)");
       notBuilt("TC-AUD-001 recovery codes issue", "recovery_codes.issue is not built (slice 2b)");
       notBuilt("TC-AUD-001 account recovery", "account.recovery is not built (slice 2b)");
@@ -623,8 +621,10 @@ export function auditCases(a: ServerAdapter, w: World): void {
       });
     });
 
+    notBuilt("TC-AUD-009", "not written yet: the server has the local operator command that registers a client, and its server tests (packages/server/test/setup-client.test.ts) run the case");
     notBuilt("TC-AUD-006 admin page", "its setup erases a user with three private versions and restores a withheld version (erasure and restore, slice 5), and repeats everything in a second deployment; the admin audit view itself exists (slice 3)");
-    notBuilt("TC-AUD-006 pseudonymised", "the pseudonymised marking of an erased person waits for the erasure log (slice 5)");
+    notBuilt("TC-AUD-006 fourth run", "dave erases alice: personal-data erasure is not built (REQ-ERA-020, slice 5)");
+    notBuilt("TC-AUD-006 pseudonymised", "the pseudonymised marking of an erased person needs personal-data erasure, which is not built (slice 5)");
     describe("TC-AUD-008 first-run setup resumes only before any account exists", () => {
       /** Every run starts from the deployment as first-run setup left it when stopped after replacing the marker with the floor and before creating the first admin. */
       const stopped = async (): Promise<void> => {

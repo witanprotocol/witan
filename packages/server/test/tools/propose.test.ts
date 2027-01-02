@@ -4,9 +4,10 @@ import { settleAllAlerts } from "../../src/alerts/raise.js";
 import { randomBytes } from "node:crypto";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { retimeReadLog } from "../../src/test-seam/clock-jump.js";
-import { INVALID_STATE, NOT_FOUND, UNAVAILABLE, type ToolOutcome } from "../../src/tools/result.js";
+import { INVALID_STATE, NOT_FOUND, REPLACED_SINCE, UNAVAILABLE, type ToolOutcome } from "../../src/tools/result.js";
 import { validOutput } from "../../src/tools/schemas.js";
 import type { WireItem } from "../../src/tools/wire.js";
+import { addAgent, addGrant } from "../helpers/authz.js";
 import { startToolEnv, type ToolEnv } from "../helpers/tools.js";
 
 const ID_RE = /^[a-z]{2,4}_[0-9a-z]+$/;
@@ -208,6 +209,54 @@ describe("brain_propose", () => {
       expect((await propose({ item_id: fix, target_scope_id: e.w.scopes.other })).structured).toEqual(NOT_FOUND.structured);
       itemOf(await propose({ item_id: fix, target_scope_id: e.w.scopes.fin }));
       expect((await row(fix)).status).toBe("pending");
+      // A correction that was published is in no state to be proposed, wherever it is sent.
+      const done = await e.put({ scope: e.w.scopes.fin, kind: "group", writer: e.w.alice, title: "Published correction", content: "new", supersedes: pred });
+      for (const target of [e.w.scopes.fin, e.w.scopes.org]) expect((await propose({ item_id: done, target_scope_id: target })).structured).toEqual(INVALID_STATE.structured);
+    });
+
+    it("a returned correction whose predecessor was replaced, hidden or deleted since is refused, and an agent without read on its scope gets no sign", async () => {
+      const returned = async (over: Partial<Parameters<typeof e.put>[0]>) => {
+        const pred = await e.put({ scope: e.w.scopes.fin, kind: "group", status: "superseded", writer: e.w.carol, title: "Predecessor", content: "old", ...over });
+        return e.put({ scope: e.w.scopes.priv.alice, kind: "private", writer: e.w.alice, title: "Correction", content: "new", supersedes: pred });
+      };
+      const fix = await returned({});
+      expect(await propose({ item_id: fix, target_scope_id: e.w.scopes.fin })).toEqual(REPLACED_SINCE);
+      expect((await row(fix)).status).toBe("private");
+      // Another target is the same mistake as before the replacement.
+      expect((await propose({ item_id: fix, target_scope_id: e.w.scopes.org })).structured).toMatchObject({ error: { code: "invalid_input" } });
+      const hidden = await returned({ status: "withheld" });
+      expect(await propose({ item_id: hidden, target_scope_id: e.w.scopes.fin })).toEqual(REPLACED_SINCE);
+      const deleted = await returned({});
+      await e.k.db.pool.query(
+        `update item_versions set status = 'erased', body = null, trust_level = null, agent_written = null, agent_client_id = null, agent_level = null, agent_name = null, version_number = null,
+                approver_handle = null, erased_at = now(), erase_action_id = 'act_x' where id = (select supersedes from item_versions where id = $1)`,
+        [deleted],
+      );
+      expect(await propose({ item_id: deleted, target_scope_id: e.w.scopes.fin })).toEqual(REPLACED_SINCE);
+      // An agent that may not read the scope: proposed as always, so the answer tells nothing.
+      await addAgent(e.k.db.pool, e.w.orgId, "ag-unread", "approved");
+      await addGrant(e.k.db.pool, "ag-unread", { selector: "groups", actions: ["propose"], effect: "allow" });
+      await addGrant(e.k.db.pool, "ag-unread", { selector: "private", actions: ["read", "write_private"], effect: "allow" });
+      for (const id of [fix, hidden, deleted]) itemOf(await e.call("brain_propose", { item_id: id, target_scope_id: e.w.scopes.fin }, { person: e.w.alice, agent: "ag-unread" }));
+      // The correction of an own draft replaced it at once, and is proposed.
+      itemOf(await propose({ item_id: await returned({ scope: e.w.scopes.priv.alice, kind: "private", writer: e.w.alice }), target_scope_id: e.w.scopes.fin }));
+    });
+
+    it("a correction whose predecessor cannot be found goes nowhere (REQ-WRT-030)", async () => {
+      const gone = await e.put({ scope: e.w.scopes.fin, kind: "group", writer: e.w.carol, title: "Gone", content: "old" });
+      const fix = await e.put({ scope: e.w.scopes.priv.alice, kind: "private", writer: e.w.alice, title: "Correction", content: "new", supersedes: gone });
+      const c = await e.k.db.pool.connect();
+      try {
+        // The foreign key keeps the row today; an erased version must keep its scope for this rule.
+        await c.query("begin");
+        await c.query("set local session_replication_role = replica");
+        await c.query("delete from item_versions where id = $1", [gone]);
+        await c.query("commit");
+      } finally {
+        c.release();
+      }
+      for (const target of [e.w.scopes.fin, e.w.scopes.org]) expect((await propose({ item_id: fix, target_scope_id: target })).structured).toMatchObject({ error: { code: "invalid_input" } });
+      expect((await row(fix)).status).toBe("private");
     });
   });
 
@@ -309,6 +358,33 @@ describe("brain_propose", () => {
       // (b) a new proposal that declares N2: the snapshot of N2 brings F1 along.
       const z6 = itemOf(await remember({ title: "Z6", content: "x", target_scope_id: e.w.scopes.org, sources: [{ type: "item", item_id: n2.id }] }));
       expect(await requirements(z6.id)).toEqual([{ recorded_scope_id: e.w.scopes.fin, state: "required" }]);
+    });
+
+    it("TC-LEAK-092, 093: titles seen in Finance ask a steward of Finance, when the note is written with a target, when it is proposed later and through a note of one's own; not when Finance is the target", async () => {
+      const f1 = await e.put({ scope: e.w.scopes.fin, kind: "group", status: "published", writer: e.w.carol, title: "Fin item", content: "x" });
+      const listed = (id: string, scope: string) => e.k.db.pool.query("insert into readlog.entries (person_handle, version_id, recorded_scope_id, kind) values ($1, $2, $3, 'listed')", [e.w.alice, id, scope]);
+      const kept = async (id: string) => (await e.k.db.pool.query<{ scope_id: string }>("select scope_id from version_listed_scopes where version_id = $1", [id])).rows.map((r) => r.scope_id);
+      await listed(f1, e.w.scopes.fin);
+      const direct = itemOf(await remember({ title: "Z1", content: "x", target_scope_id: e.w.scopes.org }));
+      const n = itemOf(await remember({ title: "N", content: "x" }));
+      const home = itemOf(await remember({ title: "Z2", content: "x", target_scope_id: e.w.scopes.fin }));
+      // No tool result names the title, its note or the scope (REQ-SEC-084 item 6).
+      expect(JSON.stringify([direct, n])).not.toMatch(new RegExp(`${f1}|${e.w.scopes.fin}`));
+      expect((await e.k.db.pool.query("select 1 from version_sources where source_version_id = $1", [f1])).rowCount).toBe(0);
+      expect(await requirements(direct.id)).toEqual([{ recorded_scope_id: e.w.scopes.fin, state: "required" }]);
+      expect(await requirements(home.id)).toEqual([]);
+      await retimeReadLog(e.k.db.pool, 9 * 3_600_000);
+      expect(await kept(n.id)).toEqual([e.w.scopes.fin]);
+      itemOf(await propose({ item_id: n.id, target_scope_id: e.w.scopes.org }));
+      expect(await requirements(n.id)).toEqual([{ recorded_scope_id: e.w.scopes.fin, state: "required" }]);
+      expect((await get(n.id)).isError).toBe(false);
+      const later = itemOf(await remember({ title: "Z3", content: "x", target_scope_id: e.w.scopes.org }));
+      expect(await requirements(later.id)).toEqual([{ recorded_scope_id: e.w.scopes.fin, state: "required" }]);
+      // Opened as well: one requirement, from the source (item 2).
+      expect((await get(f1)).isError).toBe(false);
+      const both = itemOf(await remember({ title: "Z4", content: "x", target_scope_id: e.w.scopes.org }));
+      expect(await kept(both.id)).toEqual([]);
+      expect(await requirements(both.id)).toEqual([{ recorded_scope_id: e.w.scopes.fin, state: "required" }]);
     });
 
     it("a proposal with sources in two incompatible scopes has one requirement per scope", async () => {

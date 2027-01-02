@@ -7,7 +7,7 @@
 // (passkey-signin.ts, slice 2d).
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { RECOVERY_CODE } from "../accounts.js";
-import { grep } from "../grep.js";
+import { grep, withoutRandom } from "../grep.js";
 import { totpAt, base32Encode } from "../totp.js";
 import { CONTRACT, type Browser, type Pg } from "../pages.js";
 import { otpauthUris, parseOtpauth } from "../totp.js";
@@ -60,6 +60,8 @@ export function accountSecurityCases(w: World): void {
     notBuilt("TC-AUTH-043 (e) notices", "the notice to carol and the admins of the recovery is shown in a full page session after the recovery: not read here; the audit records are built in factor-audit.ts and the revocation of the other sessions as TC-AUTH-043 (e) sessions");
     notBuilt("TC-AUTH-037 (b) to (d) admin notices", "the notices to the admins of the org for a binding and a removal are not read: the person's own notice and the audit records are built in factor-audit.ts");
     notBuilt("TC-AUTH-039 (c) notice", "the notice of the disable is shown in a full page session, and the person has none until she binds a new factor in a recovery session: the audit record is built in factor-audit.ts, the notice is not read");
+    notBuilt("TC-AUTH-039 (j2), (j3)", "the server declares no number of wrong codes after which the holder is told, and gives no such notice: REQ-SEC-075 item 6 is not built");
+    notBuilt("TC-AUTH-044 (e)", "not written yet: the hold on a factor bound after an admin reset, with the clock moved past it");
     notBuilt("TC-AUTH-039 (h), (i) disable notice", "the check that no disable notice was sent needs the notice channel");
     notBuilt("TC-AUTH-041 (d) declassification and paul", "the declassification confirm and the org confirm by an admin without a factor need a declassification source set up for a factorless steward; written at the re-merge");
     notBuilt("TC-AUTH-045 notices", "the notices of the collection are not read here; the audit records of the factor actions are built in factor-audit.ts");
@@ -426,7 +428,7 @@ export function accountSecurityCases(w: World): void {
         expect(r === undefined || r.status >= 400 || !/otpauth:/.test(r.html), `the admin page action ${f.action} binds nothing for carol`).toBe(true);
       }
       const bind = await start(dave, { username: "carol", account: "carol", user: "carol" });
-      expect(bind.html, "dave's own binding names dave's account only").not.toContain("carol");
+      expect(withoutRandom(bind.html), "dave's own binding names dave's account only").not.toContain("carol");
     });
 
     // ---- TC-AUTH-044 (a) to (c): the admin reset (REQ-SEC-076 items 3 to 5, 048, 016, 077 item 4, 027) ---------------------------------------------------------

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
-// Tool results (REQ-TOOL-004, 005, 008). Every result is `structuredContent` plus a text block holding the same JSON. Every error is one of four
-// fixed values with a fixed message: the message never carries a caller's value, a property name, an ID or anything about stored state, so two
+// Tool results (REQ-TOOL-004, 005, 008). Every result is `structuredContent` plus a text block holding the same JSON. Every error is one of
+// the fixed values below, each with a fixed message: the message never carries a caller's value, a property name, an ID or anything about stored state, so two
 // refusals for different reasons are the same bytes (REQ-TOOL-008). `NOT_FOUND` is the one constant for "absent, hidden, erased, or not yours to
 // act on"; no other module writes the code `not_found` (`test/tools/no-decrypt.test.ts` scans for it).
 import type { CallToolResult } from "@modelcontextprotocol/server";
@@ -25,6 +25,13 @@ export const INVALID_INPUT: ToolOutcome = failure("invalid_input", "The argument
 
 /** REQ-TOOL-007 step 3: the item is visible and the caller may act on it, but its state does not allow the action. Never given for an item that failed step 2. */
 export const INVALID_STATE: ToolOutcome = failure("invalid_state", "The item is not in a state that allows this.");
+/** The same code for `brain_supersede`: what to do instead. One text for every state it refuses. */
+export const NOT_CORRECTABLE: ToolOutcome = failure(
+  "invalid_state",
+  "This item cannot be corrected. If it names superseded_by, correct that item. If it is a correction that came back, propose it again or correct the published item.",
+);
+/** The same code for `brain_propose` of a returned correction whose item was replaced or removed since. Only when the caller may read the scope of that item. */
+export const REPLACED_SINCE: ToolOutcome = failure("invalid_state", "The item this corrects has been replaced or removed since, so this cannot be proposed any more. The newest version, if there is one, is the one to correct.");
 
 export const success = (structured: Record<string, unknown>): ToolOutcome => ({ isError: false, structured });
 

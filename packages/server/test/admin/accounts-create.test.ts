@@ -5,6 +5,7 @@
 import { randomUUID } from "node:crypto";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { surviveLostConnections } from "../../src/db/lost-connection.js";
 import { keyForm } from "../../src/accounts/name.js";
 import { setupCodeMatches, SETUP_CODE_LIFETIME_MS } from "../../src/accounts/setup-code.js";
 import { cancelAccountSetupCode, createAccount, CREATE_FORM_REF, reissueSetupCode, type AccountAdminDeps } from "../../src/admin/accounts-create.js";
@@ -105,6 +106,7 @@ describe("account creation with a setup code", () => {
       input: { name: "two words", display_name: "\u200b " },
     });
     const ring = new pg.Pool({ connectionString: w.k.db.cfg.keyringDatabaseUrl, max: 1 });
+    surviveLostConnections(ring);
     try {
       const keys = async () => (await ring.query<{ n: string }>("select (select count(*) from person_keys) + (select count(*) from key_log) as n")).rows[0]?.n;
       const written = await keys();
@@ -180,6 +182,7 @@ describe("account creation with a setup code", () => {
   // entry. Only a real race can still leave one (no automatic orphan sweep, ever).
   it("a step-up, a taken name, a used form, another session's form, a demoted admin and a deleted group write no person key and no key log entry", async () => {
     const ring = new pg.Pool({ connectionString: w.k.db.cfg.keyringDatabaseUrl, max: 1 });
+    surviveLostConnections(ring);
     try {
       const keys = async (): Promise<number> => Number((await ring.query<{ n: string }>("select (select count(*) from person_keys) + (select count(*) from key_log) as n")).rows[0]?.n);
       // The fixtures first: they write keys of their own.

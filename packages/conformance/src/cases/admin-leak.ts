@@ -7,11 +7,12 @@
 import { randomBytes } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { ADMIN_FORM, nextPageHref, rowsOf } from "../admin-driver.js";
-import type { Browser, Pg } from "../pages.js";
-import { drainQueue, propose, queueOf, stepUpAccepted, uniq } from "./approval-support.js";
+import { withoutRandom } from "../grep.js";
+import { Pg, type Browser } from "../pages.js";
+import { drainQueue, propose, queueOf, shape as wholeAnswer, stateOf, stepUpAccepted, uniq, versionPage, withdraw } from "./approval-support.js";
 import { adminSupport } from "./admin-support.js";
-import { fixtureSanity, randomId } from "./leak.js";
-import { notBuilt } from "./support.js";
+import { fixtureSanity, getItem, randomId } from "./leak.js";
+import { newPageAlerts, notBuilt } from "./support.js";
 import type { World } from "./world.js";
 
 const lit = (v: string): string => `'${v.replace(/'/g, "''")}'`;
@@ -96,7 +97,7 @@ export function adminLeakCases(w: World): void {
         const versionIds = (await a.sql("item", "select id from item_versions limit 300")).trim().split(/\s+/).filter((x) => x !== "");
         for (const p of pages) {
           expect(p.text, "no total of entries or records on a page").not.toMatch(/\b(total|of \d+ (entries|records)|\d+ (entries|records) in total)\b/i);
-          expect(p.html, "no seq value on a page").not.toMatch(/\bseq\b/i);
+          expect(withoutRandom(p.html), "no seq value on a page").not.toMatch(/\bseq\b/i);
           for (const s of fin) expect(p.html.includes(s), `a page shows no ID, title or label of S-fin or ORG1 (${s.slice(0, 12)})`).toBe(false);
           for (const v of versionIds) expect(p.html.includes(v), `a page shows no version ID (${v.slice(0, 8)})`).toBe(false);
         }
@@ -132,6 +133,92 @@ export function adminLeakCases(w: World): void {
       await fixtureSanity(w, "TC-LEAK-087 end");
     }, 240_000);
 
+
+    it("TC-LEAK-087 opened on purpose: another site's link, a prefetch, a request that does not say its site and HEAD show and record nothing (REQ-WRT-029 item 7)", { timeout: 600_000 }, async () => {
+      // Every request states its own `Sec-Fetch-*` headers, as the browser would for the step it stands for.
+      const OWN = { "sec-fetch-site": "same-origin" };
+      const OTHER_SITE = { "sec-fetch-site": "cross-site", "sec-fetch-dest": "document" };
+      const signedIn = async (user: string): Promise<Browser> => {
+        const b = (await acc.pageSession(user)).browser;
+        if (acc.holder(user).totp) expect(stepUpAccepted(await acc.stepUpTotp(b, user)), `${user} steps up`).toBe(true);
+        return b;
+      };
+      const first = await signedIn("carol");
+      await drainQueue(first);
+      await w.quiesceReads(600);
+      // P waits in carol's queue; Z waits for carol's declassification.
+      const p = await propose(w, "alice", "S-fin");
+      expect((await getItem(w, "alice", "claude", w.id("F1"))).isError).toBe(false);
+      const z = await propose(w, "alice", "org");
+      const ids = (await a.sql("item", `select id from declassifications where proposal_version_id = ${lit(z.versionId)}`)).trim();
+      const found = await versionPage(first, p.marker);
+      expect(found, "control: carol's queue lists P").toBeDefined();
+      const onePage = (found as NonNullable<typeof found>).page.url.pathname;
+      const declass = `/declassifications/${ids}`;
+      await w.quiesceReads(600);
+
+      const carol = await signedIn("carol");
+      const handle = await w.handle("carol");
+      const reads = async (): Promise<string> => (await a.sql("item", `select count(*) || ' ' || coalesce(max(read_at)::text, '-') from readlog.entries where person_handle = ${lit(handle)}`)).trim();
+      const before = await reads();
+      const nothing = async (answer: Pg, label: string): Promise<void> => {
+        const all = answer.html + JSON.stringify(answer.trail);
+        for (const marker of [p.marker, z.marker]) expect(all, `${label}: no item data`).not.toContain(marker);
+        expect(await reads(), `${label}: no new read log entry for carol`).toBe(before);
+      };
+
+      // (a) A page on another site links to the list.
+      const linked = await carol.get("/approvals", { headers: OTHER_SITE });
+      await nothing(linked, "(a)");
+
+      // (b) It links to the step-up page with the list as the way back, and carol presses Cancel, on the server's own page.
+      const stepup = await carol.get("/stepup?return_to=%2Fapprovals", { headers: OTHER_SITE });
+      await nothing(stepup, "(b) the step-up page");
+      const cancel = stepup.links().find((l) => /cancel/i.test(l.text));
+      expect(cancel, "(b) the step-up page offers Cancel").toBeDefined();
+      await nothing(await carol.get(new URL((cancel as { href: string }).href, stepup.url), { headers: OWN }), "(b) Cancel");
+
+      // (c) The browser asks on its own: a prefetch, and then a request whose answer is no page.
+      for (const extra of [{ "sec-purpose": "prefetch;prerender" }, { "sec-fetch-dest": "empty" }] as Record<string, string>[]) {
+        for (const path of ["/approvals", onePage, declass]) {
+          const label = `(c) ${Object.keys(extra)[0]!} on ${path.split("/").slice(0, 2).join("/")}${path === "/approvals" ? "" : "/…"}`;
+          const answer = await carol.get(path, { headers: { ...OWN, ...extra } });
+          await nothing(answer, label);
+          if (path !== "/approvals") expect(answer.status, `${label}: an error status`).toBeGreaterThanOrEqual(400);
+        }
+      }
+
+      // (d) No `Sec-Fetch-Site`: one answer for carol, for erin and without a session.
+      const unsaid = async (b?: Browser): Promise<Pg> => {
+        const cookie = b?.jar.header();
+        const res = await a.request("/approvals", { headers: cookie ? { cookie } : {}, redirect: "manual" });
+        const headers: [string, string][] = [...res.headers];
+        return new Pg(res.status, res.headers, await res.text(), new URL("/approvals", carol.base), [], [{ status: res.status, location: res.headers.get("location"), headers }]);
+      };
+      const forCarol = await unsaid(carol);
+      await nothing(forCarol, "(d)");
+      expect(wholeAnswer(await unsaid(await signedIn("erin"))), "(d) erin gets carol's answer").toBe(wholeAnswer(forCarol));
+      expect(wholeAnswer(await unsaid()), "(d) so does a request without a session").toBe(wholeAnswer(forCarol));
+
+      // (e) HEAD.
+      for (const path of ["/approvals", onePage]) await nothing(await carol.request("HEAD", path, {}, { headers: OWN, manual: true }), "(e) HEAD");
+
+      // (f) Control: another site's link to the page of the proposal opens it, and the server's own link to the list opens the list; both are recorded.
+      const opened = await carol.get(onePage, { headers: OTHER_SITE });
+      expect(opened.text, "(f) the page of the proposal opens").toContain(p.marker);
+      const afterPage = await reads();
+      expect(afterPage, "(f) and is recorded").not.toBe(before);
+      const own = linked.links().find((l) => /^\/approvals(\?|$)/.test(l.href));
+      expect(own, "(f) the page another site's link led to links to the list").toBeDefined();
+      expect((await carol.get(new URL((own as { href: string }).href, linked.url), { headers: OWN })).text, "(f) the list opens").toContain(p.marker);
+      expect(await reads(), "(f) and is recorded").not.toBe(afterPage);
+
+      // (d) again, with no proposal waiting.
+      await withdraw(w, "alice", p);
+      await withdraw(w, "alice", z);
+      expect(wholeAnswer(await unsaid(carol)), "(d) the same when no proposal waits").toBe(wholeAnswer(forCarol));
+    });
+
     it("TC-LEAK-087 every reviewable S-fin proposal appears once across the pages; bob's and U appear on none, U raises the alert, the filters and a foreign cursor behave (REQ-WRT-029, 024, REQ-AUTHZ-022, 031)", { timeout: 1_800_000 }, async () => {
       const carol = (await acc.pageSession("carol")).browser;
       expect(stepUpAccepted(await acc.stepUpTotp(carol, "carol")), "carol steps up").toBe(true);
@@ -160,6 +247,10 @@ export function adminLeakCases(w: World): void {
           pages.push(await carol.get(next));
         }
         const shown = pages.flatMap((p) => p.links().filter((l) => /^\/approvals\/[^/?#]+$/.test(l.href)).map((l) => `${l.text} ${l.href}`));
+        // What carol saw is recorded, and nothing else (REQ-SEC-084): each title of her pages as listed, and not U, which did not open.
+        const recorded = (await a.sql("item", `select distinct version_id || ' ' || kind from readlog.entries where person_handle = ${lit(await w.handle("carol"))}`)).trim().split("\n").sort();
+        expect(recorded, "the read log holds exactly the titles carol's pages showed, as listed").toEqual([...new Set(pages.flatMap(approvalLinks))].map((h) => `${h.slice("/approvals/".length)} listed`).sort());
+        expect(recorded.join("\n"), "and not U").not.toContain(u.versionId);
         for (const marker of reviewable) expect(shown.filter((s) => s.includes(marker)), `${marker} appears exactly once`).toHaveLength(1);
         expect(pages.length, "the proposals fill more than one page").toBeGreaterThan(1);
         const perPage = pages.map((p) => approvalLinks(p).length);
@@ -171,7 +262,7 @@ export function adminLeakCases(w: World): void {
           const m = /\b(\d+)\s+(?:proposals?|versions?|items?|waiting|pending)\b/i.exec(p.text);
           if (m) expect([reviewable.length, reviewable.length + 1], "a total, where shown, is the number of reviewable proposals or that number plus one (U)").toContain(Number(m[1]));
         }
-        expect((await adm.alertRows(await S.fresh("dave"))).join("\n"), "the integrity alert for U is raised and visible to dave").not.toBe(before);
+        expect(await newPageAlerts(a, before), "the integrity alert for U is raised and visible to dave").not.toBe(before);
 
         // The filters: S-sales's ID and a random ID get one response; S-fin shows the same set.
         const withFilter = async (v: string): Promise<Pg> => carol.submit(await queueOf(carol), { field: "scope" }, { scope: v });
@@ -182,12 +273,13 @@ export function adminLeakCases(w: World): void {
         const frank = (await acc.pageSession("frank")).browser;
         const c = cursorHref(pages[0] as Pg);
         expect(shape(await frank.get(c)), "frank's use of carol's cursor behaves as an invalid cursor").toBe(shape(await frank.get(garbageCursor(c))));
+        // alice can still withdraw U, while it does not open: it is taken back, and the answer is not_found (REQ-TOOL-121).
+        expect(await stateOf(w, u), "control: U is pending").toBe("pending");
+        expect(w.code(await w.call("alice", "claude", "brain_withdraw", { item_id: u.itemId })), "the withdraw answers not_found").toBe("not_found");
+        expect(await stateOf(w, u), "and U is private again").toBe("private");
       } finally {
         await flip();
       }
-      // alice can still delete U.
-      const del = await w.call("alice", "claude", "brain_delete", { item_id: u.itemId });
-      expect(del.isError, `alice deletes U (${del.text.slice(0, 120)})`).toBe(false);
       await drainQueue(carol);
     });
   });

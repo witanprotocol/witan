@@ -5,8 +5,8 @@ import { closeSync, fsyncSync, openSync, readdirSync, renameSync, rmSync } from 
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import pg from "pg";
-import { SERVING_LOCK } from "../audit/serving-lock.js";
 import { failureClass } from "../authz/context.js";
+import { takeBackupLock } from "../backup/lock.js";
 import { CERTIFICATE_REFUSED, DUMP_ARGS, dumpDatabase, startTool, type StartTool } from "../backup/pg-tools.js";
 import { boundCoversInterval, destroyBy, expireKeyringFiles, MAX_ERASURE_BOUND_DAYS, nameOf, PARTIAL, parseErasureBound, removePartials, runMissed, type Expiry } from "../backup/retain.js";
 import { BackupError, parseRecipient, readBackupKey, sealToFile, type BackupHeader } from "../backup/seal.js";
@@ -18,9 +18,6 @@ import { RELEASE } from "../version.js";
 import { EXIT } from "./audit.js";
 
 const USAGE = "usage: witan backup [--every-hours <hours between two runs, 1 to 720; default 24>]";
-
-/** One backup at a time: the advisory lock key next to the audit lock (7_340_201) and the serving lock (7_340_202). */
-const BACKUP_LOCK = 7_340_203;
 
 export interface BackupDeps {
   env: NodeJS.ProcessEnv;
@@ -38,6 +35,15 @@ function parseArgs(argv: readonly string[]): number | null {
   if (flag !== "--every-hours" || value === undefined || !/^\d{1,3}$/.test(value) || rest.length > 0) return null;
   const hours = Number(value);
   return hours >= 1 && hours <= 720 ? hours : null;
+}
+
+/** The configuration, or a `BackupError` that names the wrong setting. */
+export function validConfig(read: () => Config): Config {
+  try {
+    return read();
+  } catch (e) {
+    throw new BackupError(`the configuration is not valid: ${e instanceof Error ? e.message : "error"}`);
+  }
 }
 
 /** What went wrong, in words that hold no value of the configuration, the database or a file. */
@@ -111,25 +117,13 @@ export async function runBackupCli(argv: readonly string[], deps: BackupDeps): P
 /** Writes the two files, and names the unfinished files of an earlier run it could not delete. */
 async function writePair(dir: string, boundDays: number, deps: BackupDeps): Promise<string[]> {
   const recipient = parseRecipient(deps.env["WITAN_BACKUP_RECIPIENT"]);
-  let cfg: Config;
-  try {
-    cfg = deps.cfg();
-  } catch (e) {
-    throw new BackupError(`the configuration is not valid: ${e instanceof Error ? e.message : "error"}`);
-  }
+  const cfg = validConfig(deps.cfg);
   const { macKey, kekId } = readBackupKey(cfg.kekFile);
   const keys = { recipient, macKey };
   const start = deps.startTool ?? startTool;
-  // Held for the whole run on one connection: no second backup, and no `witan restore` or `witan load` while a dump reads the stores (they take the serving
-  // lock alone, a backup shares it with the running server).
-  const lock = new pg.Client({ connectionString: cfg.databaseUrl, connectionTimeoutMillis: 10_000, application_name: "witan-backup" });
-  lock.on("error", () => undefined);
-  await lock.connect();
+  const lock = await takeBackupLock(cfg.databaseUrl, "witan-backup");
   const partials: string[] = [];
   try {
-    const { rows } = await lock.query<{ one: boolean; serving: boolean }>("select pg_try_advisory_lock($1) as one, pg_try_advisory_lock_shared($2) as serving", [BACKUP_LOCK, SERVING_LOCK]);
-    if (rows[0]?.one !== true) throw new BackupError("another backup is running");
-    if (rows[0].serving !== true) throw new BackupError("a restore is running");
     const stuck = removePartials(dir);
 
     const org = await orgOfKeyring(cfg.keyringDatabaseUrl);

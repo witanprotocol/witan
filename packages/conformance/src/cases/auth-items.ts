@@ -93,7 +93,7 @@ export function authItemCases(w: World): void {
         expect((await getItem(w, "alice", "claude", w.id("F1"))).isError, "control: a fresh sign-in works").toBe(false);
       });
     });
-    notBuilt("REQ-TOOL-001", "three of the eleven tools (brain_approve, brain_supersede, brain_delete) are not built");
+    notBuilt("REQ-TOOL-001", "one of the eleven tools (brain_approve) is not built");
 
     it("TC-AUTH-013 new agents get the default grants only", async () => {
       // REQ-AUTHZ-012. A never-seen CIMD client signs alice in and behaves as newbie (TC-LEAK-008).
@@ -175,6 +175,10 @@ export function authItemCases(w: World): void {
       it.skip("TC-AUTH-058 (b3) over-long host", () => undefined);
       // (c) applies to a server that takes display names from an external directory; this server has none (built-in directory only, known-skips.txt).
       it.skip("TC-AUTH-058 (c) external directory display name", () => undefined);
+    });
+    // It applies to a server with an external directory; this server has the built-in directory only (known-skips.txt).
+    describe("TC-AUTH-061 with the directory down, an admin can still narrow access and nothing else", () => {
+      it.skip("TC-AUTH-061", () => undefined);
     });
     describe("TC-AUTH-059 the approval page shows where an agent comes from beside its name", () => {
       notBuilt("TC-AUTH-059", "the harness serves client documents from one origin, and the case needs a second origin O other than that of claude's document (#105)");

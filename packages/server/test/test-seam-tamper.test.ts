@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
 import { randomUUID } from "node:crypto";
+import { surviveLostConnections } from "../src/db/lost-connection.js";
 import { settleAllAlerts, writeAlertNow } from "../src/alerts/raise.js";
 import { keyForm } from "../src/accounts/name.js";
 import Fastify, { type FastifyInstance } from "fastify";
@@ -30,6 +31,7 @@ describe("test seam: tamper", () => {
     k = await startKeyed();
     w = await makeWorld(k.db.pool);
     kr = new pg.Pool({ connectionString: k.db.cfg.keyringDatabaseUrl, max: 2 });
+    surviveLostConnections(kr);
     appRing = createKeyringStore(runtimeConfig(k.db.cfg));
     app = Fastify();
     registerTamper(app, { pool: k.db.pool, keyring: kr, serving: k.db.app, credentialMac: (id) => credentialMac(k.keys, id) });

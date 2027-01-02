@@ -9,8 +9,9 @@ import type { Pool, PoolClient } from "pg";
 import type { Clock } from "../clock.js";
 import type { KeyService } from "../crypto/key-service.js";
 import { makeIntegrityReporter } from "../items/integrity.js";
+import { retryOnDeadlock } from "../items/reject.js";
 import { openForIndex, type IndexOpen } from "../items/sealing.js";
-import { loadSealedRows, scanSealedRows } from "../items/store.js";
+import { loadSealedRows, scanSealedRows, type SealedRow } from "../items/store.js";
 import type { KeyringStore } from "../keyring/store.js";
 import type { Embedder } from "./embedder.js";
 
@@ -102,7 +103,7 @@ export interface RebuildResult {
   ready: boolean;
   /** Rows in the projection when the rebuild ended. */
   indexed: number;
-  /** Versions that failed to open and were reported (REQ-CRYPT-126 item 5). */
+  /** Versions that failed to open and were reported (REQ-CRYPT-126 item 5), and are still to be indexed when the rebuild ends. */
   reported: number;
   /** `search.indexable_count()`: the versions eligible for search, counted by a function no indexer policy can hide rows from. */
   expected: number;
@@ -158,6 +159,20 @@ export function createProjection(d: ProjectionDeps): Projection {
   let lastStart = Number.NEGATIVE_INFINITY;
 
   const count = async (db: Db, sql: string): Promise<number> => Number(((await db.query<{ n: number }>(sql)).rows[0] as { n: number }).n);
+
+  /**
+   * Opens a version for the index, or null when it is no longer one to index. A missing data key is a failure only when the row still names it (REQ-CRYPT-032
+   * item 3): a delete ends the row before it destroys the key, and a transition moves the row before it removes the old wrap.
+   */
+  async function open(row: SealedRow): Promise<IndexOpen | null> {
+    let r = await openForIndex(row, { keys: d.keys, ring: d.ring });
+    for (let again = 0; again < 2 && !r.ok && r.reason === "missing_data_key"; again++) {
+      const now = (await loadSealedRows(d.indexer, [row.id]))[0];
+      if (!now || !["private", "pending", "published"].includes(now.status)) return null;
+      r = await openForIndex(now, { keys: d.keys, ring: d.ring });
+    }
+    return r;
+  }
 
   /** When the index on record as ready for this model was built (it tells one build from the next), or null. */
   const builtAt = async (): Promise<string | null> =>
@@ -221,7 +236,8 @@ export function createProjection(d: ProjectionDeps): Projection {
       if (rows.length === 0) break;
       after = (rows[rows.length - 1] as { id: string }).id;
       for (const row of await loadSealedRows(d.indexer, rows.map((r) => r.id))) {
-        const r = await openForIndex(row, { keys: d.keys, ring: d.ring });
+        const r = await open(row);
+        if (r === null) continue;
         if (r.ok) return false; // the rebuild reports the others
         failed.push(r);
       }
@@ -249,7 +265,7 @@ export function createProjection(d: ProjectionDeps): Projection {
       await d.indexer.query("delete from search.entries");
       let after = "";
       let scanned = 0;
-      let reported = 0;
+      const unopened: string[] = [];
       let missingKeys = 0;
       for (;;) {
         const rows = await scanSealedRows(d.indexer, after, batchSize);
@@ -257,11 +273,12 @@ export function createProjection(d: ProjectionDeps): Projection {
         after = (rows[rows.length - 1] as { id: string }).id;
         const ok: Array<{ id: string; text: string }> = [];
         for (const row of rows) {
+          const r = await open(row);
+          if (r === null) continue;
           scanned++;
-          const r = await openForIndex(row, { keys: d.keys, ring: d.ring });
           if (r.ok) ok.push({ id: row.id, text: r.text.text });
           else {
-            reported++;
+            unopened.push(row.id);
             if (r.reason === "missing_data_key") missingKeys++;
             await report(r.reason, r.keyId);
           }
@@ -270,16 +287,26 @@ export function createProjection(d: ProjectionDeps): Projection {
           const vectors = await d.embedder.embed(ok.map((o) => o.text));
           if (vectors.length !== ok.length) throw new Error("the embedder returned a different number of vectors");
           const params = ok.map((o) => tsvParams(o.text));
-          await d.indexer.query(
-            `insert into search.entries (version_id, tsv, embedding)
-             select id, ${tsvSql("w", "t", "f")}, v::vector from unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::text[]) as x(id, w, t, f, v)
-             on conflict (version_id) do nothing`,
-            [ok.map((o) => o.id), params.map((p) => p[0]), params.map((p) => p[1]), params.map((p) => p[2]), vectors.map(vectorLiteral)],
+          // Only what is still to be indexed: a version that was deleted or replaced while its batch was embedded is left out (migration 0090).
+          await retryOnDeadlock(() =>
+            d.indexer.query(
+              `select search.add_entries($1::text[], (select array_agg(${tsvSql("x.w", "x.t", "x.f")} order by x.n) from unnest($2::text[], $3::text[], $4::text[]) with ordinality as x(w, t, f, n)), $5::text[])`,
+              [ok.map((o) => o.id), params.map((p) => p[0]), params.map((p) => p[1]), params.map((p) => p[2]), vectors.map(vectorLiteral)],
+            ),
           );
         }
       }
-      const indexed = await count(d.indexer, "select count(*)::int as n from search.entries");
-      const expected = await count(d.indexer, "select search.indexable_count() as n");
+      // A row for a version that is not to be indexed goes, whatever wrote it. The three counts are read in one statement, so
+      // a replacement between them cannot make them differ, and a version that did not open counts only while it is still one to index.
+      await d.indexer.query(`delete from search.entries e where not exists (select 1 from item_versions v where v.id = e.version_id and ${LIVE})`);
+      const { indexed, reported, expected } = (
+        await d.indexer.query<{ indexed: number; reported: number; expected: number }>(
+          `select (select count(*)::int from search.entries) as indexed,
+                  (select count(*)::int from item_versions v where v.id = any ($1::text[]) and ${LIVE}) as reported,
+                  search.indexable_count() as expected`,
+          [unopened],
+        )
+      ).rows[0] as { indexed: number; reported: number; expected: number };
       // Cass round 5: a keyring that holds no data key for any version while the item store holds versions is a broken read, not a finished rebuild,
       // even though every version counted as reported.
       // The vector column has no fixed size and the embedder checks one call at a time, so nothing above refuses a mixed set (an endpoint that changes size

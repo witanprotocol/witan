@@ -13,7 +13,7 @@ import { openVersions } from "../items/sealing.js";
 import type { TokenContext } from "../oauth/tokens.js";
 import { INVALID_INPUT, NOT_FOUND, UNAVAILABLE, success, type ToolOutcome } from "./result.js";
 import { validInput } from "./schemas.js";
-import { establish, renderItems, reporterOf, rowsOf, unchangedOf, withNames, type ToolDeps } from "./shared.js";
+import { establish, overtaken, renderItems, reporterOf, rowsOf, unchangedOf, withNames, type ToolDeps } from "./shared.js";
 import { WIRE_STATUSES } from "./wire.js";
 
 /** A keyring call that failed. Only the class matters: `brainGet`, `brainWithdraw` and `brainReject` answer `unavailable` for it. */
@@ -49,7 +49,7 @@ function unavailable(d: ToolDeps, stage: "before_permit" | "key_service" | "keyr
   return UNAVAILABLE;
 }
 
-export async function brainGet(d: ToolDeps, token: TokenContext, args: unknown): Promise<ToolOutcome> {
+export async function brainGet(d: ToolDeps, token: TokenContext, args: unknown, again = false): Promise<ToolOutcome> {
   if (!validInput("brain_get", args)) return INVALID_INPUT;
   const id = (args as { item_id: string }).item_id;
 
@@ -63,11 +63,11 @@ export async function brainGet(d: ToolDeps, token: TokenContext, args: unknown):
     if (!permit) return NOT_FOUND;
     permitted = true;
 
-    // REQ-AUTHZ-043: from here on a failure must not tell a permitted item from an absent one. Only the named causes are `unavailable`: the key
-    // service, the keyring (every call through `keyring` below), the read log, the commit and the names. Anything else, the item store included, is NOT_FOUND.
+    // REQ-AUTHZ-043: from here on a failure must not tell a permitted item from an absent one. Only the named causes are `unavailable`: the key service, the
+    // keyring (every call through `keyring` below), the read log, the commit, which writes the read audit record, and the names. Anything else, the item store included, is NOT_FOUND.
     const keyring = unavailableOnFailure(d.ring);
     const deps: ToolDeps = { ...d, ring: keyring };
-    const opened = await openVersions([permit], { keys: d.keys, ring: keyring, loadRows: rowsOf(d, ctx), report: reporterOf(deps, ctx), unchanged: unchangedOf(deps) });
+    const opened = await openVersions([permit], { keys: d.keys, ring: keyring, audit: ctx.audit, loadRows: rowsOf(d, ctx), report: reporterOf(deps, ctx), unchanged: unchangedOf(deps) });
     const body = opened.opened.get(permit.id);
     if (!body) return NOT_FOUND;
 
@@ -80,10 +80,14 @@ export async function brainGet(d: ToolDeps, token: TokenContext, args: unknown):
     try {
       await record(ctx.client, ctx.person, [{ versionId: id, recordedScopeId: recordedScope(ref, ctx.person) }]);
     } catch (e) {
+      if (overtaken(e) && !again) {
+        await ctx.abort().catch(() => undefined);
+        return await brainGet(d, token, args, true);
+      }
       return unavailable(d, "read_log", e);
     }
     try {
-      await ctx.commit();
+      await ctx.commit({ ids: [id], as: "content" });
     } catch (e) {
       return unavailable(d, "commit", e);
     }

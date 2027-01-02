@@ -700,12 +700,13 @@ export const AGENTS = {
   accessDenied: "Denied",
   // After an approval or a save, on the result line (#153). No scope is named and no tool answer changes. Proposing also needs writing private notes, and
   // proposing a saved note needs reading them (REQ-AUTHZ-042).
-  reach: (r: { propose: boolean; write: boolean; read: boolean; shared: boolean }): string => {
+  reach: (r: { propose: boolean; write: boolean; read: boolean; shared: boolean; correct: boolean }): string => {
     if (r.propose && r.write) {
       return r.read
         ? "It can propose to a shared scope when the person belongs to it."
         : "It can propose a new note to a shared scope as it writes it, when the person belongs to it. It cannot propose a saved note, because it cannot read private notes.";
     }
+    if (r.correct) return "It can propose corrections of shared notes when the person belongs to the scope. It cannot propose new notes.";
     const uses = r.shared ? "" : r.read || r.write ? "It can use private notes only. " : "It cannot use any notes. ";
     return `${uses}It cannot propose to any shared scope yet${r.propose ? ", because it may not write personal notes" : ""}.`;
   },
@@ -816,7 +817,12 @@ export const ALERT_KIND: Record<string, { short: string; text: (subject: string,
   },
   item: {
     short: "stored note could not be opened",
-    text: () => "A stored note could not be opened. It is hidden from everyone until this is fixed. The person who runs the server can find which note with the command line.",
+    text: () => "A stored note could not be opened. It is hidden from everyone until this is fixed. The person who runs the server can find out which note it is with the command \"witan alerts\".",
+  },
+  item_row_mismatch: {
+    short: "note does not match its record",
+    text: () =>
+      "The stored data of a note does not match what Witan recorded about it, so nobody can see that note. If somebody deleted it, the delete is not finished: its key still exists, and Witan tries again every hour. This can mean the database was changed outside Witan. Tell the person who runs the server.",
   },
   status_scope: {
     short: "note in a state that is not allowed",
@@ -843,6 +849,10 @@ export const ALERT_KIND: Record<string, { short: string; text: (subject: string,
     short: "account data still stored without encryption",
     text: () =>
       "After the last upgrade, some account data was still found stored without encryption. Tell the person who runs the server: the upgrade has to finish, and backups made before it still hold that data.",
+  },
+  read_audit: {
+    short: "record of who opened which notes could not be opened",
+    text: () => "A record of who opened which notes could not be opened. It may have been changed. Ask the person who runs the server to look at it.",
   },
   keyring: {
     short: "organisation key could not be opened",
@@ -988,7 +998,7 @@ export const SETTINGS = {
   keyUnknown: "Witan could not say where the main key is held. Ask the person who runs the server.",
   erasure: "Erasure bound",
   erasureText: (days: number): string =>
-    `${days} days. After an erasure, the person's private notes in Witan's backups can no longer be opened once ${days} days have passed. Shared notes they wrote stay. Copies made outside Witan's backup procedure are not covered. Deleting and erasure are not built in this alpha.`,
+    `${days} days. After an erasure, the person's private notes in Witan's backups can no longer be opened once ${days} days have passed. Shared notes they wrote stay. Copies made outside Witan's backup procedure are not covered. Erasing a person is not built yet.`,
   erasureUnknown: "Not stated by this server.",
   notices: "Security notices",
   noChannel: "No email channel is set up. Notices are shown at each person's next sign-in.",

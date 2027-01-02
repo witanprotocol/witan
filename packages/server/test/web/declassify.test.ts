@@ -3,7 +3,7 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Browser } from "../helpers/factors.js";
-import { formFields, startApprovalEnv, type ApprovalEnv } from "../helpers/approval.js";
+import { formFields, overtakeReads, startApprovalEnv, type ApprovalEnv } from "../helpers/approval.js";
 import { rewrapForState } from "../../src/items/sealing.js";
 import { loadSealedRows } from "../../src/items/store.js";
 import { CSRF_COOKIE } from "../../src/web/signin.js";
@@ -70,6 +70,40 @@ describe("the declassification page", () => {
     expect(bad.body).toContain("This page of the list is out of date. Start again from the first page.");
   });
 
+  it("a page that a change of the proposal overtakes is tried once more, on what is there then: nothing of the first try is shown or recorded", async () => {
+    const { id, src } = await laundering();
+    const url = `/declassifications/${(await requirement(id, fin())).id}`;
+    const reads = async () =>
+      (await pool().query<{ r: string }>("select concat_ws(' ', version_id, recorded_scope_id, kind) as r from readlog.entries where person_handle = $1 order by 1", [a.e.w.carol])).rows.map((x) => x.r);
+    const overtakenBy = async (change: () => Promise<unknown>, times = 1) => {
+      await pool().query("delete from readlog.entries");
+      const o = overtakeReads(change, times);
+      const res = await carol.req("GET", url);
+      o.restore();
+      return { res, tries: o.tries(), reads: await reads() };
+    };
+    await carol.req("GET", url);
+    const usual = await reads();
+    expect(usual.join()).toContain(src);
+    const touch = () => pool().query(`begin; select 1 from item_versions where id = '${id}' for update; update item_versions set status = status where id = '${id}'; commit`);
+    // The second try starts when the first has given its connection back.
+    const { context } = a.tools;
+    const app = a.e.k.db.app;
+    const held: number[] = [];
+    context.wrapPdp = (pdp) => ({ ...pdp, health: async () => (held.push(app.totalCount - app.idleCount), pdp.health()) });
+    const same = await overtakenBy(touch).finally(() => delete context.wrapPdp);
+    expect(held).toEqual([1, 1]);
+    expect([same.res.statusCode, same.tries, same.res.body.includes("Company note"), same.reads]).toEqual([200, 2, true, usual]);
+    const twice = await overtakenBy(touch, 2);
+    expect([twice.res.statusCode, twice.tries, twice.res.body.includes("Company note"), twice.reads]).toEqual([503, 2, false, []]);
+    const other = await a.browserFor(a.e.w.carol);
+    const form = formFields((await other.req("GET", url)).body, `${url}/reject`);
+    const gone = await overtakenBy(async () => {
+      expect((await other.req("POST", `${url}/reject`, form)).statusCode).toBe(303);
+    });
+    expect([gone.res.statusCode, gone.tries, gone.res.body, gone.reads]).toEqual([404, 1, (await carol.req("GET", `/declassifications/${randomUUID()}`)).body, []]);
+  });
+
   it("offers the request to a steward of the recorded scope: the proposal in full, the target's name, the sources in the steward's scope; the read is under the target scope", async () => {
     const { id, src } = await laundering();
     const req = await requirement(id, fin());
@@ -123,6 +157,18 @@ describe("the declassification page", () => {
     expect(rejectForm["csrf"]).toBe(declined.jar.get(CSRF_COOKIE));
     expect((await declined.req("POST", `/declassifications/${req2.id}/reject`, rejectForm)).statusCode).toBe(303);
     expect((await requirement(id2, fin())).state).not.toBe("required");
+  });
+
+  it("opens for the person alone, as the page of one proposal does: a page the browser or a script asked for shows and records nothing", async () => {
+    const { id, src } = await laundering();
+    const url = `/declassifications/${(await requirement(id, fin())).id}`;
+    for (const headers of [{ "sec-purpose": "prefetch;prerender" }, { purpose: "prefetch" }, { "sec-fetch-dest": "empty" }] as Record<string, string>[]) {
+      const res = await carol.req("GET", url, undefined, { "sec-fetch-site": "same-origin", ...headers });
+      expect([res.statusCode, res.body.includes("Company note")], JSON.stringify(headers)).toEqual([403, false]);
+    }
+    expect([...(await logged(a.e.w.carol, id)), ...(await logged(a.e.w.carol, src))]).toEqual([]);
+    // A link in a mail still leads here.
+    expect((await carol.req("GET", url, undefined, { "sec-fetch-site": "cross-site", "sec-fetch-dest": "document" })).body).toContain("Company note");
   });
 
   // DESIGN-B, Kai F1 and F2: what the writers wrote is in the written voice on this page too, and in no other place on it.
@@ -375,10 +421,12 @@ describe("the declassification page", () => {
     expect(JSON.stringify(found.structured)).not.toContain(id);
   });
 
-  it("a removed source is shown with its recorded scope only", async () => {
+  it("a source that was replaced since is shown in full: a steward who is a member may still read it; a removed source is shown with its recorded scope only", async () => {
     const { id, src } = await laundering();
-    await pool().query("update item_versions set status = 'withheld' where id = $1", [src]);
     const req = await requirement(id, fin());
+    await pool().query("update item_versions set status = 'superseded', superseded_at = now() where id = $1", [src]);
+    expect((await carol.req("GET", `/declassifications/${req.id}`)).body).toContain("Salary bands");
+    await pool().query("update item_versions set status = 'withheld' where id = $1", [src]);
     const res = await carol.req("GET", `/declassifications/${req.id}`);
     expect(res.statusCode).toBe(200);
     expect(res.body).not.toContain("Salary bands");
@@ -402,7 +450,7 @@ describe("the declassification page", () => {
     expect(await logged(a.e.w.carol, src)).not.toEqual([]);
   });
 
-  it("a source behind a removed one still gives its line, in full when the steward can read it", async () => {
+  it("a source behind a removed one is not shown while it is published, and gives a line without its text once it is hidden", async () => {
     const { id } = await laundering();
     const removed = await a.e.put({ scope: org(), kind: "org", status: "published", writer: a.e.w.alice, title: "Removed source", content: "Gone" });
     await pool().query("update item_versions set status = 'withheld' where id = $1", [removed]);
@@ -410,9 +458,16 @@ describe("the declassification page", () => {
     const behind = await a.e.put({ scope: fin(), kind: "group", status: "published", writer: a.e.w.carol, title: "Source behind", content: "Behind text" });
     await a.e.source(id, behind, "chain", fin(), removed);
     await a.e.source(id, "iv_gone_behind", "chain", fin(), removed);
+    // The source behind was approved before the removed one was written (REQ-SEC-059).
+    for (const [v, e] of [[behind, "approve"], [removed, "write"]]) await pool().query("insert into version_events (version_id, event) values ($1, $2)", [v, e]);
     const body = (await carol.req("GET", `/declassifications/${(await requirement(id, fin())).id}`)).body;
-    for (const text of ["Salary bands", "Source behind", "Behind text"]) expect(body).toContain(text);
+    expect(body).toContain("Salary bands");
+    for (const text of ["Source behind", "Behind text"]) expect(body).not.toContain(text);
     expect(body.match(/is removed or that you cannot read/g)).toHaveLength(1);
+    await pool().query("update item_versions set status = 'withheld' where id = $1", [behind]);
+    const after = (await carol.req("GET", `/declassifications/${(await requirement(id, fin())).id}`)).body;
+    for (const text of ["Source behind", "Behind text"]) expect(after).not.toContain(text);
+    expect(after.match(/is removed or that you cannot read/g)).toHaveLength(2);
   });
 
   it("a proposal with no recorded source at all gives no page and records nothing (REQ-SEC-070 item 5)", async () => {
@@ -513,6 +568,36 @@ describe("the declassification page", () => {
       expect((await a.e.call("brain_get", { item_id: y }, by(a.e.w.bob))).isError).toBe(true);
       expect((await confirm(hana, (await requirement(y, people())).id)).statusCode).toBe(303);
       expect((await dave.req("GET", "/approvals")).body).toContain("Carol note");
+    });
+
+    it("a request for titles alone: the page says so, shows no source and keeps no title; who opens it sees no more in it than a title of that scope (REQ-SEC-070 item 5, 084 item 6; TC-LEAK-093)", async () => {
+      const f = await published(fin(), "Finance source");
+      await pool().query("insert into readlog.entries (person_handle, version_id, recorded_scope_id, kind) values ($1, $2, $3, 'listed')", [a.e.w.alice, f, fin()]);
+      const z = (await remember(a.e.w.alice, "Alice note", org())).id;
+      expect(await waitsFor(z)).toEqual([fin()]);
+      const text = (await open(carol, z, fin())).replace(/<[^>]+>/g, "");
+      expect(text).toContain("The writer saw titles of notes in Finance, or of their own notes that draw on Finance, before they wrote this note. Which titles is not kept.");
+      for (const absent of ["Finance source", "Sources recorded in", "written with content from", "None are shown"]) expect(text).not.toContain(absent);
+      expect(await entries(a.e.w.carol)).toEqual([`${z} ${org()} request`, `${z} ${fin()} listed`].sort());
+      expect(await waitsFor((await remember(a.e.w.carol, "For all", org())).id)).toEqual([fin()]);
+    });
+
+    it("a steward who is not a member of every listed scope is offered no proposal that draws on a request; one who is reads the fuller sentence (REQ-SEC-037, 084 item 6)", async () => {
+      const f = await published(fin(), "Finance source");
+      const p = await published(people(), "People source");
+      await read(a.e.w.alice, f);
+      const z = (await remember(a.e.w.alice, "Alice note", org())).id;
+      await member(a.e.w.carol, "G-hr");
+      await pool().query("insert into readlog.entries (person_handle, version_id, recorded_scope_id, kind) values ($1, $2, $3, 'listed')", [a.e.w.carol, p, people()]);
+      await open(carol, z, fin());
+      const y = (await remember(a.e.w.carol, "Carol note", org())).id;
+      expect(await waitsFor(y)).toEqual([fin(), people()].sort());
+      await reject(carol, z, fin());
+      await propose(a.e.w.carol, y, org());
+      const hana = await a.browserFor(a.hana);
+      expect((await page(hana, y, people())).statusCode).toBe(404);
+      await member(a.hana, "G-fin");
+      expect((await open(hana, y, people())).replace(/<[^>]+>/g, "")).toContain("The writer saw titles of notes in People, or of their own notes that draw on People, or was shown a request of someone else whose text may carry them, before they wrote this note.");
     });
 
     it("a steward outside the target scope: her later note still waits for the target scope of the proposal (TC-LEAK-102)", async () => {
@@ -620,7 +705,9 @@ describe("the declassification page", () => {
       }
       await pool().query("update item_versions set status = 'withheld' where id = $1", [src]);
       const live = await published(org(), "Live source");
-      const [erased, behind, behindLive, own] = ["iv_erased", "iv_behind", "iv_behind_live", "iv_own"] as const;
+      const erased = await a.e.put({ scope: a.e.w.scopes.priv.alice, kind: "private", status: "private", writer: a.e.w.alice, title: "Erased source", content: "Gone" });
+      await pool().query("update item_versions set status = 'erased', body = null, dek_id = null, trust_level = null, agent_written = null, agent_client_id = null, agent_level = null, agent_name = null, erased_at = now(), erase_action_id = 'act_x' where id = $1", [erased]);
+      const [behind, behindLive, own] = ["iv_behind", "iv_behind_live", "iv_own"] as const;
       await a.e.source(id, erased, "observed", org());
       await a.e.source(id, behind, "chain", people(), erased);
       await a.e.source(id, live, "observed", org());
@@ -648,7 +735,14 @@ describe("the declassification page", () => {
     it("controls: a list records nothing; the approval page records the proposal alone; a writer's own request records what the page shows, as read", async () => {
       const { id, src } = await laundering();
       expect((await carol.req("GET", "/declassifications")).body).toContain("Requests to declassify: 1");
-      expect((await carol.req("GET", "/approvals")).body).toContain("Requests to declassify");
+      // One number everywhere: Home, the band and the top of the page count both kinds, and the page says which is which (BRAIN-4).
+      const queue = (await carol.req("GET", "/approvals")).body;
+      expect(queue).toContain('<h1>Waiting for you: 1</h1>\n<p>0 to approve, <a href="#declassify">1 to declassify</a>.</p>');
+      expect(queue).toContain('<h2 class="section" id="declassify">Requests to declassify</h2>');
+      expect(queue).toContain('Approvals <span class="count">1</span>');
+      expect(queue).toContain("<p>Nothing to approve.</p>");
+      expect(queue).not.toContain("Nothing is waiting for you");
+      expect((await carol.req("GET", "/brain")).body).toMatch(/Waiting for you<\/strong> <span class="num strong"><b>1</);
       expect(await entries(a.e.w.carol)).toEqual([]);
       expect((await confirm(carol, (await requirement(id, fin())).id)).statusCode).toBe(303);
       const dave = await a.browserFor(a.admin);

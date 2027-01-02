@@ -24,7 +24,7 @@ Defines the unit of knowledge the brain holds: an immutable **item version** wit
 | `superseded_by` | no | server | The version that replaced this one, if visible to the caller |
 | `status` | yes | server | `private`, `pending`, `published`, `superseded`, `withheld` or `erased` (`spec/write-approval.md`). Tools return only the first four |
 | `scope` | yes | server | The scope whose members may currently see this version |
-| `target_scope` | while pending | writer | The group or org scope the writer proposed |
+| `target_scope` | while pending, for a member of that scope | writer | The group or org scope the writer proposed |
 | `title` | yes | writer | Up to 200 characters |
 | `content` | yes | writer | Markdown (CommonMark), up to 16384 characters |
 | `label` | no | writer | Sensitivity label, metadata only |
@@ -56,9 +56,9 @@ The fields a client supplies are exactly `title`, `content`, `label`, `sources` 
 
 **REQ-ITEM-011.** A version in a `private` scope MUST NOT have status `published`. Publication always moves the version into a group or org scope.
 
-**REQ-ITEM-012.** A version with status `pending` MUST have its `scope` set to the writer's private scope and MUST have a `target_scope` of type `group` or `org`. Once a version leaves `pending`, the server MUST omit `target_scope`.
+**REQ-ITEM-012.** A version with status `pending` MUST have its `scope` set to the writer's private scope and MUST have a `target_scope` of type `group` or `org`. A tool result MUST leave out `target_scope` for a person who is not a member of that scope (REQ-ITEM-013), also when that person wrote the version and has left the scope since; the stored version keeps it. Once a version leaves `pending`, the server MUST omit `target_scope`.
 
-**REQ-ITEM-013.** Scope names are confidential (REQ-AUTHZ-035). A scope reference (`id`, `type`, `name`) MUST be returned only for a scope the caller may see under `spec/security/access-model.md`: the version's own `scope` when the version is visible, the `target_scope` of a pending version to its writer and to the stewards who may read it (REQ-AUTHZ-022), the scopes listed by `brain_list_scopes`, and the `scope` of the version a write call has just created, in the result of that call (`REQ-TOOL-104`).
+**REQ-ITEM-013.** Scope names are confidential (REQ-AUTHZ-035). A scope reference (`id`, `type`, `name`) MUST be returned only for a scope the caller may see under `spec/security/access-model.md`: the version's own `scope` when the version is visible, the `target_scope` of a pending version to its writer while the writer is a member of that scope, and to the stewards who may read it (REQ-AUTHZ-022), the scopes listed by `brain_list_scopes`, and the `scope` of the version a write call has just created, in the result of that call (`REQ-TOOL-104`). For the writer, the version is in the scope class `private` (REQ-AUTHZ-015), so the agent needs no grant on the target scope to receive its name.
 
 **REQ-ITEM-014.** Scope names. The `name` in a scope reference is set as follows:
 
@@ -76,7 +76,7 @@ Stored org and group scope names are confidential (REQ-AUTHZ-035) and sealed at 
 
 **REQ-ITEM-020.** (Shared items: REQ-SEC-033.) The `title`, `content`, `label`, `provenance.sources`, `provenance.observed_sources`, `provenance.writer`, `provenance.agent`, `provenance.created_at` and `agent_written` of a version MUST NOT change after the version is created. Every change of meaning is a new version created with `brain_supersede`. The fields that may change on an existing version are `status`, `scope`, `target_scope`, `version` (set once, at publication), `superseded_by`, `provenance.approver`, `provenance.approved_at`, `provenance.superseded_at` and `provenance.history`, and only through the transitions in `spec/write-approval.md`. (`provenance.self_approved` is not stored: it is derived from `provenance.approver` and the writer when a result is built, `spec/write-approval.md` REQ-WRT-014.) Principal references store the person handle, which does not change at erasure; only the `display_name` resolved from it disappears (`REQ-PROV-009`).
 
-**REQ-ITEM-021.** The server MUST omit `supersedes` when the referenced version is not visible to the caller, and MUST omit `superseded_by` when the referenced version is not visible to the caller.
+**REQ-ITEM-021.** The server MUST omit `supersedes` when the referenced version is not visible to the caller, and MUST omit `superseded_by` when the referenced version is not visible to the caller. `superseded_by` names only a version that has replaced this one (T5 or T6 in `spec/write-approval.md`). For a version in a group or org scope, the server MUST NOT return it because of a correction that is `pending`, was rejected or was withdrawn, to anyone, the writer of the correction included.
 
 **REQ-ITEM-022.** The server MUST assign `version` when a version is published (T3), as 1 plus the number of versions of the same chain (linked by `supersedes`) that were published in the same scope before it, and MUST NOT change it afterwards. Versions that were never published, such as private drafts, rejected or withdrawn proposals, do not count. A version in a private scope (`private`, `pending`, or a superseded private draft) MUST NOT carry `version`. Because a successor keeps its predecessor's scope (REQ-AUTHZ-041), every member of the scope sees the same number for the same version. Callers MUST use `id`, not `version`, to identify a version.
 

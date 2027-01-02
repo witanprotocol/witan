@@ -2,6 +2,7 @@
 // Copyright 2026 The Witan Authors
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { surviveLostConnections } from "../../src/db/lost-connection.js";
 import { createServer } from "../../src/bootstrap.js";
 import { OffsetClock } from "../../src/clock.js";
 import { readLogStartup } from "../../src/items/read-log.js";
@@ -18,7 +19,7 @@ describe("the stale-wrap sweep and the write pause", () => {
     const log: string[] = [];
     let queried = false;
     const n = await guardedSweep({
-      ring: { wrapsOlderThan: async () => ((queried = true), []), wrapsOf: async () => [], deleteStaleWraps: async () => 0 },
+      ring: { wrapsOlderThan: async () => ((queried = true), []), wrapsOf: async () => [], deleteStaleWraps: async () => 0, removeErasedWraps: async () => ((queried = true), 0) },
       db: { query: async () => ({ rows: [{ org_id: "org_1" }] }) },
       keys: { serving: () => true, currentOrgId: "org_1" },
       writesPaused: async () => true,
@@ -37,6 +38,7 @@ describe("the stale-wrap sweep and the write pause", () => {
       k = await startKeyed();
       w = await makeWorld(k.db.pool);
       kr = new pg.Pool({ connectionString: k.db.cfg.keyringDatabaseUrl, max: 2 });
+      surviveLostConnections(kr);
     });
     afterAll(async () => {
       await kr.end().catch(() => undefined);

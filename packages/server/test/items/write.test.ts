@@ -2,6 +2,7 @@
 // Copyright 2026 The Witan Authors
 import pg from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { surviveLostConnections } from "../../src/db/lost-connection.js";
 import { establishContext, type ContextDeps, type RequestCtx } from "../../src/authz/context.js";
 import { runtimeConfig } from "../../src/db/roles.js";
 import type { PersonHandle } from "../../src/directory/types.js";
@@ -10,7 +11,7 @@ import { WriteUnavailable, writeVersion, type WriteInput } from "../../src/items
 import { createKeyringStore, type KeyringStore } from "../../src/keyring/store.js";
 import type { TokenContext } from "../../src/oauth/tokens.js";
 import { addAgent, addGrant, makeWorld, type World } from "../helpers/authz.js";
-import { openContext, permitFor, seedVersion } from "../helpers/items.js";
+import { noReadAudit, openContext, permitFor, seedVersion } from "../helpers/items.js";
 import { startKeyed, type Keyed } from "../helpers/keys.js";
 import { FakeEmbedder } from "../helpers/search.js";
 
@@ -27,6 +28,7 @@ describe("write path", () => {
     w = await makeWorld(k.db.pool);
     appRing = createKeyringStore(runtimeConfig(k.db.cfg));
     kr = new pg.Pool({ connectionString: k.db.cfg.keyringDatabaseUrl, max: 2 });
+    surviveLostConnections(kr);
     await k.db.pool.query("insert into oauth_clients (client_id, client_name, redirect_uris) values ('ag-prop', 'Planner Bot', '{http://localhost/cb}')");
     await addAgent(k.db.pool, w.orgId, "ag-new", "new");
     await addAgent(k.db.pool, w.orgId, "ag-prop", "approved");
@@ -47,7 +49,7 @@ describe("write path", () => {
   });
 
   const token = (handle: string, clientId: string): TokenContext => ({ handle: handle as PersonHandle, clientId, sessionId: "sess-1", orgId: w.orgId, tokenId: "jti" });
-  const cdeps = (): ContextDeps => ({ pool: k.db.app, directory: w.directory, keys: k.keys, clock: k.clock });
+  const cdeps = (): ContextDeps => ({ pool: k.db.app, directory: w.directory, keys: k.keys, clock: k.clock, readAudit: noReadAudit });
   const ctxFor = (person: string, agent: string): Promise<RequestCtx> => establishContext(cdeps(), token(person, agent));
   const deps = () => ({ keys: k.keys, ring: appRing, clock: k.clock, embedder });
   const input = (over: Partial<WriteInput> = {}): WriteInput => ({ title: "Plan", content: "The plan.", label: null, sources: [], ...over });
@@ -277,7 +279,7 @@ describe("write path", () => {
     const dropped: RequestCtx = {
       ...ctx,
       async commit() {
-        await ctx.commit(); // the server committed
+        await ctx.commit(null); // the server committed
         throw new Error("Connection terminated unexpectedly"); // the client never heard
       },
     };

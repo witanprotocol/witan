@@ -9,6 +9,9 @@
 // transition that committed leaves the old wrap stale, and one that rolled back leaves the new one stale). A data key with no matching wrap at all is
 // never touched: that is an integrity problem for an operator, not a leftover. Nothing here reads item content or opens a key.
 //
+// The wraps of an erased version go by the erasure log alone, whatever the item row says: the log is in the keyring, and an item row that says `erased` proves
+// nothing. A pass counts the wraps of such rows and leaves them: a delete that stopped half way is finished by its resumer (REQ-AUD-020 item 5).
+//
 // Two guards (Cass B-9b-1). The sweep runs only against an item store whose organisation the server has verified (`guardedSweep`): an empty, new or
 // restored-later item store would make every wrap look orphaned. And "no item row holds this data key" never removes more than `MAX_ORPHANS` wraps in
 // one pass: a rolled-back write leaves one orphan and the sweep runs hourly, so many mean a wrong store, which is for an operator or the restore
@@ -32,6 +35,8 @@ export interface SweepRing {
   wrapsOf(dekIds: readonly string[]): Promise<SweepWrap[]>;
   /** Removes the wraps that are still older than the grace period at the moment of the delete (the age is re-checked in the same statement). */
   deleteStaleWraps(wrapIds: readonly number[], graceSeconds: number): Promise<number>;
+  /** Removes the wraps, older than the grace period, of every data key that the erasure log names. */
+  removeErasedWraps(graceSeconds: number): Promise<number>;
 }
 
 /** The committed state of the version that holds a data key, or nothing when no item row holds it. */
@@ -49,6 +54,8 @@ export interface SweepOptions {
   maxOrphans?: number;
   /** Called once when a pass found more orphans than it may remove: the count, and nothing else. */
   onOrphansHeld?: (count: number) => void;
+  /** Called once when a pass left wraps of rows that say `erased` while the erasure log does not name their data key: the count, and nothing else. */
+  onErasedHeld?: (count: number) => void;
   /** Test hook, undefined in the release entry point: called after a batch's wraps and states were read and before anything is deleted. */
   step?: (name: "sweep_after_read") => void | Promise<void>;
 }
@@ -56,9 +63,10 @@ export interface SweepOptions {
 export async function sweepStaleWraps(ring: SweepRing, resolve: ResolveStates, opts: SweepOptions = {}): Promise<number> {
   const graceSeconds = opts.graceSeconds ?? STALE_WRAP_GRACE_SECONDS;
   const maxOrphans = opts.maxOrphans ?? MAX_ORPHANS;
-  let removed = 0;
+  let removed = await ring.removeErasedWraps(graceSeconds);
   let after = 0;
   let orphanCount = 0;
+  let erasedHeld = 0;
   const orphans: number[] = [];
   for (;;) {
     const batch = await ring.wrapsOlderThan(graceSeconds, after, BATCH);
@@ -67,6 +75,7 @@ export async function sweepStaleWraps(ring: SweepRing, resolve: ResolveStates, o
       else {
         removed += await ring.deleteStaleWraps(orphans, graceSeconds);
       }
+      if (erasedHeld > 0) opts.onErasedHeld?.(erasedHeld);
       return removed;
     }
     after = Math.max(...batch.map((w) => w.wrapId));
@@ -84,6 +93,10 @@ export async function sweepStaleWraps(ring: SweepRing, resolve: ResolveStates, o
           orphanCount++;
           if (orphans.length <= maxOrphans) orphans.push(w.wrapId);
         }
+        continue;
+      }
+      if (state.status === "erased") {
+        erasedHeld += wraps.filter((w) => w.ageSeconds > graceSeconds).length;
         continue;
       }
       const spec = wrapSpecOf(state);
@@ -150,6 +163,10 @@ export async function guardedSweep(d: GuardedSweepDeps, opts: SweepOptions = {})
       onOrphansHeld: (count) => {
         d.log(`keyring: ALERT the stale wrap sweep found ${count} data key wraps that no item row holds and removed none of them; check that the item store is the right one`);
         opts.onOrphansHeld?.(count);
+      },
+      onErasedHeld: (count) => {
+        d.log(`keyring: the stale wrap sweep left ${count} data key wrap${count === 1 ? "" : "s"} of erased versions that the erasure log does not name`);
+        opts.onErasedHeld?.(count);
       },
     });
     if (n > 0) d.log(`keyring: removed ${n} stale data key wrap${n === 1 ? "" : "s"}`);

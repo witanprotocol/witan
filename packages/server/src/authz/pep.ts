@@ -3,7 +3,7 @@
 // The single enforcement point (REQ-AUTHZ-018, 019, 020, 021, 043). Every read of item data, every write target and every scope prefilter goes
 // through here, and only this module can make a `Permit`. It sends the two-principal check as one Access Evaluations request with two evaluations
 // (user and agent, `deny_on_first_deny`), permits only on exactly two decisions that are both the boolean `true`, and treats anything else as deny.
-import type { AccessEvaluationsRequest, ActionName, EvaluationRequest, Pdp, RequestContext, ResourceSearchRequest } from "./pdp.js";
+import { ListRecords, type AccessEvaluationsRequest, type ActionName, type EvaluationRequest, type Pdp, type RequestContext, type ResourceSearchRequest } from "./pdp.js";
 import { issuePermit, type Permit, type VersionRef } from "./permit.js";
 
 /** A request that cannot be decided at all: the caller answers `unavailable` with no item data (REQ-AUTHZ-020, 043). */
@@ -109,9 +109,9 @@ function pair(c: PepContext, action: ActionName, id: string, props: EvaluationRe
 }
 
 /** One two-principal check. Permits only when the answer holds exactly two decisions and both are `true`. Any failure is deny. */
-async function bothPermit(c: PepContext, req: AccessEvaluationsRequest): Promise<boolean> {
+async function bothPermit(c: PepContext, req: AccessEvaluationsRequest, records?: ListRecords): Promise<boolean> {
   try {
-    const d = strictDecisions(await guarded(c, () => c.pdp.evaluations(req)), 2);
+    const d = strictDecisions(await guarded(c, () => c.pdp.evaluations(req, records)), 2);
     return d !== null && d[0] === true && d[1] === true;
   } catch {
     return false;
@@ -158,6 +158,8 @@ export interface ReadableScopes {
   scopeIds: string[];
   /** The caller's private scope is in the intersection, so the agent may read the caller's own private and pending versions. */
   privateReadable: boolean;
+  /** The user's half of the search alone: the places the person is in, whatever the agent may read (REQ-ITEM-013). */
+  memberScopeIds: ReadonlySet<string>;
 }
 
 /** REQ-AUTHZ-020: two Resource Searches, the intersection, and nothing else. Never passes counts on. */
@@ -177,7 +179,7 @@ export async function readableScopes(c: PepContext): Promise<ReadableScopes> {
     }
     scopeIds.push(id);
   }
-  return { scopeIds: scopeIds.sort(), privateReadable };
+  return { scopeIds: scopeIds.sort(), privateReadable, memberScopeIds: new Set(user) };
 }
 
 const propsOf = (v: VersionRef): EvaluationRequest["resource"]["properties"] => ({
@@ -188,19 +190,38 @@ const propsOf = (v: VersionRef): EvaluationRequest["resource"]["properties"] => 
 });
 
 /** The user and agent evaluations for reading one version, or null (deny). */
-export async function checkVersion(c: PepContext, v: VersionRef): Promise<Permit | null> {
-  return (await bothPermit(c, pair(c, "read", v.id, propsOf(v)))) ? issuePermit(v, { personHandle: c.person, agentClientId: c.agent }) : null;
+export async function checkVersion(c: PepContext, v: VersionRef, records?: ListRecords): Promise<Permit | null> {
+  return (await bothPermit(c, pair(c, "read", v.id, propsOf(v)), records)) ? issuePermit(v, { personHandle: c.person, agentClientId: c.agent }) : null;
 }
 
-/** Batched `checkVersion`. A version is in the result only when it was permitted; the order of the input is kept. */
+/**
+ * `checkVersion` for a list. Each version has its own request and its own decision; the decision point reads the scope, the agent and the other records it needs
+ * once for the list. A version is in the result only when it was permitted; the order of the input is kept.
+ * The caller's transaction must be REPEATABLE READ, because the rights are read once for the list.
+ */
 export async function checkVersions(c: PepContext, vs: readonly VersionRef[]): Promise<Permit[]> {
-  const out = await Promise.all(vs.map((v) => checkVersion(c, v)));
+  const records = new ListRecords(vs.flatMap((v) => (v.status === "pending" && v.targetScopeId !== null && v.scopeId !== c.privateScopeId ? [{ id: v.id, target: v.targetScopeId }] : [])));
+  const out = await Promise.all(vs.map((v) => checkVersion(c, v, records)));
   return out.filter((p): p is Permit => p !== null);
 }
 
 /** May this caller, as a steward, reject this version through this agent (REQ-TOOL-701, REQ-AUTHZ-042)? The caller of this checks `read` as well. */
 export async function checkReject(c: PepContext, v: VersionRef): Promise<boolean> {
   return bothPermit(c, pair(c, "reject", v.id, propsOf(v)));
+}
+
+/** May this caller delete this version of their own private scope through this agent (REQ-TOOL-901, REQ-AUTHZ-042)? The caller of this checks `read` as well. */
+export async function checkDelete(c: PepContext, v: VersionRef): Promise<boolean> {
+  return bothPermit(c, pair(c, "delete", v.id, propsOf(v)));
+}
+
+/**
+ * May this caller correct this version through this agent (REQ-WRT-033, REQ-AUTHZ-042)? A version in the caller's own private scope asks for `write_private`
+ * there, any other for membership of its scope and the `supersede` grant on it. The caller of this checks `read` as well.
+ */
+export async function checkSupersede(c: PepContext, v: VersionRef): Promise<boolean> {
+  if (v.scopeId === c.privateScopeId) return v.writerHandle === c.person && (await checkPrivateWrite(c));
+  return bothPermit(c, pair(c, "supersede", v.id, propsOf(v)));
 }
 
 /** REQ-TOOL-007: may this caller and agent write into the caller's own private scope (the agent holds `write_private` on `private`)? */

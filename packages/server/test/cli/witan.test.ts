@@ -19,6 +19,7 @@ describe("the witan command (BP-32)", () => {
     expect(resolveCommand(["restore", "--backup-time", "2026-12-03T09:00:00Z"])).toEqual({ kind: "run", module: "restore.js", args: ["--backup-time", "2026-12-03T09:00:00Z"] });
     expect(resolveCommand(["backup", "--every-hours", "12"])).toEqual({ kind: "run", module: "backup.js", args: ["--every-hours", "12"] });
     expect(resolveCommand(["load", "--items", "a.age", "--keep-keyring"])).toEqual({ kind: "run", module: "load.js", args: ["--items", "a.age", "--keep-keyring"] });
+    expect(resolveCommand(["alerts"])).toEqual({ kind: "run", module: "alerts.js", args: [] });
     expect(resolveCommand(["kek-init"])).toEqual({ kind: "run", module: "kek-init.js", args: [] });
   });
 

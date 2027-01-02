@@ -7,28 +7,29 @@
 // harness), the admin page, the second deployment D2, and the runs that need the admin reset.
 import { argon2Sync, randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { DEFAULT_CLIENT, HttpAdapter, type Limits } from "../adapter.js";
 import { nextSource, recoveryCodesIn } from "../accounts.js";
 import { Browser, CONTRACT, type Pg } from "../pages.js";
 import { directoryStrings } from "../fixture.js";
-import { grep, grepDirectory } from "../grep.js";
+import { grep, grepDirectory, withoutRandom } from "../grep.js";
 import { auditReader, type AuditRec } from "./audit-read.js";
 import { confirmOnPage, cspViolations, propose, shape, stepUpAccepted, uniq } from "./approval-support.js";
 import { LONG_PASSWORD, dirSupport, holdsOf } from "./dir-support.js";
+import { OutboundWatch } from "../outbound.js";
 import { totpAt } from "../totp.js";
 import { ADMIN_PATH, outcomeOf } from "../admin-driver.js";
 import { UNREADABLE_WORDS } from "./admin-support.js";
 import { fixtureSanity } from "./leak.js";
-import { alertRowLines, alertRowsText, notBuilt } from "./support.js";
+import { alertRowLines, alertRowsText, newAlerts, newPageAlerts, notBuilt } from "./support.js";
 import type { World } from "./world.js";
 
 /** A shipped blocklist entry the server documents (REQ-SEC-064); set WITAN_CONFORMANCE_BLOCKLIST_ENTRY to the one its documentation names. */
 const SHIPPED_ENTRY = process.env["WITAN_CONFORMANCE_BLOCKLIST_ENTRY"] ?? "password123456";
 /** An entry of the shipped list of at least 15 code points (REQ-SEC-064 refuses it by the list, not by its length); WITAN_CONFORMANCE_BLOCKLIST_ENTRY_15 names the one the documentation gives. */
-const SHIPPED_ENTRY_15 = process.env["WITAN_CONFORMANCE_BLOCKLIST_ENTRY_15"] ?? "password1234567";
+export const SHIPPED_ENTRY_15 = process.env["WITAN_CONFORMANCE_BLOCKLIST_ENTRY_15"] ?? "password1234567";
 /** The entry of the operator's local list the run script mounts into the main deployment (REQ-SEC-064, WITAN_PASSWORD_BLOCKLIST_FILE). */
-const OPERATOR_ENTRY = process.env["WITAN_CONFORMANCE_OPERATOR_LIST_ENTRY"] ?? "conformance-operator-listed-entry";
+export const OPERATOR_ENTRY = process.env["WITAN_CONFORMANCE_OPERATOR_LIST_ENTRY"] ?? "conformance-operator-listed-entry";
 const lit = (v: string): string => `'${v.replace(/'/g, "''")}'`;
 /** A PHC argon2id string for a password (the layout of the release before the upgrade stores one per account). */
 export const phc = (password: string): string => {
@@ -733,6 +734,21 @@ export function account2cCases(w: World): void {
       throw new Error(`no round applied the change, so no round tested the sessions: ${notes.join("; ")}`);
     });
 
+    let watch: OutboundWatch;
+    beforeAll(async () => {
+      watch = await OutboundWatch.start();
+    }, 180_000);
+    afterAll(() => watch?.stop());
+    /**
+     * TC-AUTH-031 (f): while a password is set and for a second after, a capture beside the server shows that its container sends nothing except to its database and as answers on its own port, and looks
+     * up no other name. That is stricter than a search for the password: a hash prefix or an encrypted request would not be found by one.
+     */
+    const nothingSent = async <T>(label: string, set: () => Promise<T>): Promise<T> => {
+      const { result, sent } = await watch.during(set);
+      expect(sent, `${label}: what the server sent out while the password was set`).toEqual([]);
+      return result;
+    };
+
     it("TC-AUTH-031 (a) to (d) and (f) on the holder's own change path (REQ-SEC-081): 14 characters, 14 code points of 15 units and 7 characters are refused, 15 are accepted, the account name and a shipped entry are refused with the blocklist reason", { timeout: 900_000 }, async () => {
       // (a), (b), (c): not applicable on the holder's change path for an account that may sign in with the password alone. REQ-SEC-081 item 2 asks for the freshness window and
       // REQ-SEC-027 item 3 says an account with no active second factor cannot meet it, so such an account changes its password only through first-run setup (and, from slice 3,
@@ -760,7 +776,7 @@ export function account2cCases(w: World): void {
         const m = await mark();
         const bf = await session(name, a0);
         const standing = (await bf.get("/account/password")).text;
-        const out = await change(bf, a0, next);
+        const out = await nothingSent(label, () => change(bf, a0, next));
         const said = newText(out.page, standing);
         expect(await changeRecords(m, handle), `${label}: refused, nothing changed`).toHaveLength(0);
         expect(said, `${label}: with the ${kind} reason (${said.slice(0, 400)})`).toMatch(reasons[kind]);
@@ -773,6 +789,12 @@ export function account2cCases(w: World): void {
       await change(await session(e.user, e.p0), e.p0, "sev-7xz");
       expect(await changeRecords(m2, e.handle), "(d) 7 characters are refused for an account with an active factor").toHaveLength(0);
       expect(await signsIn(e.user, e.p0), "(d) the previous password still works").toBe(true);
+      // A password no list holds: a lookup made only after the local lists would not show above.
+      const m3 = await mark();
+      const last = await session(e.user, e.p0);
+      await nothingSent("(f) an accepted password", () => change(last, e.p0, LONG_PASSWORD("on-no-list")));
+      expect(await changeRecords(m3, e.handle), "control: the password on no list was set").toHaveLength(1);
+      console.log("[not checked] TC-AUTH-031 (f): what the server sends out on the two removals of a factor that set a new password (POST /account/factors/:ref/remove and /recover/:ref/remove); the change page, the setup page and the setup command are watched");
     });
 
     it("TC-AUTH-031 (a) to (c) and (f) on the setup page (an admin creates the account, the holder sets the password): 14 characters and 14 code points are refused for length, V, V in the other case, E and the account name in upper case for the list, and 15 are accepted", { timeout: 900_000 }, async () => {
@@ -794,12 +816,15 @@ export function account2cCases(w: World): void {
         const name = `blocklist-tester${uniq("")}`;
         const made = await a.admin.createAccount(await a.admin.fresh("dave"), name);
         expect(made.code, `${label}: setup: the account is created with a setup code`).toBeDefined();
-        const refused = await a.admin.setup(acc.newBrowser(), name, made.code as string, pw(name));
+        // One window for the refused password and the accepted one after it.
+        const { refused, accepted } = await nothingSent(`${label}, then an accepted one`, async () => ({
+          refused: await a.admin.setup(acc.newBrowser(), name, made.code as string, pw(name)),
+          accepted: await a.admin.setup(acc.newBrowser(), name, made.code as string, "fifteen-chars-x"),
+        }));
         expect(refused.status, `${label}: refused`).toBeGreaterThanOrEqual(400);
         expect(refused.text, `${label}: with its reason`).toMatch(reason);
         if (reason === list) expect(refused.text, `${label}: a reason distinct from the length refusal`).not.toMatch(/Choose a password with at least/i);
-        const b = acc.newBrowser();
-        expect((await a.admin.setup(b, name, made.code as string, "fifteen-chars-x")).status, `${label}: the code still works and (c) 15 characters are accepted`).toBeLessThan(400);
+        expect(accepted.status, `${label}: the code still works and (c) 15 characters are accepted`).toBeLessThan(400);
         expect(await signsIn(name, "fifteen-chars-x", { factor: "none" }), `${label}: the 15-character password signs in`).toBe(true);
       }
       console.log("[not applicable] TC-AUTH-031 (d) on the setup page: an account awaiting setup has no second factor; and the email local part of (f): this build stores no email address");
@@ -908,7 +933,7 @@ export function account2cCases(w: World): void {
           const m = await acc.signIn(mallory, { password: q, factor: "none" });
           expect(await acc.signedIn(m.browser), "Q signs no one in as mallory").toBe(false);
           D.expectSameResponse(m.page, await D.unknownName(mallory, q), "the response for an unknown name");
-          expect((await alerts()) - before, "the integrity alert is raised for the unreadable row").toBeGreaterThanOrEqual(1);
+          expect((await newAlerts(alerts, (n) => n > before)) - before, "the integrity alert is raised for the unreadable row").toBeGreaterThanOrEqual(1);
           expect(grep(Buffer.from(await alertRows(), "utf8"), [mallory, ghost, hash]), "the alert is content-free").toEqual([]);
           // The admin page (TC-AUTH-049 (b) admin page): the row is listed as unreadable with its admin role, never as an account that can sign in; dave sees the alert.
           const d = await a.admin.fresh("dave");
@@ -919,7 +944,7 @@ export function account2cCases(w: World): void {
           expect(row, `the row says the account cannot be read (${row.slice(0, 200)})`).toMatch(UNREADABLE_WORDS);
           expect(row, "with its admin role").toMatch(/admin/i);
           expect(row, "never with its name or as an account that signs in").not.toMatch(new RegExp(`${mallory}|enabled|authenticator app|passkey`, "i"));
-          expect((await a.admin.alertRows(await a.admin.fresh("dave"))).join("\n"), "dave sees the integrity alert on the alerts page").not.toBe(pageAlertsBefore);
+          expect(await newPageAlerts(a, pageAlertsBefore), "dave sees the integrity alert on the alerts page").not.toBe(pageAlertsBefore);
         },
       );
     });
@@ -938,9 +963,9 @@ export function account2cCases(w: World): void {
         await D.flipByte(e.handle);
         await D.started();
         flipped = (await acc.signIn(e.user, { password: e.p0 })).page;
-        expect((await alerts()) - alertsBefore, "the integrity alert is raised for erin's record").toBeGreaterThanOrEqual(1);
+        expect((await newAlerts(alerts, (n) => n > alertsBefore)) - alertsBefore, "the integrity alert is raised for erin's record").toBeGreaterThanOrEqual(1);
         expect(grep(await alertRowsText(a, [e.handle]), [e.user, e.handle]), "and is content-free: no name, and her handle only as the subject of her record's alert (REQ-CRYPT-130 items 1 and 2)").toEqual([]);
-        const shown = await pageAlerts();
+        const shown = await newPageAlerts(a, pageBefore);
         expect(shown, "dave sees the alert for erin's record on the admin page").not.toBe(pageBefore);
         expect(shown.includes(e.user), "the page's alert names no account").toBe(false);
       } finally {
@@ -973,9 +998,10 @@ export function account2cCases(w: World): void {
         const own = await acc.signIn("carol", { password: D.pwOf("carol"), factor: "none" });
         expect(await acc.signedIn(own.browser), "carol's own password reaches frank's record, whose name differs: no session").toBe(false);
         D.expectSameResponse(own.page, unknown, `and the response is the one for an unknown name (the entry points at ${pointedTo === frank ? "frank" : pointedTo === carol ? "carol" : "another"} before the start; carol has ${carolRows} entries left; the page: ${own.page.text.replace(/\s+/g, " ").slice(0, 300)})`);
-        expect((await alerts()) - entryAlerts, "the integrity alert is raised for carol's entry").toBeGreaterThanOrEqual(1);
-        expect(grep(await alertRowsText(a, [await w.handle("frank")], entryRowsBefore), ["carol", await w.handle("carol"), await w.handle("frank")]), "the alert is content-free: no name, not carol's handle, and frank's only as the subject of the record the entry reached (REQ-CRYPT-130 items 1 and 2)").toEqual([]);
-        expect(await pageAlerts(), "dave sees the alert for carol's entry on the admin page").not.toBe(entryPageBefore);
+        expect((await newAlerts(alerts, (n) => n > entryAlerts)) - entryAlerts, "the integrity alert is raised for carol's entry").toBeGreaterThanOrEqual(1);
+        const raised = await alertRowsText(a, [await w.handle("frank")], entryRowsBefore);
+        expect([...grep(Buffer.from(withoutRandom(raised.toString("utf8"))), ["carol"]), ...grep(raised, [await w.handle("carol"), await w.handle("frank")])], "the alert is content-free: no name, not carol's handle, and frank's only as the subject of the record the entry reached (REQ-CRYPT-130 items 1 and 2)").toEqual([]);
+        expect(await newPageAlerts(a, entryPageBefore), "dave sees the alert for carol's entry on the admin page").not.toBe(entryPageBefore);
       } finally {
         await D.stopped();
         await D.pointEntry(entry, carol);

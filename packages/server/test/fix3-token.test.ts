@@ -2,6 +2,7 @@
 // Copyright 2026 The Witan Authors
 import pg from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { surviveLostConnections } from "../src/db/lost-connection.js";
 import { createSessions } from "../src/auth/sessions.js";
 import { BuiltinDirectory } from "../src/directory/builtin.js";
 import { buildApp } from "../src/http/app.js";
@@ -101,6 +102,7 @@ describe("fix round 3, Group 1: /token", () => {
       const a = await fullFlow(env);
       const b = await fullFlow(env);
       const small = new pg.Pool({ connectionString: db.cfg.databaseUrl, max: 1, connectionTimeoutMillis: 3000 });
+      surviveLostConnections(small);
       try {
         const app = appOn(small);
         const results = await Promise.all([refresh(app, a), refresh(app, b)]);

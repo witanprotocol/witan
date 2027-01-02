@@ -405,6 +405,7 @@ describe("import scan", () => {
       "audit/append.ts", // the one writer
       "audit/export.ts",
       "audit/gate.ts",
+      "audit/in-progress.ts", // what a resumer may finish: only what a record with a right MAC names
       "audit/restore.ts", // the restore record
       "audit/setup.ts", // audit.start
       "audit/verify.ts",

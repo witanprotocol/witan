@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
+import { surviveLostConnections } from "../../src/db/lost-connection.js";
 import { settleAllAlerts } from "../../src/alerts/raise.js";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -47,6 +48,7 @@ describe("wrap layout 2 against a keyring", () => {
     w = await makeWorld(k.db.pool);
     ring = createKeyringStore(runtimeConfig(k.db.cfg));
     kr = new pg.Pool({ connectionString: k.db.cfg.keyringDatabaseUrl, max: 2 });
+    surviveLostConnections(kr);
   });
   afterAll(async () => {
     await kr.end().catch(() => undefined);

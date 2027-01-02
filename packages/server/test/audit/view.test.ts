@@ -8,6 +8,7 @@ import { pageActor, systemActor } from "../../src/audit/actor.js";
 import { MAX_REFS_PER_RECORD } from "../../src/audit/append.js";
 import { withAuditedTx } from "../../src/audit/tx.js";
 import { actions, localOperatorActor } from "../../src/audit/index.js";
+import { ensurePrivateScope } from "../../src/items/store.js";
 import { adminViewerFor, AUDIT_GROUP_ACTIONS, auditEntriesFor, AuditViewUnavailable, type AdminViewer, type AuditViewDeps, type AuditViewFilters, type ViewEntry } from "../../src/audit/view.js";
 import { ACTIONS, type AuditEntry } from "../../src/audit/vocabulary.js";
 import type { Directory, PersonHandle } from "../../src/directory/types.js";
@@ -44,9 +45,17 @@ describe("the audit view data layer (REQ-AUD-051, REQ-AUTHZ-021, 030, 031 except
   }
 
   /** Inserts version rows with owner credentials; only the plaintext metadata matters to the view. */
-  async function versions(n: number, o: { scopeId: string; scopeKind: "private" | "group" | "org"; status: "published" | "withheld" | "erased"; writer: string }): Promise<string[]> {
+  async function versions(n: number, o: { scopeId: string; scopeKind: "private" | "group" | "org"; status: "private" | "published" | "withheld" | "erased"; writer: string }): Promise<string[]> {
     const ids = Array.from({ length: n }, () => mintId(ID_PREFIXES.version));
     const shared = o.scopeKind !== "private";
+    if (o.status === "erased") {
+      await k.db.pool.query(
+        `insert into item_versions (id, item_id, org_id, scope_id, scope_kind, status, writer_handle, erased_at, erase_action_id)
+         select v, 'item_' || v, $2, $3, $4, 'erased', $5, now(), 'act_seeded' from unnest($1::text[]) as t(v)`,
+        [ids, w.orgId, o.scopeId, o.scopeKind, o.writer],
+      );
+      return ids;
+    }
     await k.db.pool.query(
       `insert into item_versions (id, item_id, org_id, scope_id, scope_kind, status, writer_handle, agent_written, trust_level, version_number, dek_id, body)
        select v, 'item_' || v, $2, $3, $4, $5, $6, false, $7, $8, 'dek_' || v, '\\x00'::bytea from unnest($1::text[]) as t(v)`,
@@ -204,20 +213,71 @@ describe("the audit view data layer (REQ-AUD-051, REQ-AUTHZ-021, 030, 031 except
     expect(one.hasHidden).toBe(true);
   });
 
-  it("a delete whose version.withhold records name a version dave cannot read shows the marker and no withheld count", async () => {
-    const id = h.audit.newActionId();
-    const [shownV] = await versions(1, { scopeId: w.scopes.org, scopeKind: "org", status: "published", writer: w.alice });
-    const [dep] = await versions(1, { scopeId: w.scopes.fin, scopeKind: "group", status: "published", writer: w.alice });
-    await tick();
-    await append([
-      { actionId: id, action: "version.delete", actor: actor(w.alice), refs: [...refsOf("version", [shownV!], "deleted"), ...refsOf("scope", [w.scopes.org], "")], counts: { withheld: 1 } },
-      { actionId: id, action: "version.withhold", actor: systemActor(), refs: refsOf("version", [dep!], "withheld") },
-    ]);
-    const e = byId(await viewAll(dave), id);
-    expect(e.hasHidden).toBe(true);
-    expect(e.counts).toBeUndefined();
-    expect(JSON.stringify(e)).not.toContain(dep!);
-    expect(e.refs.map((r) => r.id).sort()).toEqual([shownV, w.scopes.org].sort());
+  it.each([
+    ["version.reject", "target"],
+    ["version.declassify_reject", "source"],
+    ["version.delete", ""],
+  ] as const)("%s: the line that the server returned notes is there only for the writer of one, with no sign of the others (owner rulings #410, #418)", async (action, role) => {
+    const wren = await makePerson(`wren-${role || "delete"}`, { admin: true });
+    const viewer = (await adminViewerFor(deps, { handle: wren as PersonHandle, kind: "full" }))!;
+    const wrenPriv = await ensurePrivateScope(k.db.pool, w.orgId, wren);
+    const [rejected] = await versions(1, { scopeId: alicePriv, scopeKind: "private", status: "private", writer: w.alice });
+    const reject = async (dependants: Array<{ scopeId: string; writer: string }>) => {
+      const id = h.audit.newActionId();
+      const returned: string[] = [];
+      for (const d of dependants) returned.push(...(await versions(1, { ...d, scopeKind: "private", status: "private" })));
+      await tick();
+      await append([
+        { actionId: id, action, actor: actor(w.carol), refs: [...refsOf("version", [rejected!], role === "" ? "deleted" : "returned"), ...refsOf("scope", [w.scopes.fin], role)] },
+        ...returned.map((v): AuditEntry => ({ actionId: id, action: "version.system_reject", actor: systemActor(), refs: [...refsOf("version", [v], "returned"), ...refsOf("scope", [w.scopes.org], "target")], attrs: { cause: "source_removed" } })),
+      ]);
+      return { id, returned };
+    };
+    const alices = { scopeId: alicePriv, writer: w.alice };
+    const none = await reject([]);
+    const one = await reject([alices]);
+    const mixed = await reject([alices, { scopeId: wrenPriv, writer: wren }]);
+    const seen = await viewAll(dave);
+    for (const other of [one, mixed]) expect(normal(byId(seen, other.id))).toEqual(normal(byId(seen, none.id)));
+    // A returned note that was proposed again and published tells its readers nothing either: only its writer reads the line.
+    const back = await reject([alices]);
+    await k.db.pool.query("update item_versions set status = 'published', scope_id = $2, scope_kind = 'org', version_number = 1, trust_level = 'reviewed' where id = $1", [back.returned[0], w.scopes.org]);
+    expect(normal(byId(await viewAll(dave), back.id))).toEqual(normal(byId(seen, none.id)));
+    // The writer of a returned note reads of that one, and of no other: the entry is the same as one where theirs was the only one.
+    const only = await reject([{ scopeId: wrenPriv, writer: wren }]);
+    const own = await viewAll(viewer);
+    expect(byId(own, mixed.id).actions.map((a) => a.action)).toEqual([action, "version.system_reject"]);
+    expect(byId(own, mixed.id).actions[1]?.refs.map((r) => r.id)).toContain(mixed.returned[1]);
+    expect(JSON.stringify(byId(own, mixed.id))).not.toContain(mixed.returned[0]);
+    expect(normal(byId(own, mixed.id))).toEqual(normal(byId(own, only.id)));
+  });
+
+  it("the notes that a delete hid are told only to an admin who may read the place of one, with the marker, and never how many (owner rulings #410, #418)", async () => {
+    const carol = (await adminViewerFor(deps, { handle: (await makePerson("fin-admin", { admin: true, groups: [finGroup] })) as PersonHandle, kind: "full" }))!;
+    const erase = async (hid: Array<"fin" | "org">) => {
+      const id = h.audit.newActionId();
+      const [gone] = await versions(1, { scopeId: w.scopes.org, scopeKind: "org", status: "published", writer: w.alice });
+      const hidden: string[] = [];
+      for (const s of hid) hidden.push(...(await versions(1, { scopeId: w.scopes[s], scopeKind: s === "org" ? "org" : "group", status: "withheld", writer: w.alice })));
+      await tick();
+      await append([
+        { actionId: id, action: "version.delete", actor: actor(w.alice), refs: [...refsOf("version", [gone!], "deleted"), ...refsOf("scope", [w.scopes.org], "")], counts: { withheld: hid.length } },
+        // As the server splits many references: a later record, which may name only notes that the viewer cannot place.
+        ...hidden.map((v): AuditEntry => ({ actionId: id, action: "version.withhold", actor: systemActor(), refs: refsOf("version", [v], "withheld") })),
+      ]);
+      return { id, hidden };
+    };
+    const [none, finance, mixed] = [await erase([]), await erase(["fin"]), await erase(["fin", "fin", "org"])];
+    const [seen, hers] = [await viewAll(dave), await viewAll(carol)];
+    expect(byId(seen, none.id)).toMatchObject({ actions: [{ action: "version.delete" }], hasHidden: false });
+    expect(normal(byId(seen, finance.id))).toEqual(normal(byId(seen, none.id)));
+    for (const e of [byId(seen, mixed.id), byId(hers, finance.id), byId(hers, mixed.id)]) {
+      expect(e.actions.map((a) => a.action)).toEqual(["version.delete", "version.withhold"]);
+      expect(e.hasHidden).toBe(true);
+    }
+    const shown = JSON.stringify([none, finance, mixed].flatMap((d) => [byId(seen, d.id), byId(hers, d.id)]));
+    for (const id of [...finance.hidden, ...mixed.hidden]) expect(shown).not.toContain(id);
+    expect(shown).not.toContain("counts");
   });
 
   it("an entry whose every reference is readable shows its counts summed per key (without versions_to_delete) and the status of a restore", async () => {
@@ -244,15 +304,14 @@ describe("the audit view data layer (REQ-AUD-051, REQ-AUTHZ-021, 030, 031 except
     const [v] = await versions(1, { scopeId: w.scopes.fin, scopeKind: "group", status: "published", writer: w.alice });
     const id = h.audit.newActionId();
     await tick();
-    await append({ actionId: id, action: "version.delete", actor: actor(w.alice), refs: [...refsOf("version", [v!], "deleted"), ...refsOf("scope", [w.scopes.fin], "")], counts: { withheld: 0 } });
+    await append({ actionId: id, action: "version.delete", actor: actor(w.alice), refs: [...refsOf("version", [v!], "deleted"), ...refsOf("scope", [w.scopes.fin], "")] });
     const ids = (e: ViewEntry) => e.refs.map((r) => r.id).sort();
     const before = byId(await viewAll(viewer), id);
-    expect(before).toMatchObject({ hasHidden: false, counts: { withheld: 0 } });
+    expect(before).toMatchObject({ hasHidden: false });
     expect(ids(before)).toEqual([v, w.scopes.fin].sort());
     await k.db.pool.query("delete from group_members where person_id = (select id from persons where person_handle = $1)", [frank]);
     const after = byId(await viewAll(viewer), id);
     expect(after).toMatchObject({ hasHidden: true, refs: [] });
-    expect(after.counts).toBeUndefined();
     const erin = await makePerson("erin", { admin: true, groups: [finGroup] });
     const later = (await adminViewerFor(deps, { handle: erin as PersonHandle, kind: "full" }))!;
     const seen = byId(await viewAll(later), id);

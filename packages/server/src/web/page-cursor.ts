@@ -14,7 +14,7 @@ import { CURSOR_TTL_MS, InvalidCursor } from "../search/cursor.js";
 
 export { InvalidCursor };
 
-export type PageKind = "page:approval" | "page:declassify" | "page:audit";
+export type PageKind = "page:approval" | "page:declassify" | "page:audit" | "page:brain" | "page:hidden" | "page:restore";
 
 export interface PageBinding {
   kind: PageKind;

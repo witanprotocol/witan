@@ -55,32 +55,63 @@ if (mode === "seed") {
   process.exit(0);
 }
 
-// Sign in as a person would: the server's own page, then authorize, consent, and the code exchange.
-const page = await send("/signin");
-const login = await send("/signin", { method: "POST", headers: FORM, body: new URLSearchParams({ ...hidden(await page.text()), ...USER }) });
-need(login.status < 400, `sign-in answered ${login.status}`);
-const verifier = randomBytes(32).toString("base64url");
-const q = new URLSearchParams({
-  response_type: "code",
-  client_id: CLIENT.clientId,
-  redirect_uri: CLIENT.redirectUri,
-  code_challenge: createHash("sha256").update(verifier).digest("base64url"),
-  code_challenge_method: "S256",
-  state: "st",
-  resource: new URL("/mcp", ORIGIN).href,
-});
-const consent = await send(`/authorize?${q}`);
-need(consent.status === 200, `authorize answered ${consent.status}`);
-const decided = await send("/authorize", { method: "POST", headers: FORM, body: new URLSearchParams({ ...hidden(await consent.text()), decision: "approve" }) });
-const code = new URL(decided.headers.get("location") ?? "http://x").searchParams.get("code");
-need(code, `no authorization code (${decided.status})`);
-const tok = await send("/token", {
-  method: "POST",
-  headers: FORM,
-  body: new URLSearchParams({ grant_type: "authorization_code", code, redirect_uri: CLIENT.redirectUri, client_id: CLIENT.clientId, code_verifier: verifier }),
-});
-need(tok.status === 200, `token answered ${tok.status}`);
-const bearer = (await tok.json()).access_token;
+// After Postgres was away, the server can answer 503 for some seconds more, until it has read its token signing keys again. So in the mode `rebuild` only, and
+// on status 503 only, the whole sign-in is tried again (a 503 from /token has used up the code), for at most 20 seconds, with one line of output for each try.
+// The driver runs outside the captured container, so this hides no traffic. Remove the retry when #248 is fixed.
+class Unavailable extends Error {}
+const up = (res, what) => {
+  if (mode === "rebuild" && res.status === 503) throw new Unavailable(`${what} answered 503`);
+};
+// Sign in as a person would: the server's own page, then authorize, consent, and the code exchange. Returns the access token.
+const signIn = async () => {
+  const page = await send("/signin");
+  up(page, "sign-in page");
+  const login = await send("/signin", { method: "POST", headers: FORM, body: new URLSearchParams({ ...hidden(await page.text()), ...USER }) });
+  up(login, "sign-in");
+  need(login.status < 400, `sign-in answered ${login.status}`);
+  const verifier = randomBytes(32).toString("base64url");
+  const q = new URLSearchParams({
+    response_type: "code",
+    client_id: CLIENT.clientId,
+    redirect_uri: CLIENT.redirectUri,
+    code_challenge: createHash("sha256").update(verifier).digest("base64url"),
+    code_challenge_method: "S256",
+    state: "st",
+    resource: new URL("/mcp", ORIGIN).href,
+  });
+  const consent = await send(`/authorize?${q}`);
+  up(consent, "authorize");
+  need(consent.status === 200, `authorize answered ${consent.status}`);
+  const decided = await send("/authorize", { method: "POST", headers: FORM, body: new URLSearchParams({ ...hidden(await consent.text()), decision: "approve" }) });
+  up(decided, "consent");
+  const code = new URL(decided.headers.get("location") ?? "http://x").searchParams.get("code");
+  need(code, `no authorization code (${decided.status})`);
+  const tok = await send("/token", {
+    method: "POST",
+    headers: FORM,
+    body: new URLSearchParams({ grant_type: "authorization_code", code, redirect_uri: CLIENT.redirectUri, client_id: CLIENT.clientId, code_verifier: verifier }),
+  });
+  up(tok, "token");
+  need(tok.status === 200, `token answered ${tok.status}`);
+  return (await tok.json()).access_token;
+};
+const signInAfterOutage = async () => {
+  const end = Date.now() + 20_000;
+  for (let n = 1; ; n++) {
+    try {
+      jar.clear();
+      const token = await signIn();
+      console.log(`egress-drive: sign-in try ${n}: ok`);
+      return token;
+    } catch (e) {
+      if (!(e instanceof Unavailable)) throw e;
+      console.log(`egress-drive: sign-in try ${n}: ${e.message}`);
+      need(Date.now() + 2000 < end, "sign-in still answered 503 after 20 seconds");
+      await new Promise((r) => setTimeout(r, 2000));
+    }
+  }
+};
+const bearer = mode === "rebuild" ? await signInAfterOutage() : await signIn();
 
 const META = { "io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientInfo": { name: "egress-check", version: "0" }, "io.modelcontextprotocol/clientCapabilities": {} };
 const call = async (name, args, soft = false) => {
