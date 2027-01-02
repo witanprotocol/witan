@@ -481,7 +481,35 @@ export function cryptCases(w: World): void {
       }
     });
     notBuilt("TC-CRYPT-014 confirmation links", "confirmation links and the approval page are not built (slice 2b)");
-    notBuilt("TC-CRYPT-015", "the HTTPS route and HSTS are not built; declared so it is not forgotten");
+    // REQ-CRYPT-080. The deployments of this run have an `http` public base URL on a loopback host, so they use the exception: the HTTPS steps do not apply to
+    // them and are reported as not applicable (known-skips.txt). The case below fails on a deployment that does not use the exception.
+    it.skip("TC-CRYPT-015 transport: plain HTTP, TLS 1.0, TLS 1.1, a CBC suite and HSTS", () => undefined);
+    it("TC-CRYPT-015 transport, loopback exception: the sign-in page and the MCP endpoint refuse another Host", { timeout: 120_000 }, async () => {
+      const metadata = (await (await w.adapter.request("/.well-known/oauth-authorization-server")).json()) as { issuer: string };
+      const own = new URL(metadata.issuer);
+      expect(own.protocol, "the deployment uses the loopback exception: http").toBe("http:");
+      expect(own.hostname, "the deployment uses the loopback exception: a loopback host").toMatch(/^(localhost|\[::1\]|127(\.\d{1,3}){3})$/);
+      const token = await w.token("alice", "claude");
+      const signin = (host: string): Promise<Response> => w.adapter.request("/signin", { headers: { host } });
+      const mcp = (host: string): Promise<ToolResult> => w.callWith(token, "brain_search", { query: canaryBody("ORG1") }, { host });
+
+      const page = await signin(own.host);
+      expect([page.status, page.headers.getSetCookie().length > 0, (await page.text()).includes("<form")], "control: under its own host the sign-in page is served, with a cookie").toEqual([200, true, true]);
+      const found = await mcp(own.host);
+      expect([found.http, found.text.includes(canary("ORG1").title)], "control: under its own host the MCP endpoint answers with the note").toEqual([200, true]);
+
+      const otherPage = await signin("brain.example");
+      const otherCall = await w.adapter.request("/mcp", { method: "POST", headers: { host: "brain.example", "content-type": "application/json", accept: "application/json, text/event-stream" }, body: "{}" });
+      const otherSearch = await mcp("brain.example");
+      for (const [name, status, body] of [["the sign-in page", otherPage.status, await otherPage.text()], ["the MCP endpoint, no token", otherCall.status, await otherCall.text()], ["the MCP endpoint, a valid token", otherSearch.http, otherSearch.text]] as const) {
+        expect(status >= 400 && status < 500, `${name}: refused, status ${status}`).toBe(true);
+        expectNoHits(`${name}: no data`, body, [...allCanaries(), "<form", "jsonrpc", own.host]);
+      }
+      for (const [name, headers] of [["the sign-in page", otherPage.headers], ["the MCP endpoint, no token", otherCall.headers]] as const) {
+        expect([headers.getSetCookie(), headers.get("location"), headers.get("www-authenticate")], `${name}: no cookie, no redirect, no pointer to the sign-in metadata`).toEqual([[], null, null]);
+      }
+      expect(Object.keys(otherSearch.captured.headers).map((h) => h.toLowerCase()), "the MCP endpoint, a valid token: no cookie").not.toContain("set-cookie");
+    });
 
     it("TC-CRYPT-016 KEK not with the data (item store, keyring, projection, read log store, logs)", { timeout: 300_000 }, async () => {
       // REQ-CRYPT-031, 063. Both the key file secret and the derived local KEK, in every encoding.

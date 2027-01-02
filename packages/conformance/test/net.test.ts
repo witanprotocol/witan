@@ -49,6 +49,7 @@ describe("harnessFetch", () => {
     const res = await harnessFetch(new URL("/x", at), { method: "POST", body: new URLSearchParams({ k: "v w" }), redirect: "manual" });
     expect(await res.text()).toMatch(/^localhost:3100 POST application\/x-www-form-urlencoded\S* k=v\+w$/);
     expect([res.status, res.headers.get("location"), res.headers.getSetCookie()]).toEqual([302, "/next", ["a=1", "b=2"]]);
+    expect(await (await harnessFetch(at, { headers: { host: "brain.example" }, redirect: "manual" })).text(), "a host the caller names wins").toMatch(/^brain\.example GET/);
   });
   it("sends every request on a connection of its own", async () => {
     const ports: number[] = [];

@@ -37,12 +37,13 @@ const IDEMPOTENT = new Set(["GET", "HEAD", "OPTIONS"]);
 
 /**
  * `fetch`, and once more when a read (GET, HEAD, OPTIONS) fails on a closed socket. A write is never repeated: it may have been applied. Every request is sent
- * with `connection: close`, so no socket is pooled and none can be stale when the next request is made after a long pause.
+ * with `connection: close`, so no socket is pooled and none can be stale when the next request is made after a long pause. A `host` header the caller gives
+ * is sent as given (TC-CRYPT-015).
  */
 export async function harnessFetch(url: URL | string, init: RequestInit = {}): Promise<Response> {
   const method = (init.method ?? "GET").toUpperCase();
-  const withClose = { ...init, headers: { ...(init.headers as Record<string, string> | undefined), connection: "close" } };
-  const host = hostOf.get(new URL(url).origin);
+  const withClose = { ...init, headers: { ...(init.headers as Record<string, string> | undefined), connection: "close" } as Record<string, string> };
+  const host = withClose.headers["host"] ?? hostOf.get(new URL(url).origin);
   if (host !== undefined) return requestAs(new URL(url), host, init, withClose.headers);
   try {
     return await fetch(url, withClose);
