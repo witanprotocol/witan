@@ -121,7 +121,7 @@ ${s.externals(body, deps.cfg.publicBaseUrl)}`;
 <input type="hidden" name="seen" value="${seen}">
 <button type="submit"${secondary ? html` class="secondary"` : ""}>${name}</button>
 </form>`;
-    const allow = form("confirm", html`Allow it in ${target}`, false);
+    const allow = form("confirm", html`<span>Allow it in ${target}</span>`, false);
     const refuse = form("refuse", html`Keep it hidden`, true);
     return {
       title: "Request to bring back a note",
