@@ -22,6 +22,7 @@ const grouped = (ref: string): string => (ref.replace(/\s+/g, "").match(/.{1,4}/
 /** The kind, as the closed list spells it with either separator, mapped to its text family (any item kind is "item"). */
 export function familyOf(kind: string): string {
   const k = kind.replace(/-/g, "_");
+  if (k === "item_row_mismatch") return k; // Its own text: the note may be deleted, and then it does not come back.
   if (k === "item" || k.startsWith("item_")) return "item";
   if (k === "keyring" || k === "org_key_lost") return "keyring";
   return k;

@@ -404,7 +404,7 @@ describe("reject, system reject and declassification reject", () => {
 
   describe("a wrap that is missing or does not open, found in a transition (final review, Cass N3)", () => {
     const alerts = async () => Number((await settleAllAlerts(), await pool().query<{ n: string }>("select coalesce(sum(occurrences), 0) as n from integrity_alerts where kind = 'item_missing_data_key'")).rows[0]?.n);
-    it("raises the integrity alert with the data key ID and still fails closed: the reject of the root and of a dependant", async () => {
+    it("raises the integrity alert with the data key ID and does not hold the return to private up; while the keyring cannot be reached nothing changes (REQ-CRYPT-032 item 2)", async () => {
       const p2 = await a.proposal({ writer: bob(), title: "P2 from bob" });
       const z7 = await pendingOf(a.e.w.carol, priv.carol(), org(), "org", "Z7 from carol");
       await a.e.source(z7, p2, "observed", fin());
@@ -412,13 +412,16 @@ describe("reject, system reject and declassification reject", () => {
       const reporting: RejectDeps = { ...d, transition: { ...d.transition, report: makeIntegrityReporter({ pool: pool(), ring: a.e.kr as never, clock: a.e.k.clock }) } };
       const session = await sessionOf(a.e.w.carol);
       const before = await alerts();
-      // The dependant's wrap is gone: the cascade cannot move it, the whole reject fails and nothing changed, and the loss is reported.
+      const input = { versionId: p2, proposalRef: await a.refOf(p2), session, orgId: a.e.w.orgId, privateScopeId: privOf(a.e.w.carol) };
+      const down = new Proxy(d.ring, { get: (t, k, r) => (k === "getDataKey" ? () => Promise.reject(new Error("keyring down")) : (Reflect.get(t, k, r) as unknown)) });
+      await expect(rejectVersion({ ...reporting, ring: down }, input)).rejects.toThrow("keyring down");
+      expect([(await a.stateOf(p2)).status, (await a.stateOf(z7)).status, await alerts()]).toEqual(["pending", "pending", before]);
+      // The dependant's wrap is gone: it goes back without one, and the loss is reported.
       const dek = (await pool().query<{ dek_id: string }>("select dek_id from item_versions where id = $1", [z7])).rows[0]?.dek_id as string;
       await a.e.kr.query("delete from item_data_keys where dek_id = $1", [dek]);
-      await expect(rejectVersion(reporting, { versionId: p2, proposalRef: await a.refOf(p2), session, orgId: a.e.w.orgId, privateScopeId: privOf(a.e.w.carol) })).rejects.toThrow();
+      expect(await rejectVersion(reporting, input)).toEqual({ kind: "rejected" });
       expect(await alerts()).toBe(before + 1);
-      expect((await a.stateOf(p2)).status).toBe("pending");
-      expect((await a.stateOf(z7)).status).toBe("pending");
+      expect([(await a.stateOf(p2)).status, (await a.stateOf(z7)).status]).toEqual(["private", "private"]);
     });
   });
 

@@ -17,6 +17,7 @@ import type { PersonHandle } from "../../src/directory/types.js";
 import { buildApp } from "../../src/http/app.js";
 import { InvalidToken, type TokenContext, type TokenService } from "../../src/oauth/tokens.js";
 import { ready } from "../../src/search/projection.js";
+import { brainDelete } from "../../src/tools/delete.js";
 import { SearchQueue } from "../../src/search/queue.js";
 import { brainGet } from "../../src/tools/get.js";
 import { brainListPending } from "../../src/tools/list-pending.js";
@@ -52,6 +53,7 @@ const RUN: Record<ToolName, (d: ToolDeps, t: TokenContext, args: unknown) => Pro
   brain_list_pending: brainListPending,
   brain_reject: brainReject,
   brain_supersede: brainSupersede,
+  brain_delete: brainDelete,
 };
 
 export interface Who {

@@ -19,6 +19,8 @@ export interface ReadEntry {
    * `listed`: only the title was shown (REQ-SEC-084). It is no read: a later version keeps its scope alone (`items/listed.ts`).
    */
   kind?: "read" | "request" | "listed";
+  /** A source that was removed already when the page was made: nothing of it is shown, and an erase of it has nothing left to wait for. */
+  removed?: boolean;
 }
 
 /**
@@ -35,11 +37,14 @@ export function recordedScope(v: { scopeId: string; status: string; writerHandle
  */
 export async function record(db: Db, person: string, entries: readonly ReadEntry[]): Promise<void> {
   if (entries.length === 0) return;
-  await db.query("insert into readlog.entries (person_handle, version_id, recorded_scope_id, kind) select $1, v, s, k from unnest($2::text[], $3::text[], $4::text[]) as t(v, s, k)", [
+  // `witan_hold_reads` keeps an erase of these versions out until the commit, and fails when one was erased since the request looked (REQ-SEC-070 item 7).
+  await db.query(`with held as materialized (select witan_hold_reads($5::text[]) as ok)
+    insert into readlog.entries (person_handle, version_id, recorded_scope_id, kind) select $1, v, s, k from held, unnest($2::text[], $3::text[], $4::text[]) as t(v, s, k) where held.ok`, [
     person,
     entries.map((e) => e.versionId),
     entries.map((e) => e.recordedScopeId),
     entries.map((e) => e.kind ?? "read"),
+    entries.filter((e) => !e.removed).map((e) => e.versionId),
   ]);
 }
 
@@ -83,6 +88,12 @@ export async function ensurePartitions(db: Db): Promise<number> {
 
 export async function purge(db: Db): Promise<number> {
   const { rows } = await db.query<{ n: number }>("select readlog.purge() as n");
+  return rows[0]?.n ?? 0;
+}
+
+/** Removes the copies of the sources and listed scopes of erased versions once they are past a day (REQ-SEC-070 item 7). */
+export async function dropErasedSources(db: Db): Promise<number> {
+  const { rows } = await db.query<{ n: number }>("select witan_drop_erased_sources() as n");
   return rows[0]?.n ?? 0;
 }
 
@@ -132,6 +143,8 @@ export async function startPause(c: pg.Client, clock: Clock, log: (m: string) =>
     const fresh = new Date(clock.now().getTime() + row.window_seconds * 1000);
     resume = row.resume_at !== null && row.resume_at.getTime() > fresh.getTime() ? row.resume_at : fresh;
     await c.query("update read_log_state set resume_at = $1, marker = $2", [resume, marker]);
+    // The copies serve only together with the read log, which is gone (REQ-SEC-070 item 7). A store from an earlier release that is restored has no such table yet.
+    if ((await c.query<{ there: boolean }>("select to_regclass('public.erased_sources') is not null as there")).rows[0]?.there) await c.query("truncate public.erased_sources");
     await c.query("commit");
   } catch (e) {
     await c.query("rollback").catch(() => undefined);
@@ -180,6 +193,7 @@ export async function readLogStartup(cfg: Config, clock: Clock, log: (m: string)
     await ensureEntryKind(c);
     await ensurePartitions(c);
     await purge(c);
+    await dropErasedSources(c);
     const stored = (await c.query<{ window_seconds: number }>("select window_seconds from read_log_state")).rows[0]?.window_seconds;
     if (cfg.readLogWindowSeconds !== undefined && stored !== undefined && cfg.readLogWindowSeconds !== stored) {
       log("witan: WITAN_READ_LOG_WINDOW_SECONDS differs from the stored observation window and is ignored. Only an admin changes the window after setup.");
@@ -189,7 +203,7 @@ export async function readLogStartup(cfg: Config, clock: Clock, log: (m: string)
   }
 }
 
-/** Calls `ensure_partitions` and `purge` on a timer. A failure is logged without detail and retried at the next tick. */
+/** Calls `ensure_partitions`, `purge` and `dropErasedSources` on a timer. A failure is logged without detail and retried at the next tick. */
 export function startReadLogMaintenance(db: Db, log: (m: string) => void, intervalMs = MAINTENANCE_INTERVAL_MS): { stop(): void } {
   const timer = setInterval(() => {
     void (async () => {
@@ -200,6 +214,12 @@ export function startReadLogMaintenance(db: Db, log: (m: string) => void, interv
         await purge(db);
       } catch {
         log("read log maintenance failed; will retry");
+      }
+      // On its own: a read log that cannot be purged does not keep the copies past their hour (REQ-SEC-070 item 7).
+      try {
+        await dropErasedSources(db);
+      } catch {
+        log("removing the copied sources of deleted notes failed; will retry");
       }
     })();
   }, intervalMs);

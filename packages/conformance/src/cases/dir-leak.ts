@@ -225,6 +225,7 @@ export function dirLeakCases(w: World): void {
         expect(grepDirectory(target, dir), `no account name of alice in ${label} of the run`).toEqual([]);
       }
     });
+    notBuilt("TC-POIS-051 (c)", "not written yet: the run in which dave sets the display name Alice Smith and the queue and the page show it with the sign-in name");
     notBuilt("TC-POIS-051 notices", "the Grep of every notice of the run: the run produces no notice the harness can read");
   });
 }

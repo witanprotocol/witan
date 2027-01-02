@@ -48,6 +48,14 @@ describe("the audit view data layer (REQ-AUD-051, REQ-AUTHZ-021, 030, 031 except
   async function versions(n: number, o: { scopeId: string; scopeKind: "private" | "group" | "org"; status: "private" | "published" | "withheld" | "erased"; writer: string }): Promise<string[]> {
     const ids = Array.from({ length: n }, () => mintId(ID_PREFIXES.version));
     const shared = o.scopeKind !== "private";
+    if (o.status === "erased") {
+      await k.db.pool.query(
+        `insert into item_versions (id, item_id, org_id, scope_id, scope_kind, status, writer_handle, erased_at, erase_action_id)
+         select v, 'item_' || v, $2, $3, $4, 'erased', $5, now(), 'act_seeded' from unnest($1::text[]) as t(v)`,
+        [ids, w.orgId, o.scopeId, o.scopeKind, o.writer],
+      );
+      return ids;
+    }
     await k.db.pool.query(
       `insert into item_versions (id, item_id, org_id, scope_id, scope_kind, status, writer_handle, agent_written, trust_level, version_number, dek_id, body)
        select v, 'item_' || v, $2, $3, $4, $5, $6, false, $7, $8, 'dek_' || v, '\\x00'::bytea from unnest($1::text[]) as t(v)`,
@@ -208,8 +216,9 @@ describe("the audit view data layer (REQ-AUD-051, REQ-AUTHZ-021, 030, 031 except
   it.each([
     ["version.reject", "target"],
     ["version.declassify_reject", "source"],
-  ] as const)("%s: the line that the server returned notes is there only for the writer of one, with no sign of the others (owner ruling #418)", async (action, role) => {
-    const wren = await makePerson(`wren-${role}`, { admin: true });
+    ["version.delete", ""],
+  ] as const)("%s: the line that the server returned notes is there only for the writer of one, with no sign of the others (owner rulings #410, #418)", async (action, role) => {
+    const wren = await makePerson(`wren-${role || "delete"}`, { admin: true });
     const viewer = (await adminViewerFor(deps, { handle: wren as PersonHandle, kind: "full" }))!;
     const wrenPriv = await ensurePrivateScope(k.db.pool, w.orgId, wren);
     const [rejected] = await versions(1, { scopeId: alicePriv, scopeKind: "private", status: "private", writer: w.alice });
@@ -219,7 +228,7 @@ describe("the audit view data layer (REQ-AUD-051, REQ-AUTHZ-021, 030, 031 except
       for (const d of dependants) returned.push(...(await versions(1, { ...d, scopeKind: "private", status: "private" })));
       await tick();
       await append([
-        { actionId: id, action, actor: actor(w.carol), refs: [...refsOf("version", [rejected!], "returned"), ...refsOf("scope", [w.scopes.fin], role)] },
+        { actionId: id, action, actor: actor(w.carol), refs: [...refsOf("version", [rejected!], role === "" ? "deleted" : "returned"), ...refsOf("scope", [w.scopes.fin], role)] },
         ...returned.map((v): AuditEntry => ({ actionId: id, action: "version.system_reject", actor: systemActor(), refs: [...refsOf("version", [v], "returned"), ...refsOf("scope", [w.scopes.org], "target")], attrs: { cause: "source_removed" } })),
       ]);
       return { id, returned };

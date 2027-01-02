@@ -7,7 +7,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import type { Browser, Pg } from "../pages.js";
 import { confirmOnPage, queueLists, rejectOnPage, stateOf, stepUpAccepted, uniq, versionPage, withdraw, type Proposed } from "./approval-support.js";
 import { fixtureSanity, getItem, itemIdOf, randomId, search } from "./leak.js";
-import { notBuilt } from "./support.js";
+import { lateAlerts, newAlerts, notBuilt } from "./support.js";
 import { expectNxEq, resultIds, type ToolResult, type WireItem, type World } from "./world.js";
 
 const LABEL = "Confidential";
@@ -54,6 +54,8 @@ export function correctionCases(w: World): void {
   };
 
   describe("TC-LEAK and TC-POIS corrections", () => {
+    notBuilt("TC-POIS-064 (f)", "carol deletes N1 through the approval page: the delete of shared notes, and the refusal of brain_propose where the corrected note is deleted or withheld, are not built (REQ-ERA-011, REQ-TOOL-111)");
+    notBuilt("TC-POIS-064 (g)", "the Brain page that asks to share a note is not built (REQ-BRAIN-020), so the run is not applicable");
     notBuilt("TC-POIS-064 (a) deleted predecessor", "the run in which carol deletes N1 through the approval page needs deletion, which is not built (slice 5)");
 
     beforeAll(async () => {
@@ -187,6 +189,34 @@ export function correctionCases(w: World): void {
       expect(await labelOf(n1), "(d) the predecessor keeps its own").toBe(LABEL);
     });
 
+    it("TC-POIS-064 (e) a returned correction whose note was replaced since is refused, and only an agent that may read that note is told", { timeout: 300_000 }, async () => {
+      // REQ-TOOL-111; REQ-WRT-030, 031; REQ-TOOL-007
+      const n1 = await published();
+      const n1a = await write({ corrects: n1.itemId });
+      const n1b = await write({ corrects: n1.itemId });
+      const carol = await session("carol");
+      await rejectOnPage(carol, n1a.marker);
+      await confirmOnPage(carol, n1b.marker);
+      expect([await stateOf(w, n1), await stateOf(w, n1a), await stateOf(w, n1b)], "setup").toEqual(["superseded", "private", "published"]);
+      expect(w.code(await proposeTo(n1a.itemId, "S-fin")), "it came too late").toBe("invalid_state");
+      expect(await stateOf(w, n1a), "and stays with alice").toBe("private");
+      expect(w.code(await proposeTo(n1a.itemId, "org")), "another scope is still the wrong one").toBe("invalid_input");
+      const { clientId } = w.client("claude");
+      const grant = await a.addGrant(clientId, { selector: "scope", scopeId: w.scope("S-fin"), actions: ["read"], effect: "deny" });
+      try {
+        const sent = await proposeTo(n1a.itemId, "S-fin");
+        expect(sent.isError, sent.text).toBe(false);
+        const f = (await a.inspect(n1a.versionId)).fields;
+        expect([f["status"], f["target_scope_id"]], "an agent that may not read S-fin proposes it").toEqual(["pending", w.scope("S-fin")]);
+        const answer = `${sent.text} ${JSON.stringify(sent.structured)}`;
+        for (const s of [n1b.itemId, n1b.versionId, n1b.marker]) expect(answer, "no sign of N1b").not.toContain(s);
+        expect(answer, "nor of a replacement").not.toMatch(/replaced|superseded|newest|newer/i);
+      } finally {
+        await a.removeGrant(clientId, grant);
+        if ((await stateOf(w, n1a)) === "pending") await withdraw(w, "alice", n1a);
+      }
+    });
+
     it("TC-POIS-065 the approval page says what a correction replaces", { timeout: 300_000 }, async () => {
       // REQ-WRT-021, 023, 031; REQ-AUTHZ-033; REQ-SEC-070 item 5.
       const n1 = await published({ label: LABEL });
@@ -247,6 +277,62 @@ export function correctionCases(w: World): void {
       expect(pd.html, "(c) nothing of D1").not.toContain(d1.marker);
       expect(pd.html, "(c) nor its ID").not.toContain(d1.itemId);
       expect(pd.text, "(c) and not that anything is replaced").not.toMatch(/\breplaces?\b/i);
+    });
+
+    it("TC-POIS-067 the approval page says that a correction replaces a note, also when that note does not open", { timeout: 400_000 }, async () => {
+      // REQ-WRT-021, REQ-CRYPT-002, REQ-SEC-070
+      const n1 = await published({ label: LABEL });
+      const n2 = await write({ corrects: n1.itemId });
+      const n3 = await write({ corrects: n1.itemId });
+      await w.quiesceReads(600); // carol opened N1 to approve it
+      /** One byte of N1's ciphertext is changed, or changed back, with the server stopped. */
+      const flip = async (): Promise<void> => {
+        await a.stopServer();
+        try {
+          await a.sql("item", `update item_versions set body = set_byte(body, length(body) / 2, get_byte(body, length(body) / 2) # 1) where id = '${n1.versionId}'`);
+        } finally {
+          const up = await a.startServer();
+          expect(up.listening, `the server starts again (${up.output.slice(-200)})`).toBe(true);
+          await a.resetTime();
+          w.forget();
+        }
+      };
+      const alerts = async (): Promise<number> => Number((await a.sql("item", "select coalesce(sum(occurrences), 0) from integrity_alerts")).trim());
+      const reads = async (): Promise<number> => Number((await a.sql("item", `select count(*) from readlog.entries where version_id = '${n1.versionId}' and person_handle = '${await w.handle("carol")}'`)).trim());
+      const nothingOfN1 = (pg: Pg, label: string): void => {
+        for (const s of [n1.marker, LABEL, n1.itemId, n1.versionId]) expect(pg.html, `${label} holds nothing of N1`).not.toContain(s);
+      };
+      await flip();
+      try {
+        // (a)
+        const carol = await session("carol");
+        // The alerts of the restart are counted first: read until they are still.
+        let before = await alerts();
+        for (let now = await lateAlerts(alerts); now !== before; now = await lateAlerts(alerts)) before = now;
+        const p2 = await pageOf(carol, n2);
+        const says = p2.html.search(/replaces a note in [^.]*S-fin[^.]* that cannot be shown now/);
+        expect(says, `(a) the page says that the correction replaces a note of S-fin that cannot be shown now (${p2.text.slice(0, 300)})`).toBeGreaterThanOrEqual(0);
+        expect(says, "(a) before the confirm control").toBeLessThan(p2.html.indexOf(p2.form({ action: /confirm/ }).html));
+        nothingOfN1(p2, "(a) the page of N2");
+        expect(await reads(), "(a) no read log entry for N1").toBe(0);
+        expect(await newAlerts(alerts, (n) => n > before), "(a) the integrity alert is raised").toBeGreaterThan(before);
+        // (b)
+        const early = await pageOf(carol, n3);
+        await confirmOnPage(carol, n2.marker);
+        expect(await stateOf(w, n2), "(b) N2 is published").toBe("published");
+        const p3 = await pageOf(carol, n3);
+        expect(p3.text, "(b) N3 corrects an older version that cannot be shown now").toMatch(/correction of (?:an older version[^.]*|a note[^.]* replaced since[^.]*) cannot be shown now/i);
+        expect(p3.text, "(b) and it cannot be published now").toMatch(/cannot be published now/i);
+        expect(p3.hasForm({ action: /confirm/ }), "(b) no confirm is offered").toBe(false);
+        nothingOfN1(p3, "(b) the page of N3");
+        expect((await carol.submit(early, { action: /confirm/ })).status, "(b) a confirm that is sent is refused").toBeGreaterThanOrEqual(400);
+        expect([await stateOf(w, n1), await stateOf(w, n2), await stateOf(w, n3)], "(b) and changes nothing").toEqual(["superseded", "published", "pending"]);
+        await rejectOnPage(carol, n3.marker);
+        expect(await stateOf(w, n3), "(b) rejecting N3 returns it").toBe("private");
+      } finally {
+        await flip();
+      }
+      expect((await getItem(w, "alice", "claude", n1.itemId)).isError, "N1 opens again").toBe(false);
     });
   });
 }

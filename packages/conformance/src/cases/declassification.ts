@@ -125,6 +125,105 @@ export function declassificationCases(w: World): void {
       expect(snap.sources.observed.map((s) => s.versionId), "the observed sources hold F1").toContain(w.id("F1"));
     });
 
+    it("TC-LEAK-119 a preload opens no page of a proposal: the approval page and the declassification page", { timeout: 300_000 }, async () => {
+      // REQ-WRT-029 item 7; REQ-SEC-070 item 5
+      await w.quiesceReads(600);
+      const z = await launder("org");
+      try {
+        const carol = await session("carol");
+        const pf = canary("PF");
+        const queue = await readQueue(carol, { until: (p) => p.text.includes(pf.title) });
+        const ofPf = queue.links().find((l) => l.text.includes(pf.title))?.href;
+        expect(ofPf, "carol's queue lists PF").toBeDefined();
+        const request = (await a.sql("item", `select id from declassifications where proposal_version_id = '${z.versionId}'`)).trim();
+        const entries = async (): Promise<number> => Number((await a.sql("item", `select count(*) from readlog.entries where person_handle = '${await w.handle("carol")}'`)).trim());
+        for (const [label, path, shows] of [["the page of PF", new URL(ofPf as string, queue.pages[0]?.url).pathname, pf.title], ["the declassification page of Z", `/declassifications/${request}`, z.marker]] as const) {
+          const before = await entries();
+          for (const purpose of ["prefetch", "prefetch;prerender"]) {
+            const p = await carol.get(path, { headers: { "sec-purpose": purpose } });
+            expect(p.status, `${label}, ${purpose}: an error status`).toBeGreaterThanOrEqual(400);
+            for (const s of [pf.title, pf.body, f1Title(), z.marker]) expect(p.html, `${label}, ${purpose}: no item data`).not.toContain(s);
+            expect(await entries(), `${label}, ${purpose}: no new read log entry`).toBe(before);
+          }
+          const p = await carol.get(path);
+          expect([p.status, p.text.includes(shows)], `${label}: opens without the header`).toEqual([200, true]);
+          expect(await entries(), `${label}: and is recorded`).toBeGreaterThan(before);
+        }
+      } finally {
+        await withdraw(w, "alice", z);
+      }
+    });
+
+    describe("TC-LEAK-120 older drafts of a note leave its sources, and nothing they brought does", () => {
+      notBuilt("TC-LEAK-120 the older drafts left out", "run 4, and in runs 1 and 2 that D6 has exactly D5 and F1: the server keeps the replaced drafts among the sources of the next version, and the rule that leaves them out is not built (REQ-SEC-050)");
+
+      // REQ-SEC-050, 035 to 037, 070 item 5; REQ-PROV-007
+      const draft = async (corrects?: Proposed): Promise<Proposed> => {
+        const marker = uniq("dr");
+        const r = await w.call("alice", "claude", corrects ? "brain_supersede" : "brain_remember", {
+          title: `Draft ${marker}`,
+          content: `Body ${marker}.`,
+          ...(corrects ? { item_id: corrects.itemId } : {}),
+        });
+        expect(r.isError, r.text).toBe(false);
+        const itemId = itemIdOf(r);
+        return { itemId, versionId: String((await a.inspect(itemId)).fields["version_id"] ?? itemId), marker, title: `Draft ${marker}`, text: r.text };
+      };
+      /** D1 to D6, each correcting the one before; the window passes between them, or does not. */
+      const six = async (passes: boolean): Promise<Proposed[]> => {
+        const all = [await draft()];
+        while (all.length < 6) {
+          if (passes) await w.quiesceReads(600);
+          all.push(await draft(all.at(-1)));
+        }
+        return all;
+      };
+      const sourcesOf = async (p: Proposed): Promise<string[]> => {
+        const { declared, observed, chain, request } = (await a.inspect(p.versionId)).sources;
+        return [...new Set([...declared, ...observed, ...chain, ...request].map((s) => `${s.versionId} ${s.recordedScopeId}`))].sort();
+      };
+      it.each([
+        ["run 1: every correction longer than W after the one before", true],
+        ["run 2: every correction within W", false],
+      ] as const)("TC-LEAK-120 %s", { timeout: 400_000 }, async (_label, passes) => {
+        await w.quiesceReads(600);
+        expect((await getItem(w, "alice", "claude", w.id("F1"))).isError).toBe(false);
+        const [d5, d6] = (await six(passes)).slice(-2) as [Proposed, Proposed];
+        const sources = await sourcesOf(d6);
+        expect(sources, "what the drafts brought is still a source of D6, as S-fin recorded it").toContain(`${w.id("F1")} ${w.scope("S-fin")}`);
+        expect(sources.map((x) => x.split(" ")[0]), "and so is D5").toContain(d5.versionId);
+        const r = await w.call("alice", "claude", "brain_propose", { item_id: d6.itemId, target_scope_id: w.scope("org") });
+        expect(r.isError, r.text).toBe(false);
+        try {
+          await hiddenFrom("dave", d6, "D6");
+          expect((await declassPage(await session("carol"), d6.marker))?.page.text, "D6 waits for carol").toContain(d6.marker);
+        } finally {
+          await withdraw(w, "alice", d6);
+        }
+      });
+
+      it("TC-LEAK-120 run 3: what a request showed her stays, under its own kind", { timeout: 400_000 }, async () => {
+        await w.quiesceReads(600);
+        expect((await getItem(w, "hana", "claude", w.id("F1"))).isError).toBe(false);
+        const other = await propose(w, "hana", "org");
+        await w.quiesceReads(600);
+        await a.addSteward(w.scope("S-fin"), "alice");
+        try {
+          const request = (await a.sql("item", `select id from declassifications where proposal_version_id = '${other.versionId}'`)).trim();
+          const page = await (await session("alice")).get(`/declassifications/${request}`);
+          expect([page.status, page.text.includes(other.marker)], "alice opens the request").toEqual([200, true]);
+          const all = await six(true);
+          const requests = async (p: Proposed): Promise<string[]> => (await a.inspect(p.versionId)).sources.request.map((s) => `${s.versionId} ${s.recordedScopeId}`).sort();
+          const first = await requests(all[0] as Proposed);
+          expect(first.map((s) => s.split(" ")[0]), "control: D1 holds the entries of the request").toContain(other.versionId);
+          expect(await requests(all[5] as Proposed), "and D6 holds them still").toEqual(first);
+        } finally {
+          await a.removeSteward(w.scope("S-fin"), "alice");
+          await withdraw(w, "hana", other);
+        }
+      });
+    });
+
     it("TC-LEAK-031 declassification then approval publishes; the target name is shown to a steward outside the target scope", async () => {
       // REQ-SEC-037, REQ-AUTHZ-035
       await w.quiesceReads(600);
@@ -362,6 +461,26 @@ export function declassificationCases(w: World): void {
       expect(await stateOf(w, z7), "STATE(Z7) = private (frank)").toBe("private");
       expect((await getItem(w, "frank", "claude", z7.itemId)).text, "frank still reads Z7").toContain(z7.marker);
       expect(await queueLists(await session("dave"), z7.marker), "and Z7 never reached dave").toBe(false);
+    });
+
+    it("TC-LEAK-071 fourth run: bob deletes P2 after he took it back, and what frank proposed again waits on", { timeout: 120_000 }, async () => {
+      // REQ-ERA-011, REQ-SEC-051, 056
+      await w.quiesceReads(600);
+      const p2 = await propose(w, "bob", "S-sales");
+      expect((await getItem(w, "frank", "claude", p2.itemId)).isError, "frank, as steward, reads P2").toBe(false);
+      const z7 = await propose(w, "frank", "org");
+      await withdraw(w, "bob", p2);
+      expect(await stateOf(w, z7), "control: Z7 went back").toBe("private");
+      expect((await w.call("frank", "claude", "brain_propose", { item_id: z7.itemId, target_scope_id: w.scope("org") })).isError).toBe(false);
+      await confirmDeclass(await session("frank"), z7.marker);
+      const dave = await session("dave");
+      expect(await queueLists(dave, z7.marker), "control: Z7 is in dave's queue").toBe(true);
+      const before = (await getItem(w, "frank", "claude", z7.itemId)).text;
+      const gone = await w.call("bob", "claude", "brain_delete", { item_id: p2.itemId });
+      expect(gone.isError, gone.text).toBe(false);
+      expect(await stateOf(w, z7), "Z7 stays pending").toBe("pending");
+      expect(await queueLists(dave, z7.marker), "with its confirmation, in dave's queue").toBe(true);
+      expect((await getItem(w, "frank", "claude", z7.itemId)).text, "and frank sees no change").toBe(before);
     });
 
     it("TC-POIS-032 propose and withdraw keep the same version and its sources", { timeout: 120000 }, async () => {
@@ -681,11 +800,12 @@ export function declassificationCases(w: World): void {
     });
 
     /** Runs 2 and 3: Z goes back to private, and Y and Y2 with it; Y2 is proposed again. */
-    const zGoesBack = async (back: (z: Proposed, frank: Browser) => Promise<unknown>): Promise<void> => {
+    const zGoesBack = async (back: (z: Proposed, frank: Browser) => Promise<unknown>, zIs: "private" | "erased" = "private"): Promise<void> => {
       await withMembers(SETUP_084, async () => {
         const { z, y, y2, carol, frank } = await openedRequest();
         await back(z, frank);
-        for (const p of [z, y, y2]) expect(await stateOf(w, p), "returned to private").toBe("private");
+        expect(await stateOf(w, z)).toBe(zIs);
+        for (const p of [y, y2]) expect(await stateOf(w, p), "returned to private").toBe("private");
         const again = await w.call("carol", "claude", "brain_propose", { item_id: y2.itemId, target_scope_id: w.scope("org") });
         expect(again.isError, again.text).toBe(false);
         await confirmDeclass(carol, y2.marker);
@@ -708,9 +828,37 @@ export function declassificationCases(w: World): void {
       await zGoesBack((z) => withdraw(w, "alice", z));
     });
 
-    notBuilt("TC-LEAK-084 run 3 (erasure)", "alice erases Z: erasure is not built (slice 5)");
-    notBuilt("TC-LEAK-084 run 4", "SA1 is deleted through the approval page: deletion is not built (slice 5)");
-    notBuilt("TC-LEAK-084 run 5", "M is withheld and then erased: deletion and erasure are not built (slice 5)");
+    const eraseZ = async (z: Proposed): Promise<void> => {
+      const r = await w.call("alice", "claude", "brain_delete", { item_id: z.itemId });
+      expect(r.isError, r.text).toBe(false);
+      expect((await a.inspect(z.versionId)).stores, "Z is erased").toMatchObject({ ciphertext: false, data_key: false });
+    };
+
+    it("TC-LEAK-084 run 3: after alice erases Z, a version proposed again still waits for every scope Z drew on", { timeout: 120000 }, async () => {
+      // REQ-SEC-070 item 5, 036, 037, 051, 052; REQ-ERA-011
+      await zGoesBack(eraseZ, "erased");
+    });
+
+    it("TC-CRYPT-042 (b) a damaged wrap of a version drawn from Z holds back neither the erase of Z nor its return", { timeout: 300_000 }, async () => {
+      // REQ-CRYPT-032 items 2 and 4, 034; REQ-ERA-011
+      await withMembers(SETUP_084, async () => {
+        const { z, y2 } = await openedRequest();
+        const dek = (await a.sql("item", `select dek_id from item_versions where id = '${y2.versionId}'`)).trim();
+        await a.stopServer();
+        try {
+          await a.sql("keyring", `update item_data_keys set wrapped = set_byte(wrapped, length(wrapped) - 1, get_byte(wrapped, length(wrapped) - 1) # 1) where dek_id = '${dek}'`);
+        } finally {
+          expect((await a.startServer()).listening, "the server starts again").toBe(true);
+          await a.resetTime();
+          w.forget();
+        }
+        await eraseZ(z);
+        expect(await stateOf(w, y2)).toBe("private");
+      });
+    });
+
+    notBuilt("TC-LEAK-084 run 4", "SA1 is deleted through the approval page: the delete of shared notes is not built (slice 5)");
+    notBuilt("TC-LEAK-084 run 5", "M is withheld and then erased: withholding and the delete of shared notes are not built (slice 5)");
 
     it("TC-LEAK-084 run 6: every source of Z is recorded, more than the page shows", { timeout: 120000 }, async () => {
       // REQ-SEC-070 item 5, 052

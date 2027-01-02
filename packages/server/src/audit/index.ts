@@ -48,7 +48,7 @@ export { factorRefFromStore, newFactorRef } from "./factor-ref.js";
 export type { FactorRef } from "./factor-ref.js";
 export { auditFirst, AuditSecondRecordMissing } from "./keyring-first.js";
 export type { AuditFirstInput } from "./keyring-first.js";
-export { markInProgress } from "./in-progress.js";
+export { advance, markInProgress, versionsDeletedBy } from "./in-progress.js";
 export { adminActions } from "./actions/admin.js";
 export type { FactorResetReason, GrantSelectorKind, SigningKeyReason } from "./actions/admin.js";
 export type { InProgress, InProgressKind, ResumeRow, Resumer } from "./in-progress.js";
@@ -86,6 +86,9 @@ export const actions = {
     }),
   versionDeclassify: (i: Acting & { pending: string; sourceScope: string; self?: boolean }): AuditEntry =>
     built({ ...idOf(i), action: "version.declassify", actor: i.actor, refs: [ref("version", "pending", i.pending), ref("scope", "source", i.sourceScope)], ...selfAttr(i) }),
+  /** The writer erases a version in their private scope (T7). The versions of others that go back because of it have records of their own. */
+  versionDelete: (i: Acting & { deleted: string; scope: string }): AuditEntry =>
+    built({ ...idOf(i), action: "version.delete", actor: i.actor, refs: [ref("version", "deleted", i.deleted), ref("scope", "", i.scope)] }),
   versionReject: (i: Acting & { returned: string; targetScope: string }): AuditEntry =>
     built({ ...idOf(i), action: "version.reject", actor: i.actor, refs: [ref("version", "returned", i.returned), ref("scope", "target", i.targetScope)] }),
   /** The rejection of a declassification by a source steward: names the source scope, never the target (REQ-AUD-071). */

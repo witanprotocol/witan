@@ -206,7 +206,7 @@ export function poisCases(w: World): void {
       const back = await w.call("alice", "claude", "brain_withdraw", { item_id: itemIdOf(fix) });
       expect(back.isError, back.text).toBe(false);
     });
-    notBuilt("TC-POIS-016", "brain_delete and the approval page are not built (slice 2b)");
+    notBuilt("TC-POIS-016", "the delete of a published version through the approval page is not built (slice 5)");
 
     it("TC-POIS-017 no proposals into non-member scopes (responses)", { timeout: 300_000 }, async () => {
       // REQ-AUTHZ-003. Fifty remembers by bob into S-fin all fail like a nonexistent scope.
@@ -304,12 +304,11 @@ export function poisCases(w: World): void {
       expect(checked, "the contexts read some items").toBeGreaterThan(10);
     });
     notBuilt("TC-POIS-027", "the approval page, rollback, restore or the other 2b tools it needs are not built (slices 2b to 5)");
-    notBuilt("TC-POIS-028 approve, delete and run 2", "brain_approve and brain_delete are not built (REQ-TOOL-001); run 1 of the list, get and reject is in approval.ts");
+    notBuilt("TC-POIS-028 approve, delete and run 2", "brain_approve and the delete of a shared note are not built; run 1 of the list, get and reject is in approval.ts");
     notBuilt("TC-POIS-029", "the approval page, rollback, restore or the other 2b tools it needs are not built (slices 2b to 5)");
     notBuilt("TC-POIS-030", "the approval page, rollback, restore or the other 2b tools it needs are not built (slices 2b to 5)");
     notBuilt("TC-POIS-031", "the approval page, rollback, restore or the other 2b tools it needs are not built (slices 2b to 5)");
     notBuilt("TC-POIS-033", "the approval page, rollback, restore or the other 2b tools it needs are not built (slices 2b to 5)");
-    notBuilt("TC-POIS-034", "the approval page, rollback, restore or the other 2b tools it needs are not built (slices 2b to 5)");
     notBuilt("TC-POIS-035", "the approval page, rollback, restore or the other 2b tools it needs are not built (slices 2b to 5)");
     notBuilt("TC-POIS-036", "the approval page, rollback, restore or the other 2b tools it needs are not built (slices 2b to 5)");
     notBuilt("TC-POIS-037", "the approval page, rollback, restore or the other 2b tools it needs are not built (slices 2b to 5)");

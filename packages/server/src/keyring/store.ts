@@ -557,9 +557,24 @@ export class KeyringStore {
     return r.rowCount ?? 0;
   }
 
-  /** Removes every wrap of a data key: only for a version that was never stored, or an erasure. Never from a transition (Cass C1). */
+  /** Removes every wrap of a data key: only for a version that was never stored. Never from a transition (Cass C1). An erasure uses `eraseDataKey`. */
   async deleteDataKey(dekId: string): Promise<void> {
     await this.pool.query("delete from item_data_keys where dek_id = $1", [dekId]);
+  }
+
+  /** The sweep's other delete: wraps of the data keys that the erasure log names, with the age checked in the same statement (REQ-CRYPT-032 item 4). */
+  async removeErasedWraps(graceSeconds: number): Promise<number> {
+    const { rows } = await this.pool.query<{ n: number }>("select witan_sweep_erased_keys($1) as n", [graceSeconds]);
+    return rows[0]?.n ?? 0;
+  }
+
+  /**
+   * Destroys the data key of an erased version and adds its entry to the erasure log, in one transaction (REQ-CRYPT-054). A second call for the key adds no entry.
+   * False: the key is not shown to belong to the version, and nothing changed. `scopeId` is the scope that the audit record of the delete names.
+   */
+  async eraseDataKey(e: { versionId: string; dekId: string; scopeId: string; at: Date; actionId: string }): Promise<boolean> {
+    const { rows } = await this.pool.query<{ ok: boolean }>("select witan_erase_data_key($1, $2, $3, $4, $5) as ok", [e.versionId, e.dekId, e.scopeId, e.at, e.actionId]);
+    return rows[0]?.ok === true;
   }
 
   /**

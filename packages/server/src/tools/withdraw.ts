@@ -8,11 +8,11 @@
 // As in `brain_propose`, the result is built on the request's transaction, which then ends with the read audit record; the change runs on its own connection (`withdrawVersion`), which
 // checks everything again against the locked row.
 //
-// A version whose content does not open can be taken back too (REQ-WRT-029 item 2), or it could still be published once its content is repaired. The answer
+// A version whose content or key wrap does not open can be taken back too (REQ-WRT-029 item 2, REQ-CRYPT-032 item 2), or it could still be published once its content is repaired. The answer
 // is `NOT_FOUND` all the same, as every tool gives for it.
 import { failureClass } from "../authz/context.js";
 import { checkPrivateWrite, checkVersion } from "../authz/pep.js";
-import { IntegrityFailure, openVersions } from "../items/sealing.js";
+import { openVersions } from "../items/sealing.js";
 import { loadSealedRows, loadVersionLinks, loadVersionMeta } from "../items/store.js";
 import { withdrawVersion } from "../items/withdraw.js";
 import type { TokenContext } from "../oauth/tokens.js";
@@ -87,7 +87,6 @@ export async function brainWithdraw(d: ToolDeps, token: TokenContext, args: unkn
     // Decided, withdrawn or proposed again since the checks above.
     return r.why === "hidden" ? NOT_FOUND : INVALID_STATE;
   } catch (e) {
-    if (!item && e instanceof IntegrityFailure) return NOT_FOUND; // its own key wrap is damaged too: nothing changed
     d.log?.(`brain_withdraw unavailable: ${failureClass(e)}`);
     return UNAVAILABLE;
   }

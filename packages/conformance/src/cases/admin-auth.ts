@@ -319,6 +319,7 @@ export function adminAuthCases(w: World): void {
       }
     }, 900_000);
 
+    notBuilt("TC-AUTH-051 (e)", "personal-data erasure is not built (REQ-CRYPT-053, slice 5); the run applies to a server that offers it");
     it("TC-AUTH-051 (d) with the key service not serving, removing an admin role and disabling an account are refused and change nothing", async () => {
       const erin = await scratchAdmin("e51d");
       const bobHandle = await w.handle("bob");
@@ -1155,6 +1156,11 @@ export function adminAuthCases(w: World): void {
       const m = await S.mark();
       expect(outcomeOf((await adm.setAccess(d, ref, {}, { approve: true })).out), "dave approves newbie with no choice in the form").toBe("ok");
       expect((await a.sql("item", `select effect from agent_grants where client_id = ${quote(w.client("newbie").clientId)} and 'delete' = any(actions)`)).trim(), "the deny is still stored").toBe("deny");
+      // The refused deletion of PA.
+      w.forget();
+      const refused = await w.call("alice", "newbie", "brain_delete", { item_id: w.id("PA") });
+      expect(w.code(refused), "brain_delete of PA in ctx(alice, newbie)").toBe("not_found");
+      expect((await a.inspect(w.items["PA"]!.versionId)).fields["status"], "PA is unchanged").toBe("private");
       expect((await agentRecords(m)).filter((r) => r.action === "agent.grant" && String(r.attrs["actions"]).includes("delete")), "export holds no agent.grant record for delete on private").toEqual([]);
       await resetEntry("newbie");
       await withServerStopped(storeGrant("newbie", "private", "delete", "deny"));
@@ -1171,8 +1177,6 @@ export function adminAuthCases(w: World): void {
       expect(grantRecs.filter((r) => String(r.attrs["actions"]).includes("delete")).length, "no record of a grant stored neither before nor after").toBe(2);
       await resetEntry("newbie");
     }, 1_200_000);
-
-    notBuilt("TC-AUTH-054 (i7) the delete tool", "brain_delete is not built (REQ-TOOL-001, slice 2b): the refused deletion of PA in ctx(alice, newbie) cannot be run; the stored deny is checked in storage and by the records");
 
     it("TC-AUTH-054 (i8a) the preset never replaces a stored deny (storage access)", async () => {
       await withServerStopped(storeGrant("newbie", "org", "read", "deny"));

@@ -97,7 +97,7 @@ describe("200 searches at once on one server", () => {
   afterAll(async () => {
     await e.stop();
   });
-  const LIMITS = { callsPerMinute: 1000, callsPerDay: 1000, writesPerMinute: 1000, writesPerDay: 1000, rejectsPerHour: 1000 };
+  const LIMITS = { callsPerMinute: 1000, callsPerDay: 1000, writesPerMinute: 1000, writesPerDay: 1000, rejectsPerHour: 1000, deletesPerHour: 1000 };
 
   it("answers every search, and a write and a read that arrive in between do not wait for them", async () => {
     await e.put({ scope: e.w.scopes.org, kind: "org", writer: e.w.carol, title: "Handbook", content: "Use the paper forms" });

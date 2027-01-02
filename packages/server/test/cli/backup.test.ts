@@ -58,6 +58,7 @@ describe("witan backup and witan load", () => {
     shared = await seedVersion(env, { orgId: w.orgId, scopeId: w.scopes.fin, scopeKind: "group", status: "published", writer: w.alice, versionNumber: 1, body });
     await k.db.pool.query("select readlog.ensure_partitions()");
     await k.db.pool.query("insert into readlog.entries (person_handle, version_id, recorded_scope_id) values ($1, 'readlog-canary', $2)", [w.bob, w.scopes.fin]);
+    await k.db.pool.query("insert into erased_sources (version_id, source_version_id, recorded_scope_id, kind) values ('iv_deleted_canary', 'iv_source', $1, 'observed')", [w.scopes.fin]);
     await k.db.pool.query("insert into search.entries (version_id, tsv, embedding) values ($1, to_tsvector('searchcanary'), '[1,2,3]')", [note.id]);
     // Two records of the read audit: one of now, and one long past its 90 days, as in an old backup.
     for (const clock of [k.clock, { now: () => new Date("2020-01-01T00:00:00Z") }]) {
@@ -397,7 +398,7 @@ describe("witan backup and witan load", () => {
           expect(dump.includes(s), `${kind} opened`).toBe(false);
           expect(sql.includes(typeof s === "string" ? s : s.toString("hex")), `${kind} as SQL`).toBe(false);
         }
-        expect(sql).not.toMatch(/searchcanary|readlog-canary/);
+        expect(sql).not.toMatch(/searchcanary|readlog-canary|iv_deleted_canary/);
         expect(sql).not.toMatch(/COPY (readlog|search)\.|CREATE TABLE readlog\./);
       }
     });

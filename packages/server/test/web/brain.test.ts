@@ -726,6 +726,12 @@ describe("the Brain pages", () => {
       await pool().query("insert into version_events (version_id, event, actor_handle, at) values ($1, 'supersede', $2, '2026-12-03T10:00:00Z')", [id, w().carol]);
     };
     const SIGNS = /older|replaced/i;
+    /** The row of a shared note as its delete will leave it; no tool does that yet. */
+    const tombstone = (id: string) =>
+      pool().query(
+        "update item_versions set status = 'erased', body = null, dek_id = null, trust_level = null, agent_written = null, agent_client_id = null, agent_level = null, agent_name = null, version_number = null, approver_handle = null, supersedes = null, erased_at = now(), erase_action_id = 'act_x' where id = $1",
+        [id],
+      );
 
     it("opens for whoever may read it, says that it is an older version and leads to the next one, and back; neither title is shown or recorded", async () => {
       const old = await shared(w().scopes.fin, "First text");
@@ -810,13 +816,16 @@ describe("the Brain pages", () => {
       await same("withheld");
       await unmember(w().alice, "G-fin");
       try {
-        for (const status of ["withheld", "superseded", "published"]) {
+        for (const status of ["superseded", "published", "withheld"]) {
           await pool().query("update item_versions set status = $2, superseded_at = case when $2 = 'superseded' then now() end where id = $1", [old, status]);
           await same(`left, ${status}`);
         }
+        await tombstone(old);
+        await same("left, erased");
       } finally {
         await member(w().alice, "G-fin");
       }
+      await same("erased");
     });
 
     it("is in no list, no search and no number, and is marked where another note is based on it (TC-LEAK-105)", async () => {
@@ -865,6 +874,82 @@ describe("the Brain pages", () => {
       } finally {
         await member(w().alice, "G-fin");
       }
+    });
+  });
+
+  // REQ-ERA-004, REQ-WRT-060, TC-LEAK-105: a tombstone and a hidden note read as a note that never was. A person erases only notes of their own that are not shared
+  // (`brain_delete`), and no tool hides one yet, so that state is set here.
+  describe("a note that was taken away", () => {
+    it.each(["erased by its writer", "withheld"] as const)("%s: every page that showed it, or linked to it, is the page without it", async (how) => {
+      const erased = how === "erased by its writer";
+      const put = async (title: string, o: { status?: "superseded" | "pending"; supersedes?: string } = {}) => {
+        const shares = !erased && o.status !== "pending";
+        return younger(await a.e.put({ scope: shares ? w().scopes.fin : w().scopes.priv.alice, kind: shares ? "group" : "private", status: o.status ?? (shares ? "published" : "private"), writer: w().alice, title, content: `${title} text`, ...(o.supersedes ? { supersedes: o.supersedes } : {}), ...(o.status === "pending" ? { target: { id: w().scopes.fin, kind: "group" as const } } : {}) }));
+      };
+      // `next` replaced a draft or a version that goes, `plain` never had one; `user` is based on the note that goes, and that one on `base`.
+      const old = await put("Zebra old", { status: "superseded" });
+      const next = await put("Next", { supersedes: old });
+      const plain = await put("Next");
+      const base = await shared(w().scopes.fin, "Base");
+      const user = await put("User");
+      const pages: Record<string, () => Promise<string>> = {
+        home: async () => (await get(alice, "/brain")).body,
+        mine: async () => (await get(alice, "/brain/mine")).body,
+        place: async () => (await get(alice, place(w().scopes.fin))).body,
+        wrote: async () => (await get(alice, "/brain/wrote")).body,
+        "wrote in one place": async () => (await get(alice, `/brain/wrote/${w().scopes.fin}`)).body,
+        search: async () => (await search(alice, { q: "zebra next" })).body,
+        "what is based on it": async () => (await get(alice, note(user))).body,
+        "what it is based on": async () => (await get(alice, note(base))).body,
+        "the rest of Based on": async () => (await get(alice, `${note(user)}/based`)).body,
+        "the rest of Used in": async () => (await get(alice, `${note(base)}/used`)).body,
+      };
+      const all = async () => {
+        const out: Record<string, string> = {};
+        for (const [name, open] of Object.entries(pages)) {
+          await later(1); // within the allowance of REQ-BRAIN-008
+          out[name] = await open();
+        }
+        return out;
+      };
+      const without = await all();
+
+      const gone = await put("Zebra note");
+      const asked = await put("Zebra asked", { status: "pending", supersedes: base });
+      if (erased) await a.e.cite(user, [gone]);
+      else await a.e.cite(user, [gone, old]);
+      await a.e.cite(gone, [base]);
+      const before = await all();
+      const shown = ["home", "search", "what is based on it", "what it is based on", ...(erased ? ["mine"] : ["place", "wrote", "wrote in one place"])];
+      for (const name of shown) expect(text(before[name] as string), name).not.toBe(text(without[name] as string));
+      expect((await get(alice, note(next))).body).toContain(note(old));
+      expect((await get(alice, note(gone))).statusCode).toBe(200);
+
+      const taken = [old, gone, asked];
+      for (const id of erased ? taken : [asked]) expect((await a.e.call("brain_delete", { item_id: id }, { person: w().alice })).isError, id).toBe(false);
+      if (!erased) await pool().query("update item_versions set status = 'withheld' where id = any($1::text[])", [[old, gone]]);
+      await pool().query("delete from readlog.entries");
+
+      const after = await all();
+      for (const name of Object.keys(pages)) {
+        expect(text(after[name] as string), name).toBe(text(without[name] as string));
+        for (const id of taken) expect(after[name], name).not.toContain(id);
+      }
+      // The page of its successor is that of a note that never had one before it, its history too.
+      const norm = (body: string, id: string) => text(body).replaceAll(id, "ID").replace(/\d+ December/g, "DAY");
+      const page = (await get(alice, note(next))).body;
+      expect(norm(page, next)).toBe(norm((await get(alice, note(plain))).body, plain));
+      expect(page).not.toContain(old);
+      // And its own address is that of a note that does not exist, for its writer, who saw it a moment ago, and for a colleague.
+      const carol = await a.browserFor(w().carol);
+      for (const b of [alice, carol]) {
+        const none = await get(b, note("iv_00000000000000000000000000"));
+        for (const url of taken.flatMap((id) => [note(id), `${note(id)}/based`, `${note(id)}/used`])) {
+          const res = await get(b, url);
+          expect([res.statusCode, text(res.body)], url).toEqual([404, text(none.body)]);
+        }
+      }
+      for (const x of await logged()) for (const id of taken) expect(x).not.toContain(id);
     });
   });
 

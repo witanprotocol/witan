@@ -25,7 +25,7 @@ export interface LimitsDeps {
 }
 
 /** The tool call limits of the test build: out of the way of every case but the one that lowers them (TC-LEAK-079). */
-export const testToolLimits = (): ToolLimits => ({ callsPerMinute: 1_000_000, callsPerDay: 1_000_000, writesPerMinute: 1_000_000, writesPerDay: 1_000_000, rejectsPerHour: 1_000_000 });
+export const testToolLimits = (): ToolLimits => ({ callsPerMinute: 1_000_000, callsPerDay: 1_000_000, writesPerMinute: 1_000_000, writesPerDay: 1_000_000, rejectsPerHour: 1_000_000, deletesPerHour: 1_000_000 });
 
 /** The answer. `N` is 1: a wait applies from the first failure on one account (the schedule's first entry). The factor counter shares the schedule. */
 export function limitsOf(d: LimitsDeps) {
@@ -72,12 +72,13 @@ export function limitsOf(d: LimitsDeps) {
 
 export function registerLimits(app: FastifyInstance, d: LimitsDeps): void {
   app.get("/__test/limits", async () => limitsOf(d));
-  // `{"callsPerMinute": n}` lowers the limit on every call of one person through one agent; `{}` puts the test build's own values back.
+  // `{"callsPerMinute": n}` lowers the limit on every call of one person through one agent, `{"deletesPerHour": n}` the one on its calls of `brain_delete`; a
+  // limit that is not named gets the test build's own value back, so `{}` puts all of them back.
   app.post("/__test/tool-limits", async (req, reply) => {
     const body = (req.body ?? {}) as Record<string, unknown>;
-    const n = body["callsPerMinute"];
-    if (!d.toolLimits || Object.keys(body).some((k) => k !== "callsPerMinute") || (n !== undefined && !(Number.isInteger(n) && (n as number) > 0))) return reply.code(400).send({ error: "bad_request" });
-    Object.assign(d.toolLimits, testToolLimits(), n === undefined ? {} : { callsPerMinute: n });
+    const known = (k: string, n: unknown): boolean => (k === "callsPerMinute" || k === "deletesPerHour") && Number.isInteger(n) && (n as number) > 0;
+    if (!d.toolLimits || !Object.entries(body).every(([k, n]) => known(k, n))) return reply.code(400).send({ error: "bad_request" });
+    Object.assign(d.toolLimits, testToolLimits(), body);
     return reply.code(204).send();
   });
 }

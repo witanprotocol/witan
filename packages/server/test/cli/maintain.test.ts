@@ -60,6 +60,7 @@ const KEYRING_LEFT: Record<string, string> = {
   shared_epochs: "versions and counts",
   key_log: "deletes no row; key IDs and times",
   credential_entries_ready: "a marker",
+  erasure_log: "the list of deletes: IDs, handles and times, kept for the life of the deployment; it deletes no row",
   sealed_directory_marker: "a marker",
   pgmigrations_keyring: "names of migrations",
 };
@@ -112,15 +113,24 @@ describe.each([
     await ring.query("delete from read_audit_period_keys");
     await db.pool.query("insert into read_audit (record_id, person_handle, day, key_id, sealed) values ('ra_' || repeat('a', 26), repeat('p', 26), '2026-01-05', 'rk_' || repeat('a', 26), 'READMARK')");
     await db.pool.query("delete from read_audit");
+    // Which note was built on which (IDs only), with the copy that is kept for a day after a delete.
+    await db.pool.query(
+      `begin;
+       set local session_replication_role = replica; -- no note is needed for the rows
+       insert into version_sources (version_id, source_version_id, recorded_scope_id, kind) values ('iv_built', 'SOURCEMARK', 'sc', 'observed');
+       insert into erased_sources (version_id, source_version_id, recorded_scope_id, kind) values ('iv_built', 'COPYMARK', 'sc', 'observed');
+       commit`,
+    );
+    for (const t of ["version_sources", "erased_sources"]) await db.pool.query(`delete from ${t}`);
     expect(await filesWith("KEYMARK5")).not.toEqual([]);
-    for (const there of ["WEEKMARK", "READMARK"]) expect(await filesWith(there), there).not.toEqual([]);
+    for (const there of ["WEEKMARK", "READMARK", "SOURCEMARK", "COPYMARK"]) expect(await filesWith(there), there).not.toEqual([]);
     expect(await filesWith("wordmark")).not.toEqual([]);
     expect(await filesWith("KEYMARK5", "pg_wal")).not.toEqual([]);
 
     const r = await maintain(db.cfg);
     expect(r.text).toMatch(/done: no key, note text or search word that was deleted before \d{4}-\S+Z is left/);
     expect(r.code).toBe(0);
-    for (const gone of ["KEYMARK5", "KEYMARK1", "wordmark", "toastmark", "WEEKMARK", "READMARK"]) expect(await filesWith(gone), gone).toEqual([]);
+    for (const gone of ["KEYMARK5", "KEYMARK1", "wordmark", "toastmark", "WEEKMARK", "READMARK", "SOURCEMARK", "COPYMARK"]) expect(await filesWith(gone), gone).toEqual([]);
     expect(await filesWith("KEYMARK5", "pg_wal"), "the few old WAL files of a small database are written over").toEqual([]);
     expect(await filesWith("stayword")).not.toEqual([]);
     expect((await ring.query("select dek_id from item_data_keys")).rows).toEqual([{ dek_id: "dk_3" }]);
@@ -368,7 +378,7 @@ describe("witan maintain", () => {
       expect(r.code).toBe(1);
       expect(r.text).toMatch(/record_floors: PostgreSQL stopped the rewrite \(db_XX001\)/);
       expect(r.text).not.toContain("secretvalue");
-      expect(r.text).toContain("item store: 2 tables and the planner statistics written again");
+      expect(r.text).toContain("item store: 4 tables and the planner statistics written again");
       expect(await node("signing_keys")).not.toBe(signingKeys);
     });
   });

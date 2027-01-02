@@ -9,8 +9,9 @@ import type { Pool, PoolClient } from "pg";
 import type { Clock } from "../clock.js";
 import type { KeyService } from "../crypto/key-service.js";
 import { makeIntegrityReporter } from "../items/integrity.js";
+import { retryOnDeadlock } from "../items/reject.js";
 import { openForIndex, type IndexOpen } from "../items/sealing.js";
-import { loadSealedRows, scanSealedRows } from "../items/store.js";
+import { loadSealedRows, scanSealedRows, type SealedRow } from "../items/store.js";
 import type { KeyringStore } from "../keyring/store.js";
 import type { Embedder } from "./embedder.js";
 
@@ -159,6 +160,20 @@ export function createProjection(d: ProjectionDeps): Projection {
 
   const count = async (db: Db, sql: string): Promise<number> => Number(((await db.query<{ n: number }>(sql)).rows[0] as { n: number }).n);
 
+  /**
+   * Opens a version for the index, or null when it is no longer one to index. A missing data key is a failure only when the row still names it (REQ-CRYPT-032
+   * item 3): a delete ends the row before it destroys the key, and a transition moves the row before it removes the old wrap.
+   */
+  async function open(row: SealedRow): Promise<IndexOpen | null> {
+    let r = await openForIndex(row, { keys: d.keys, ring: d.ring });
+    for (let again = 0; again < 2 && !r.ok && r.reason === "missing_data_key"; again++) {
+      const now = (await loadSealedRows(d.indexer, [row.id]))[0];
+      if (!now || !["private", "pending", "published"].includes(now.status)) return null;
+      r = await openForIndex(now, { keys: d.keys, ring: d.ring });
+    }
+    return r;
+  }
+
   /** When the index on record as ready for this model was built (it tells one build from the next), or null. */
   const builtAt = async (): Promise<string | null> =>
     (await d.indexer.query<{ t: string }>("select built_at::text as t from search.state where model_id = $1", [projectionId(d.embedder.modelId)])).rows[0]?.t ?? null;
@@ -221,7 +236,8 @@ export function createProjection(d: ProjectionDeps): Projection {
       if (rows.length === 0) break;
       after = (rows[rows.length - 1] as { id: string }).id;
       for (const row of await loadSealedRows(d.indexer, rows.map((r) => r.id))) {
-        const r = await openForIndex(row, { keys: d.keys, ring: d.ring });
+        const r = await open(row);
+        if (r === null) continue;
         if (r.ok) return false; // the rebuild reports the others
         failed.push(r);
       }
@@ -257,8 +273,9 @@ export function createProjection(d: ProjectionDeps): Projection {
         after = (rows[rows.length - 1] as { id: string }).id;
         const ok: Array<{ id: string; text: string }> = [];
         for (const row of rows) {
+          const r = await open(row);
+          if (r === null) continue;
           scanned++;
-          const r = await openForIndex(row, { keys: d.keys, ring: d.ring });
           if (r.ok) ok.push({ id: row.id, text: r.text.text });
           else {
             unopened.push(row.id);
@@ -270,15 +287,16 @@ export function createProjection(d: ProjectionDeps): Projection {
           const vectors = await d.embedder.embed(ok.map((o) => o.text));
           if (vectors.length !== ok.length) throw new Error("the embedder returned a different number of vectors");
           const params = ok.map((o) => tsvParams(o.text));
-          await d.indexer.query(
-            `insert into search.entries (version_id, tsv, embedding)
-             select id, ${tsvSql("w", "t", "f")}, v::vector from unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::text[]) as x(id, w, t, f, v)
-             on conflict (version_id) do nothing`,
-            [ok.map((o) => o.id), params.map((p) => p[0]), params.map((p) => p[1]), params.map((p) => p[2]), vectors.map(vectorLiteral)],
+          // Only what is still to be indexed: a version that was deleted or replaced while its batch was embedded is left out (migration 0090).
+          await retryOnDeadlock(() =>
+            d.indexer.query(
+              `select search.add_entries($1::text[], (select array_agg(${tsvSql("x.w", "x.t", "x.f")} order by x.n) from unnest($2::text[], $3::text[], $4::text[]) with ordinality as x(w, t, f, n)), $5::text[])`,
+              [ok.map((o) => o.id), params.map((p) => p[0]), params.map((p) => p[1]), params.map((p) => p[2]), vectors.map(vectorLiteral)],
+            ),
           );
         }
       }
-      // A version that was replaced while its batch was embedded had no row yet to delete, and has one now: it goes. The three counts are read in one statement, so
+      // A row for a version that is not to be indexed goes, whatever wrote it. The three counts are read in one statement, so
       // a replacement between them cannot make them differ, and a version that did not open counts only while it is still one to index.
       await d.indexer.query(`delete from search.entries e where not exists (select 1 from item_versions v where v.id = e.version_id and ${LIVE})`);
       const { indexed, reported, expected } = (

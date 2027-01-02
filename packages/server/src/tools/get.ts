@@ -13,7 +13,7 @@ import { openVersions } from "../items/sealing.js";
 import type { TokenContext } from "../oauth/tokens.js";
 import { INVALID_INPUT, NOT_FOUND, UNAVAILABLE, success, type ToolOutcome } from "./result.js";
 import { validInput } from "./schemas.js";
-import { establish, renderItems, reporterOf, rowsOf, unchangedOf, withNames, type ToolDeps } from "./shared.js";
+import { establish, overtaken, renderItems, reporterOf, rowsOf, unchangedOf, withNames, type ToolDeps } from "./shared.js";
 import { WIRE_STATUSES } from "./wire.js";
 
 /** A keyring call that failed. Only the class matters: `brainGet`, `brainWithdraw` and `brainReject` answer `unavailable` for it. */
@@ -49,7 +49,7 @@ function unavailable(d: ToolDeps, stage: "before_permit" | "key_service" | "keyr
   return UNAVAILABLE;
 }
 
-export async function brainGet(d: ToolDeps, token: TokenContext, args: unknown): Promise<ToolOutcome> {
+export async function brainGet(d: ToolDeps, token: TokenContext, args: unknown, again = false): Promise<ToolOutcome> {
   if (!validInput("brain_get", args)) return INVALID_INPUT;
   const id = (args as { item_id: string }).item_id;
 
@@ -80,6 +80,10 @@ export async function brainGet(d: ToolDeps, token: TokenContext, args: unknown):
     try {
       await record(ctx.client, ctx.person, [{ versionId: id, recordedScopeId: recordedScope(ref, ctx.person) }]);
     } catch (e) {
+      if (overtaken(e) && !again) {
+        await ctx.abort().catch(() => undefined);
+        return await brainGet(d, token, args, true);
+      }
       return unavailable(d, "read_log", e);
     }
     try {

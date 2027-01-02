@@ -82,6 +82,7 @@ The server MUST NOT return `invalid_state`, or any other error or message that d
 3. The answer to a limited call MUST carry no item data and no JSON-RPC result, and MUST be the same whatever the call names, apart from `Retry-After` and other timing values. The `Retry-After` value MUST depend only on the inputs item 1 allows. For a limit on calls in progress, `Retry-After` MUST NOT depend on how many calls of others are in progress.
 4. The server MUST document its limits, including that a refused call does not count against them. An admin MAY change them.
 5. A server MAY let a call wait for its turn. The wait MUST have an upper bound, which the server documents, and a call that gets no turn within it MUST be answered with `unavailable`. After the wait, and before it reads any item for the call, the server MUST check again that the session is not revoked, that the human is enabled and that the agent is not blocked, and MUST decide what they may read from the facts at that time. If that check fails, REQ-TOOL-013 applies.
+6. Deletes. Because an erase cannot be undone, the server MUST keep a limit of its own on `brain_delete`, besides its other limits: by default at most 10 calls an hour for one human through one agent, and at most 20 calls an hour for one human through all agents together. It counts calls, as item 1 states, so a call that returns only a confirmation link counts too, and a call that erases earlier drafts as well (`REQ-TOOL-901`) counts once. The approval page and the admin page are not bound by it.
 
 ### Error codes
 
@@ -222,7 +223,7 @@ Proposes one of the caller's `private` versions to a group or org scope (T14). T
 
 Input: `item_id`, `target_scope_id` (both required). Output: `{ "item": WireItem }`, the version now `pending`.
 
-**REQ-TOOL-111.** The caller MUST be the writer of the version and the call MUST pass `REQ-TOOL-012` (else `not_found`); `target_scope_id` MUST meet `REQ-TOOL-102` (else `not_found`); the version MUST be `private` (else `invalid_state`). For a version whose predecessor is in a group or org scope, `target_scope_id` MUST be that scope (`REQ-WRT-030`, else `invalid_input`, checked after step 2 of `REQ-TOOL-007`). When the version corrects a version of the target scope that is `superseded`, and both the person and the agent may read that version, the server MUST refuse with `invalid_state`. When either may not read it, the answer MUST be the same as if it were still `published`. The server MUST apply `REQ-WRT-035`.
+**REQ-TOOL-111.** The caller MUST be the writer of the version and the call MUST pass `REQ-TOOL-012` (else `not_found`); `target_scope_id` MUST meet `REQ-TOOL-102` (else `not_found`); the version MUST be `private` (else `invalid_state`). For a version whose predecessor is in a group or org scope, `target_scope_id` MUST be that scope (`REQ-WRT-030`, else `invalid_input`, checked after step 2 of `REQ-TOOL-007`). When that predecessor is `superseded`, `withheld` or `erased`, and both the person and the agent may read the scope it is in, the call MUST fail with `invalid_state`, checked last, and the version stays `private`; the answer MUST be the same for these three states. Its message SHOULD say that the item it corrects has been replaced or removed since, and that the newest version, if there is one, is the one to correct. When either may not read that scope, the server MUST NOT refuse for this reason and MUST NOT give a sign of it (REQ-AUTHZ-033). The server MUST apply `REQ-WRT-035`.
 
 **REQ-TOOL-112.** The returned item MUST have the same `id` as `item_id`, status `pending`, and a `target_scope`.
 
@@ -795,7 +796,7 @@ Lists `pending` versions the caller wrote (`relation: "writer"`) or whose target
 
 Input: `relation`, `scope_id`, `limit`, `cursor` (optional). Output: `{ "items": [{ "item", "relation" }], "next_cursor"? }`.
 
-**REQ-TOOL-501.** The server MUST list exactly the `pending` versions that are visible to the caller in the requested relation. A `scope_id` the caller cannot see MUST give the same empty result as a scope with no pending items.
+**REQ-TOOL-501.** The server MUST list exactly the `pending` versions that are visible to the caller in the requested relation. A `scope_id` the caller cannot see MUST give the same empty result as a scope with no pending items. A visible version that cannot be shown, for example because its content fails to open, MAY be left out. A page MAY then be short, or empty with a `next_cursor`; a client goes on until there is no `next_cursor`.
 
 **REQ-TOOL-502.** A version the caller both wrote and stewards MUST be listed once, with `relation: "writer"`.
 
@@ -1077,7 +1078,7 @@ Errors: `invalid_input`, `not_found`, `invalid_state`, `unavailable`.
 
 ### brain_supersede
 
-Writes a corrected version of an existing one. A correction of a `published` version is `pending`, proposed to the predecessor's scope (T2), and the predecessor stays as it is until the correction is published. A correction of one of the caller's `private` versions is `private` (T1), and the private predecessor becomes `superseded` (T6). A correction that was rejected or withdrawn cannot be corrected itself: its writer proposes it again or supersedes the shared version anew. See `REQ-WRT-030` to `REQ-WRT-033`.
+Writes a corrected version of an existing one. A correction of a `published` version is `pending`, proposed to the predecessor's scope (T2), and the predecessor stays as it is until the correction is published. A correction of one of the caller's `private` versions is `private` (T1), and the private predecessor becomes `superseded` (T6). A correction that was rejected or withdrawn cannot be corrected itself: its writer proposes it again or, when the shared version has been replaced since, supersedes the newest version. See `REQ-WRT-030` to `REQ-WRT-033`.
 
 Input: `item_id`, `title`, `content` (required); `label`, `sources` (optional). There is no target scope argument (`REQ-WRT-030`). Output: `{ "item": WireItem, "predecessor_id" }`.
 
@@ -1207,13 +1208,18 @@ Errors: `invalid_input`, `not_found`, `invalid_state`, `unavailable`.
 
 ### brain_delete
 
-Deletes an item version. The writer's own versions in their private scope (`private`, `pending`, or a superseded private draft) are erased at once (T7). A `published` version, or a `superseded` version in a group or org scope, is erased only after a steward of its scope confirms on the approval page (T8). Deleting never restores an earlier version (`REQ-ERA-012`). Erasure semantics are in `spec/erasure.md`.
+Deletes an item version. The writer's own versions in their private scope (`private`, `pending`, or a superseded private draft) are erased at once (T7), together with the earlier private drafts that they replaced. A `published` version, or a `superseded` version in a group or org scope, is erased only after a steward of its scope confirms on the approval page (T8). Deleting never restores an earlier version (`REQ-ERA-012`). Erasure semantics are in `spec/erasure.md`.
 
-Input: `item_id`, `reason` (optional). Output: `{ "item_id", "outcome": "erased" | "confirmation_required", "confirmation_url"?, "expires_at"?, "message"? }`.
+Input: `item_id`, `reason` (optional). Output: `{ "item_id", "outcome": "erased" | "confirmation_required", "earlier_drafts_erased"?, "shared_version_remains"?, "confirmation_url"?, "expires_at"?, "message"? }`.
 
-**REQ-TOOL-901.** For a version in the caller's private scope (`private`, `pending`, or `superseded`), only its writer may delete it, and the call MUST pass `REQ-TOOL-012` (else `not_found`); the server MUST erase it before returning `outcome: "erased"` (T7). Erasing it MUST NOT withhold any other version (`REQ-ERA-011`).
+**REQ-TOOL-901.** For a version in the caller's private scope (`private`, `pending`, or `superseded`), only its writer may delete it, and the call MUST pass `REQ-TOOL-012` (else `not_found`); the server MUST erase it before returning `outcome: "erased"` (T7). The server MUST erase in the same operation the earlier drafts of that version, and MUST return their number: starting at the named version, each version reached by following `supersedes` that the caller wrote and that is in the caller's private scope. It MUST stop at the first version that is in a group or org scope, whatever its status, or that is `erased`, and MUST NOT erase that version or any version behind it. It MUST NOT erase a later version, or another version that corrects the same predecessor. Where it stops at a version in a group or org scope that the caller may read, the result says that a shared version remains, without naming it. Erasing these versions MUST NOT withhold any other version (`REQ-ERA-011`). In particular:
 
-**REQ-TOOL-902.** (REQ-SEC-040.) For a `published` version, or a `superseded` version in a group or org scope, only a steward of its scope may request deletion, and the call MUST pass `REQ-TOOL-012` (else `not_found`). The server MUST NOT erase it on the tool call; it MUST return `outcome: "confirmation_required"` with a confirmation link that meets `REQ-WRT-025` to `REQ-WRT-028`. The page rules `REQ-WRT-020` to `REQ-WRT-023` apply to the delete confirmation, including the fresh sign-in.
+1. An erased draft does not hide a draft behind it, because the drafts before it were erased with it. Whether a shared version has a later one is decided differently (`REQ-ERA-003`, `REQ-WRT-061`).
+2. The server MUST check, on the state that each version has in the transaction that erases them, that the caller wrote it and that it is in the caller's private scope. When an approval has published the named version at the same moment, the server MUST erase nothing, its earlier drafts included.
+3. The number is `earlier_drafts_erased`, which is present with every `outcome: "erased"`, also when it is 0. `shared_version_remains` is `true` when the walk stopped at a version in a group or org scope and both the person and the agent may read it now. In every other case the server MUST leave the field out, and MUST NOT return it as `false`, also when such a version exists that the caller may not read.
+4. All versions of one call share one action ID, and the erasure log holds an entry for each (REQ-CRYPT-054). If the data key of any of them cannot be destroyed now, the server MUST return `unavailable` and complete all of them under `spec/audit-log.md` REQ-AUD-020 item 5.
+
+**REQ-TOOL-902.** (REQ-SEC-040.) For a `published` version, or a `superseded` version in a group or org scope, only a steward of its scope may request deletion, and the call MUST pass `REQ-TOOL-012` (else `not_found`). The server MUST NOT erase it on the tool call; it MUST return `outcome: "confirmation_required"` with a confirmation link that meets `REQ-WRT-025` to `REQ-WRT-028`. `REQ-WRT-020` applies to the delete confirmation, including the fresh sign-in. The page MUST show the version as `REQ-WRT-021` says and name the agent that asked for the link. Where `REQ-WRT-021` asks for the sentence on who asks and for which target scope, this page MUST say in its place that the person is asked to delete this version, from which scope, and which agent asked for the link. It offers a way out that changes nothing instead of reject. The checks of REQ-SEC-030 and `REQ-WRT-021` on the writer and on the agent the version was written through MUST NOT stop a delete. At the confirm the server MUST check, in one atomic step with the erase, that the person is a steward of the version's scope now, that the link is theirs, unused and not expired, that the agent that asked for it still has the grants that `brain_delete` of this version needs (REQ-AUTHZ-042; a `blocked` agent has none), and that the version has not left the state it had when the link was made. If a check fails, nothing changes and the page is the one for a random link. The server MUST make the same checks when the page is opened, except the one on the fresh sign-in. The paragraph of `REQ-WRT-021` on a successor of a version in the target scope does not apply to a delete, and the page need not show the cited sources. Only a confirm that erases the version uses the link: one that fails because the counted versions changed, because the fresh sign-in is missing, or because the server could not finish, does not.
 
 Request (writer deleting her own pending version):
 
@@ -1253,12 +1259,13 @@ Response:
     "content": [
       {
         "type": "text",
-        "text": "{\"item_id\":\"itm_g9nwp9d0p2ff2qx5msq20w8mas\",\"outcome\":\"erased\"}"
+        "text": "{\"item_id\":\"itm_g9nwp9d0p2ff2qx5msq20w8mas\",\"outcome\":\"erased\",\"earlier_drafts_erased\":0}"
       }
     ],
     "structuredContent": {
       "item_id": "itm_g9nwp9d0p2ff2qx5msq20w8mas",
-      "outcome": "erased"
+      "outcome": "erased",
+      "earlier_drafts_erased": 0
     },
     "isError": false,
     "_meta": {
@@ -1309,7 +1316,7 @@ Response:
     "content": [
       {
         "type": "text",
-        "text": "{\"item_id\":\"itm_7t0tk3v9kf56wmq5q5d7d1d4rb\",\"outcome\":\"confirmation_required\",\"confirmation_url\":\"https://brain.example.com/confirm/c_4a48bh275z1289wdrqr3762mx8\",\"expires_at\":\"2026-11-28T11:40:00Z\",\"message\":\"Not yet deleted. Open the link in your browser, sign in and confirm the deletion.\"}"
+        "text": "{\"item_id\":\"itm_7t0tk3v9kf56wmq5q5d7d1d4rb\",\"outcome\":\"confirmation_required\",\"confirmation_url\":\"https://brain.example.com/confirm/c_4a48bh275z1289wdrqr3762mx8\",\"expires_at\":\"2026-11-28T11:40:00Z\",\"message\":\"Nothing is deleted yet. The person must open this link and confirm. It works once, for 1 hour, and only for them.\"}"
       }
     ],
     "structuredContent": {
@@ -1317,7 +1324,7 @@ Response:
       "outcome": "confirmation_required",
       "confirmation_url": "https://brain.example.com/confirm/c_4a48bh275z1289wdrqr3762mx8",
       "expires_at": "2026-11-28T11:40:00Z",
-      "message": "Not yet deleted. Open the link in your browser, sign in and confirm the deletion."
+      "message": "Nothing is deleted yet. The person must open this link and confirm. It works once, for 1 hour, and only for them."
     },
     "isError": false,
     "_meta": {

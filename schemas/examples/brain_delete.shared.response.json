@@ -6,7 +6,7 @@
     "content": [
       {
         "type": "text",
-        "text": "{\"item_id\":\"itm_7t0tk3v9kf56wmq5q5d7d1d4rb\",\"outcome\":\"confirmation_required\",\"confirmation_url\":\"https://brain.example.com/confirm/c_4a48bh275z1289wdrqr3762mx8\",\"expires_at\":\"2026-11-28T11:40:00Z\",\"message\":\"Not yet deleted. Open the link in your browser, sign in and confirm the deletion.\"}"
+        "text": "{\"item_id\":\"itm_7t0tk3v9kf56wmq5q5d7d1d4rb\",\"outcome\":\"confirmation_required\",\"confirmation_url\":\"https://brain.example.com/confirm/c_4a48bh275z1289wdrqr3762mx8\",\"expires_at\":\"2026-11-28T11:40:00Z\",\"message\":\"Nothing is deleted yet. The person must open this link and confirm. It works once, for 1 hour, and only for them.\"}"
       }
     ],
     "structuredContent": {
@@ -14,7 +14,7 @@
       "outcome": "confirmation_required",
       "confirmation_url": "https://brain.example.com/confirm/c_4a48bh275z1289wdrqr3762mx8",
       "expires_at": "2026-11-28T11:40:00Z",
-      "message": "Not yet deleted. Open the link in your browser, sign in and confirm the deletion."
+      "message": "Nothing is deleted yet. The person must open this link and confirm. It works once, for 1 hour, and only for them."
     },
     "isError": false,
     "_meta": {

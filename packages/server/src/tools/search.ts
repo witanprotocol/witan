@@ -11,7 +11,7 @@ import { InvalidCursor, openCursor, sealCursor, type CursorBinding, type Positio
 import { search } from "../search/query.js";
 import { INVALID_INPUT, UNAVAILABLE, success, type ToolOutcome } from "./result.js";
 import { validInput } from "./schemas.js";
-import { establish, openItems, withNames, type ToolDeps } from "./shared.js";
+import { establish, openItems, overtaken, withNames, type ToolDeps } from "./shared.js";
 import type { WireItem } from "./wire.js";
 
 interface SearchArgs {
@@ -30,7 +30,7 @@ export async function brainSearch(d: ToolDeps, token: TokenContext, args: unknow
   }
 }
 
-async function searchInTurn(d: ToolDeps, token: TokenContext, args: unknown, turn: { end?: () => void }): Promise<ToolOutcome> {
+async function searchInTurn(d: ToolDeps, token: TokenContext, args: unknown, turn: { end?: () => void }, again = false): Promise<ToolOutcome> {
   if (!validInput("brain_search", args)) return INVALID_INPUT;
   const a = args as SearchArgs;
   const limit = a.limit ?? 10;
@@ -76,7 +76,14 @@ async function searchInTurn(d: ToolDeps, token: TokenContext, args: unknown, tur
       return UNAVAILABLE;
     }
     return success({ results, ...(next_cursor !== undefined ? { next_cursor } : {}) });
-  } catch {
+  } catch (e) {
+    if (overtaken(e) && !again) {
+      await ctx.abort().catch(() => undefined);
+      // The second try waits for a turn of its own: one that kept the first while it waits could hold up every search.
+      turn.end?.();
+      delete turn.end;
+      return await searchInTurn(d, token, args, turn, true);
+    }
     // The index not ready, the embedder or a database failing, the key service, a read log or a read audit that cannot be written: nothing is returned.
     return UNAVAILABLE;
   } finally {

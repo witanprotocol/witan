@@ -104,7 +104,7 @@ export function brainLinkCases(w: World): void {
       await withdraw(w, "alice", alices[1] as (typeof hers)[0]);
       await withdraw(w, "alice", pf3);
     });
-    notBuilt("TC-LEAK-105 withheld and erased notes", "withheld and erased notes need brain_delete and erasure, which are not built (REQ-TOOL-001, REQ-ERA-001)");
+    notBuilt("TC-LEAK-105 withheld and erased notes", "the withheld and the erased note are shared ones: withholding and the delete of shared notes are not built (REQ-SEC-039, REQ-ERA-011)");
 
     it("TC-LEAK-106 a link ends with the membership", { timeout: 300_000 }, async () => {
       // REQ-SEC-013, REQ-AUTHZ-032; REQ-BRAIN-010, 014. Built-in directory: on the next request.

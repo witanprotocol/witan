@@ -40,6 +40,7 @@ import type { KeyProvider } from "./crypto/provider.js";
 import type { Directory } from "./directory/types.js";
 import { Guard, type GuardStep } from "./accounts/guard.js";
 import { AccountRecordStore, type StoreStep } from "./accounts/store.js";
+import { eraseResumer } from "./items/erase.js";
 import { makeIntegrityReporter } from "./items/integrity.js";
 import type { ThrottleConfig } from "./accounts/waits.js";
 import type { AdminStep } from "./admin/commit.js";
@@ -209,9 +210,10 @@ export async function createServer(
   const recheck = async (): Promise<void> => void (await recheckAudit({ gate, audit }));
   await recheck();
   // Actions in progress (REQ-AUD-020 item 5): every one is resumed from its first unfinished step before the first request is served, again when the
-  // key service picks up a key, and every hour while it serves. Slice 5 registers the resumers of `person.erase` and `version.delete` here, before the
-  // first call; each is idempotent, and one that fails keeps its row for the next try.
+  // key service picks up a key, and every hour while it serves. The resumers are registered here, before the
+  // first call; each is idempotent, and one that fails keeps its row for the next try. There is none for `person.erase` yet.
   const inProgress = createInProgress({ pool, log: log0 });
+  inProgress.registerResumer("version.delete", eraseResumer({ pool, ring, clock, keys, report: makeIntegrityReporter({ pool, ring, clock }), log: log0 }));
   extra.registerResumers?.(inProgress);
   const resume = createResumeLoop({ inProgress, keys, clock, log: log0 });
   await resume.startup();

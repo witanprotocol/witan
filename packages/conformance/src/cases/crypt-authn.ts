@@ -162,7 +162,7 @@ export function cryptAuthnCases(w: World): void {
       expect(whole.server.length + whole.database.length, "control: the log reader returns the containers' logs").toBeGreaterThan(0);
     });
 
-    notBuilt("TC-CRYPT-011 other tools", "brain_approve and brain_delete are not built, and the session's call to brain_list_pending is not written yet; the propose, approval, withdraw and supersede calls are in the second-factor session case");
+    notBuilt("TC-CRYPT-011 other tools", "brain_approve is not built, and the session makes no call to brain_list_pending or brain_delete yet; the propose, approval, withdraw and supersede calls are in the second-factor session case");
 
     it("TC-CRYPT-006 rewrap run, withdraw: alice reads PA while pending and after she took it back, and a storage change back to pending leaves it unreadable", { timeout: 300_000 }, async () => {
       // REQ-CRYPT-002, 022, 032 item 4. A version of its own stands in for PA, so no fixture row is touched.

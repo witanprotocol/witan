@@ -732,6 +732,16 @@ describe("the approval page", () => {
       expect(JSON.stringify(rows[0].refs)).toContain(a.e.w.scopes.fin);
     });
 
+    it("a version whose key wraps are gone is not published: 503, and it stays pending (REQ-CRYPT-032 item 2)", async () => {
+      const id = await a.proposal();
+      const carol = await a.browserFor(a.e.w.carol);
+      const url = `/approvals/${id}`;
+      const fields = formFields((await carol.req("GET", url)).body, `${url}/confirm`);
+      await a.e.kr.query("delete from item_data_keys where dek_id = $1", [(await a.e.k.db.pool.query("select dek_id from item_versions where id = $1", [id])).rows[0]?.dek_id]);
+      expect((await carol.req("POST", `${url}/confirm`, fields)).statusCode).toBe(503);
+      expect(await a.stateOf(id)).toMatchObject({ status: "pending", version_number: null });
+    });
+
     it("each re-check of REQ-SEC-030 failing alone leaves the version pending, and the same page confirms once the fact is back", async () => {
       const sql = (text: string, params: unknown[] = []) => async () => void (await pool().query(text, params));
       const cases: Array<[string, () => Promise<void>, () => Promise<void>]> = [

@@ -68,7 +68,7 @@ export interface InspectResult {
   sealed: { format: number; algorithm: number; dekId: string; wrapKind: "person" | "shared"; epochOrKeyVersion: number; keyPresent: boolean } | null;
 }
 
-export type FaultTarget = "decision_point" | "directory" | "key_provider" | "embedder" | "read_log_write" | "read_audit_write" | "projection" | "audit_append" | "action_write";
+export type FaultTarget = "decision_point" | "directory" | "key_provider" | "embedder" | "read_log_write" | "read_audit_write" | "erased_sources_write" | "projection" | "audit_append" | "action_write";
 export interface Fault {
   target: FaultTarget;
   /**
@@ -480,6 +480,8 @@ export interface ServerAdapter {
    * build's own high limit back (null). A window begins with its first call.
    */
   setToolCallLimit(calls: number | null): Promise<void>;
+  /** The same route with `{deletesPerHour}`: the calls of `brain_delete` of one person through one agent in an hour (TC-POIS-070). null: the test build's own value. */
+  setDeleteLimit(calls: number | null): Promise<void>;
   /** `GET /__test/agent-texts`: the declared text of each fact about an agent, for each kind of page (TC-AUTH-016, 059). */
   agentTexts(): Promise<AgentTexts>;
   /** `POST /__test/sweep` (204): runs one `guardedSweep` pass with its three guards. */
@@ -1054,10 +1056,11 @@ export class HttpAdapter implements ServerAdapter {
     // pg_dump 17.6 and later write a random `\restrict <key>` line at the top and a matching `\unrestrict` at the end: the key differs on every run, so two dumps of one state would differ.
     const dump = async (database: string, ...extra: string[]): Promise<Buffer> =>
       Buffer.from((await exec(["pg_dump", "-U", "witan", "-d", database, "--inserts", ...extra])).toString("latin1").replace(/^\\(?:un)?restrict \S+\n/gm, ""), "latin1");
+    const noCopies = "--exclude-table-data=public.erased_sources"; // as `witan backup` (REQ-SEC-070 item 7)
     const out: StoreDumps = {
       itemStore: opts.statistics
-        ? await dump("witan", "--statistics", "--exclude-table-data=search.*", "--exclude-schema=readlog")
-        : await dump("witan", "--exclude-schema=search", "--exclude-schema=readlog"),
+        ? await dump("witan", "--statistics", "--exclude-table-data=search.*", "--exclude-schema=readlog", noCopies)
+        : await dump("witan", "--exclude-schema=search", "--exclude-schema=readlog", noCopies),
       keyring: await dump("witan_keyring"),
       projection: await dump("witan", "--schema=search"),
       readLog: await dump("witan", "--schema=readlog"),
@@ -1202,6 +1205,9 @@ export class HttpAdapter implements ServerAdapter {
   }
   setToolCallLimit(calls: number | null): Promise<void> {
     return this.json("/__test/tool-limits", "POST", calls === null ? {} : { callsPerMinute: calls }, 204);
+  }
+  setDeleteLimit(calls: number | null): Promise<void> {
+    return this.json("/__test/tool-limits", "POST", calls === null ? {} : { deletesPerHour: calls }, 204);
   }
   agentTexts(): Promise<AgentTexts> {
     return this.json<AgentTexts>("/__test/agent-texts", "GET");

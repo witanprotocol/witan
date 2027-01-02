@@ -2,7 +2,7 @@
 // Copyright 2026 The Witan Authors
 import type { Pool } from "pg";
 import { settleAllAlerts } from "../../src/alerts/raise.js";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { search, SearchUnavailable } from "../../src/search/query.js";
 import { createProjection, type Projection } from "../../src/search/projection.js";
 import { createServer } from "../../src/bootstrap.js";
@@ -71,6 +71,15 @@ describe("projection rebuild", () => {
     }
   });
 
+  it("gives every version its own words and its own vector, as they were when it was written", async () => {
+    await seed();
+    const rows = async () => (await e.k.db.pool.query("select version_id, tsv::text as words, embedding::text as vector from search.entries order by 1")).rows as { words: string; vector: string }[];
+    const written = await rows();
+    for (const what of ["words", "vector"] as const) expect(new Set(written.map((r) => r[what])).size, `control: each has its own ${what}`).toBe(3);
+    await e.projection.rebuild();
+    expect(await rows()).toEqual(written);
+  });
+
   it("a rebuild that sees zero rows of an item store that has rows is not ready: the test breaks the indexer's policy, not just the table", async () => {
     await seed();
     await e.k.db.pool.query("alter policy item_versions_indexer_select on item_versions using (false)");
@@ -82,6 +91,102 @@ describe("projection rebuild", () => {
       await e.k.db.pool.query("alter policy item_versions_indexer_select on item_versions using (true)");
     }
     expect((await e.projection.rebuild()).ready).toBe(true);
+  });
+
+  it("a version that is erased while its batch is being embedded is not put back into the index (REQ-ERA-002)", async () => {
+    const ids = await seed();
+    await e.k.db.pool.query("delete from search.entries");
+    const embed = e.embedder.embed.bind(e.embedder);
+    e.embedder.embed = async (texts) => {
+      const out = await embed(texts);
+      await e.k.db.pool.query(
+        "update item_versions set status = 'erased', body = null, trust_level = null, agent_written = null, agent_client_id = null, agent_level = null, agent_name = null, erased_at = now(), erase_action_id = 'act_x' where id = $1",
+        [ids.note],
+      );
+      return out;
+    };
+    let added: string[];
+    try {
+      await e.k.db.pool.query("create table seen_entries (version_id text)");
+      await e.k.db.pool.query("create function seen_entry() returns trigger language plpgsql security definer as $$ begin insert into public.seen_entries values (new.version_id); return null; end $$");
+      await e.k.db.pool.query("create trigger seen_entry after insert on search.entries for each row execute function seen_entry()");
+      expect(await e.projection.rebuild()).toMatchObject({ ready: true, indexed: 2, expected: 2 });
+      added = (await e.k.db.pool.query("select version_id from seen_entries order by 1")).rows.map((r) => r.version_id);
+    } finally {
+      e.embedder.embed = embed;
+      await e.k.db.pool.query("drop trigger if exists seen_entry on search.entries");
+      await e.k.db.pool.query("drop function if exists seen_entry()");
+      await e.k.db.pool.query("drop table if exists seen_entries");
+    }
+    expect(added).toEqual([ids.org, ids.fin].sort()); // not even for a moment
+  });
+
+  it.each([
+    ["one of three", 2, "rebuild"],
+    ["the only one", 0, "rebuild"],
+    ["at the check of a start", 2, "start"],
+  ] as const)("a version that is erased before its key is looked up is no failure: %s (REQ-CRYPT-032 item 3)", async (_, indexed, by) => {
+    const ids = await seed();
+    if (by === "start") {
+      await e.projection.rebuild();
+      await e.kr.query("delete from key_log where event = 'rebuild_start'");
+      await e.k.db.pool.query("delete from search.entries where version_id = $1", [ids.note]);
+    }
+    if (indexed === 0) await e.k.db.pool.query("delete from search.entries; delete from item_versions where id <> '" + ids.note + "'");
+    const { dek_id: dek } = (await e.k.db.pool.query("select dek_id from item_versions where id = $1", [ids.note])).rows[0];
+    const lookup = e.idxRing.getDataKey.bind(e.idxRing);
+    e.idxRing.getDataKey = async (id, ...rest) => {
+      if (id === dek) {
+        await e.k.db.pool.query(
+          "update item_versions set status = 'erased', body = null, dek_id = null, trust_level = null, agent_written = null, agent_client_id = null, agent_level = null, agent_name = null, erased_at = now(), erase_action_id = 'act_x' where id = $1",
+          [ids.note],
+        );
+        await e.kr.query("delete from item_data_keys where dek_id = $1", [dek]);
+      }
+      return lookup(id, ...rest);
+    };
+    try {
+      if (by === "start") {
+        await e.projection.start();
+        expect([await e.projection.healthy(), (await keyLog("rebuild_start")).length]).toEqual([true, 0]);
+      } else expect(await e.projection.rebuild()).toEqual({ ready: true, indexed, reported: 0, expected: indexed });
+    } finally {
+      e.idxRing.getDataKey = lookup;
+    }
+    expect(await alertCount("item_missing_data_key")).toBe(0);
+    expect(await keyLog("unwrap_failed")).toEqual([]);
+  });
+
+  it("the rows of a batch hold their versions, so a delete waits, and a batch that PostgreSQL ended as the victim of a deadlock is stored again", async () => {
+    const ids = await seed();
+    const query = e.k.db.indexer.query.bind(e.k.db.indexer) as (...a: unknown[]) => unknown;
+    let first = true;
+    const spy = vi.spyOn(e.k.db.indexer, "query").mockImplementation(((sql: unknown, ...rest: unknown[]) => {
+      if (first && String(sql).includes("search.add_entries")) {
+        first = false;
+        return Promise.reject(Object.assign(new Error("deadlock detected"), { code: "40P01" }));
+      }
+      return query(sql, ...rest);
+    }) as never);
+    try {
+      expect(await e.projection.rebuild()).toMatchObject({ ready: true, indexed: 3 });
+      expect(first).toBe(false);
+    } finally {
+      spy.mockRestore();
+    }
+    const [batch, other] = [await e.k.db.indexer.connect(), await e.k.db.pool.connect()];
+    try {
+      await batch.query("begin");
+      await batch.query("select search.add_entries(array[$1], array['x'::tsvector], array['[1]'])", [ids.note]);
+      await other.query("begin");
+      await other.query("set local lock_timeout = '500ms'");
+      await expect(other.query("select 1 from item_versions where id = $1 for update", [ids.note])).rejects.toMatchObject({ code: "55P03" });
+    } finally {
+      for (const c of [batch, other]) {
+        await c.query("rollback").catch(() => undefined);
+        c.release();
+      }
+    }
   });
 
   it("one tampered version: the rebuild becomes ready, leaves it out, and writes one failed-unwrap entry and one integrity alert", async () => {

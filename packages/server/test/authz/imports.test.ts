@@ -112,7 +112,7 @@ describe("decrypt and permit structure", () => {
 
   it("only the listed modules import the keyring store", () => {
     const allowed = new Set([
-      "accounts/store.ts", "accounts/credentials.ts", "cli/reenable.ts", "directory/accounts.ts", "directory/entry-sweep.ts", "bootstrap.ts", "crypto/key-service.ts", "items/sealing.ts", "items/integrity.ts", "items/write.ts", "items/transition.ts", "items/approve.ts", "items/reject.ts", "oauth/signer.ts", "search/projection.ts",
+      "accounts/store.ts", "accounts/credentials.ts", "cli/reenable.ts", "directory/accounts.ts", "directory/entry-sweep.ts", "bootstrap.ts", "crypto/key-service.ts", "items/sealing.ts", "items/integrity.ts", "items/write.ts", "items/transition.ts", "items/approve.ts", "items/reject.ts", "items/erase.ts", "oauth/signer.ts", "search/projection.ts",
       "test-seam/audit-seam.ts", "test-seam/index.ts", "test-seam/main.ts", "test-seam/sign-hook.ts", "cli/setup.ts", "cli/kek-init.ts",
       // The audit log reads its keys, floor and start marker from the keyring (BP-27).
       // The directory restore and the one-time upgrade set floors and entries and read the keyring as its owner (BP-33).
