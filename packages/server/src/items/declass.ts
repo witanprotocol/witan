@@ -18,6 +18,8 @@ export interface Reached {
 
 /** What the walk has to know of a recorded source (migration 0091). The two numbers are in the order in which the server recorded the events. */
 export interface SourceFact {
+  /** The server has a row of it, if only what is left of a deleted one. */
+  known: boolean;
   /** `published` or `superseded` in every place recorded for it. */
   passes: boolean;
   /** The group or org scope that it was hidden in or deleted from. */
@@ -32,8 +34,11 @@ export interface SourceFact {
  * effective source set and goes on behind every source that does not pass, which also counts for the place that it went from. It ends at one that passes. That one is
  * checked when it is in the effective source set, and when a steward let it through after the version was written through which the walk met it: that version's own
  * steward could not know of it. An order that is not known counts as after. Each version is looked behind once, so a cycle ends. Pure: the rows are the snapshot of one version.
+ *
+ * `restored` is that version when it is brought back (REQ-SEC-053) and not proposed. Its effective source set is then met through the version itself, so a source that
+ * can be read is checked only when it was let through after the version was written. `facts` must hold the version too.
  */
-export function removedSourceWalk(rows: readonly SnapshotRow[], facts: ReadonlyMap<string, SourceFact>): Reached[] {
+export function removedSourceWalk(rows: readonly SnapshotRow[], facts: ReadonlyMap<string, SourceFact>, restored: string | null = null): Reached[] {
   const recorded = new Map<string, Set<string>>();
   const behind = new Map<string, string[]>();
   for (const r of rows) {
@@ -45,7 +50,7 @@ export function removedSourceWalk(rows: readonly SnapshotRow[], facts: ReadonlyM
   }
   const check = new Set<string>();
   const expanded = new Set<string>();
-  const met: Array<{ id: string; through: string | null }> = rows.filter((r) => r.kind !== "chain").map((r) => ({ id: r.versionId, through: null }));
+  const met: Array<{ id: string; through: string | null }> = rows.filter((r) => r.kind !== "chain").map((r) => ({ id: r.versionId, through: restored }));
   for (let m = met.pop(); m; m = met.pop()) {
     const { id, through } = m;
     const fact = facts.get(id);
@@ -73,14 +78,14 @@ export async function removedAmong(db: Db, ids: readonly string[]): Promise<Set<
 }
 
 /** The facts of the recorded sources of this snapshot. Through a function, because the caller may not read them all. */
-export async function sourceFacts(db: Db, rows: readonly SnapshotRow[]): Promise<Map<string, SourceFact>> {
+export async function sourceFacts(db: Db, rows: readonly Reached[]): Promise<Map<string, SourceFact>> {
   if (rows.length === 0) return new Map();
-  const found = await db.query<{ id: string; passes: boolean; gone_from: string | null; let_through: string | null; written: string | null }>(
-    "select id, passes, gone_from, let_through, written from witan_source_facts($1::text[], $2::text[])",
+  const found = await db.query<{ id: string; known: boolean; passes: boolean; gone_from: string | null; let_through: string | null; written: string | null }>(
+    "select id, known, passes, gone_from, let_through, written from witan_source_facts($1::text[], $2::text[])",
     [rows.map((r) => r.versionId), rows.map((r) => r.recordedScopeId)],
   );
   const number = (n: string | null): bigint | null => (n === null ? null : BigInt(n));
-  return new Map(found.rows.map((r) => [r.id, { passes: r.passes, goneFrom: r.gone_from, letThrough: number(r.let_through), written: number(r.written) }]));
+  return new Map(found.rows.map((r) => [r.id, { known: r.known, passes: r.passes, goneFrom: r.gone_from, letThrough: number(r.let_through), written: number(r.written) }]));
 }
 
 /**

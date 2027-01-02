@@ -13,7 +13,7 @@ type Db = Pick<Pool | PoolClient, "query">;
 
 export type ActionName = "read" | "write_private" | "propose" | "supersede" | "reject" | "delete";
 /** Actions of the human pages: evaluated for the user only, so a tool can never obtain them (REQ-AUTHZ-002 table). */
-export type PageActionName = "approve_read" | "declassify_read";
+export type PageActionName = "approve_read" | "declassify_read" | "withheld_manage" | "restore_answer";
 
 export interface RequestContext {
   org: string;
@@ -207,6 +207,14 @@ export function createPdp(deps: { db: Db; directory: Directory; orgId: string; o
     return (await qualifyingStewards(db, id, recorded)).includes(handle);
   }
 
+  /** The page of a request to bring back a hidden version: a steward of a source's place who may answer it now (REQ-SEC-053). Never a tool. */
+  async function restoreStewardMayAnswer(handle: string, id: string, props: EvaluationRequest["resource"]["properties"]): Promise<boolean> {
+    const recorded = str(props.recorded_scope);
+    if (!recorded || props.status !== "withheld") return false;
+    const { rows } = await db.query<{ h: string }>("select witan_restore_may_answer as h from witan_restore_may_answer($1, $2)", [id, recorded]);
+    return rows.some((r) => r.h === handle);
+  }
+
   /**
    * REQ-CRYPT-130 item 9, REQ-AUTHZ-015 (#154 option B): a version whose status and scope type form a combination no wrap fits is denied, as a hidden
    * version is, and raises a `bad_state` alert off the path. Erased versions are refused elsewhere and raise nothing.
@@ -224,12 +232,18 @@ export function createPdp(deps: { db: Db; directory: Directory; orgId: string; o
     if (f.status !== "active") return false;
     const scope = await scopeRecord(props.scope, records);
     if (!scope) return false;
-    if ((action === "read" || action === "approve_read") && !allowedState(props, scope, id)) return false;
+    if ((action === "read" || action === "approve_read" || action === "withheld_manage") && !allowedState(props, scope, id)) return false;
     switch (action) {
       case "approve_read":
         return props.status === "pending" && (await stewardMayRead(handle, f, id, props, records));
       case "declassify_read":
         return sourceStewardMayRead(handle, id, props);
+      case "withheld_manage":
+        // A steward and member of the scope sees a hidden version, asks for it back and deletes it (REQ-SEC-082). Apart from `read` and `delete`, which the tools use.
+        if (props.status !== "withheld" || scope.kind === "private") return false;
+        return (await memberOf(handle, scope, f, records)) && (await stewards(handle, records)).includes(scope.id);
+      case "restore_answer":
+        return restoreStewardMayAnswer(handle, id, props);
       case "read":
         if (props.status === "private") return scope.kind === "private" && scope.ownerHandle === handle;
         if (props.status === "pending") return (scope.kind === "private" && scope.ownerHandle === handle) || (await stewardMayRead(handle, f, id, props, records));

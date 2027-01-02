@@ -225,13 +225,13 @@ describe("a steward reads a ready pending version", () => {
   describe("the decision table of the PDP", () => {
     const pdp = () => createPdp({ db: pool(), directory: e.w.directory, orgId: e.w.orgId });
     type Subject = { type: "user" | "agent"; id: string };
-    const ask = async (subject: Subject, action: string, vid: string, target: string, recorded?: string): Promise<boolean> => {
+    const ask = async (subject: Subject, action: string, vid: string, target: string, recorded?: string, hidden?: { scope: string; status: string }): Promise<boolean> => {
       const r = (await pdp().evaluations({
         evaluations: [
           {
             subject,
             action: { name: action },
-            resource: { type: "item", id: vid, properties: { scope: e.w.scopes.priv.alice, status: "pending", writer: e.w.alice, target_scope: target, ...(recorded ? { recorded_scope: recorded } : {}) } },
+            resource: { type: "item", id: vid, properties: { ...(hidden ?? { scope: e.w.scopes.priv.alice, status: "pending", target_scope: target }), writer: e.w.alice, ...(recorded ? { recorded_scope: recorded } : {}) } },
             context: contextFor(e.w, e.w.scopes.priv.carol),
           },
         ],
@@ -263,9 +263,42 @@ describe("a steward reads a ready pending version", () => {
       expect(await askUser(e.w.carol, "declassify_read", id, e.w.scopes.org, e.w.scopes.fin)).toBe(false); // closed
       expect(await askUser(admin, "approve_read", id, e.w.scopes.org)).toBe(true);
     });
+    /** The same question about a version in a shared scope, hidden unless said otherwise. */
+    const askHidden = (who: string, action: string, vid: string, scope: string, recorded?: string, status = "withheld") => ask({ type: "user", id: who }, action, vid, "", recorded, { scope, status });
+    it("withheld_manage: a steward and member of the scope of a hidden version only, and `read`, `delete` and `reject` of it stay as they were", async () => {
+      const id = await e.put({ scope: e.w.scopes.fin, kind: "group", status: "withheld", writer: e.w.alice, title: "Hidden", content: "c" });
+      for (const [who, may] of [[e.w.carol, true], [e.w.alice, false], [erin, false], [hana, false], [admin, false]] as const) expect(await askHidden(who, "withheld_manage", id, e.w.scopes.fin), who).toBe(may);
+      for (const action of ["read", "delete", "approve_read"]) expect(await askHidden(e.w.carol, action, id, e.w.scopes.fin), action).toBe(false);
+      await pool().query("delete from group_members where person_id = $1", [await pid(e.w.carol)]);
+      expect(await askHidden(e.w.carol, "withheld_manage", id, e.w.scopes.fin)).toBe(false); // a steward who is no member
+      const shown = await e.put({ scope: e.w.scopes.org, kind: "org", writer: e.w.alice, title: "Shown", content: "c" });
+      expect(await askHidden(admin, "withheld_manage", shown, e.w.scopes.org, undefined, "published")).toBe(false);
+    });
+    it("restore_answer: only for who may answer for that place now, while the request is open and who asked still has the role", async () => {
+      const id = await e.put({ scope: e.w.scopes.org, kind: "org", status: "withheld", writer: e.w.alice, title: "Hidden", content: "c" });
+      await pool().query("insert into restore_requests values ($1, true, $2, 'act_x', now(), '{}', $3)", [id, admin, [e.w.scopes.fin]]);
+      await pool().query("insert into restore_confirmations (version_id, scope_id) values ($1, $2)", [id, e.w.scopes.fin]);
+      const may = (who: string, place = e.w.scopes.fin) => askHidden(who, "restore_answer", id, e.w.scopes.org, place);
+      expect([await may(e.w.carol), await may(erin), await may(hana), await may(admin)]).toEqual([true, false, false, false]);
+      expect(await may(hana, e.w.scopes.other)).toBe(false); // not a place of the request
+      const change = async (sql: string, back: string, params: unknown[] = []) => {
+        await pool().query(sql, params);
+        expect(await may(e.w.carol), sql).toBe(false);
+        await pool().query(back, params);
+        expect(await may(e.w.carol), back).toBe(true);
+      };
+      await change("update restore_requests set open = false where version_id = $1", "update restore_requests set open = true where version_id = $1", [id]);
+      await change("update restore_requests set counted = counted || $2::text where version_id = $1", "update restore_requests set counted = array_remove(counted, $2::text) where version_id = $1", [id, e.w.scopes.other]);
+      await change("update restore_requests set counted = counted || 'sc_gone'::text where version_id = $1", "update restore_requests set counted = array_remove(counted, 'sc_gone') where version_id = $1", [id]);
+      await change("update restore_confirmations set confirmed_by = 'ph_x', confirmed_at = now() where version_id = $1", "update restore_confirmations set confirmed_by = null, confirmed_at = null where version_id = $1", [id]);
+      await pool().query("update restore_requests set asked_by = $2 where version_id = $1", [id, hana]); // who asked is no steward of the Company
+      expect(await may(e.w.carol)).toBe(false);
+    });
     it("an agent can never be given a page action", async () => {
       const id = await proposal();
-      for (const action of ["approve_read", "declassify_read"]) expect(await ask({ type: "agent", id: "ag-all" }, action, id, e.w.scopes.fin, e.w.scopes.fin), action).toBe(false);
+      for (const action of ["approve_read", "declassify_read", "withheld_manage", "restore_answer"]) expect(await ask({ type: "agent", id: "ag-all" }, action, id, e.w.scopes.fin, e.w.scopes.fin), action).toBe(false);
+      const hidden = await e.put({ scope: e.w.scopes.fin, kind: "group", status: "withheld", writer: e.w.alice, title: "Hidden", content: "c" });
+      expect(await ask({ type: "agent", id: "ag-all" }, "withheld_manage", hidden, "", undefined, { scope: e.w.scopes.fin, status: "withheld" })).toBe(false);
     });
   });
 

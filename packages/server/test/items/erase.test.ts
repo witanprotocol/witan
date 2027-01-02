@@ -124,6 +124,8 @@ describe("erase (T7)", () => {
     "public.erased_sources": "the copy of its source IDs and listed scopes, for a day (REQ-SEC-070 item 7)",
     "public.item_numbers": "names the note and a number, so that a number is not used again",
     "public.item_versions": "the tombstone",
+    "public.restore_confirmations": "goes with the request",
+    "public.restore_requests": "a request ends with the state of its version, so none is left for a tombstone",
     "public.version_events": "events by handle (REQ-ERA-010)",
     "readlog.entries": "the ID, until the window ends",
   };

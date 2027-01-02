@@ -12,9 +12,9 @@ const row = (versionId: string, recordedScopeId: string, kind: SnapshotRow["kind
 // The removed-source walk (REQ-SEC-059): a pure function of the stored snapshot and the facts of its sources.
 describe("removedSourceWalk", () => {
   /** A source that can be read: let through by event `letThrough`, and written by event `written`. */
-  const passing = (letThrough: bigint | null, written: bigint | null = null): SourceFact => ({ passes: true, goneFrom: null, letThrough, written });
-  const gone = (goneFrom: string | null = null, written: bigint | null = null): SourceFact => ({ passes: false, goneFrom, letThrough: null, written });
-  const walk = (rows: SnapshotRow[], facts: Record<string, SourceFact>) => removedSourceWalk(rows, new Map(Object.entries(facts))).map((r) => `${r.versionId} ${r.recordedScopeId}`).sort();
+  const passing = (letThrough: bigint | null, written: bigint | null = null): SourceFact => ({ known: true, passes: true, goneFrom: null, letThrough, written });
+  const gone = (goneFrom: string | null = null, written: bigint | null = null): SourceFact => ({ known: true, passes: false, goneFrom, letThrough: null, written });
+  const walk = (rows: SnapshotRow[], facts: Record<string, SourceFact>, restored?: string) => removedSourceWalk(rows, new Map(Object.entries(facts)), restored).map((r) => `${r.versionId} ${r.recordedScopeId}`).sort();
 
   it("every direct source is checked, and what is behind one that can be read is not met", () => {
     const rows = [row("a", "s1"), row("b", "s2", "observed"), row("c", "s3", "chain", "a")];
@@ -34,6 +34,18 @@ describe("removedSourceWalk", () => {
   ] as const)("a source that passes, let through %s", (_when, letThrough, written, asked) => {
     const rows = [row("a", "s1"), row("c", "s3", "chain", "a")];
     expect(walk(rows, { a: gone(null, written), c: passing(letThrough) })).toEqual(asked ? ["a s1", "c s3"] : ["a s1"]);
+  });
+  // REQ-SEC-059, the walk of a version that is restored: a direct source is asked for by the same order, against the write of that version itself.
+  it.each([
+    ["a published source is not asked for", 4n, 5n, []],
+    ["unless it was let through after the note was written", 6n, 5n, ["a s1"]],
+    ["the write event of the note is missing", 4n, null, ["a s1"]],
+    ["the source was never let through, as far as is known", null, 5n, ["a s1"]],
+  ] as const)("brought back: %s", (_when, letThrough, written, asked) => {
+    const rows = [row("a", "s1"), row("c", "s3", "chain", "a")];
+    expect(walk(rows, { a: passing(letThrough), c: gone(), h: gone("t", written) }, "h")).toEqual(asked);
+    // Behind a source that is gone the order is the one against that source.
+    expect(walk([row("z", "s0"), row("a", "s1", "chain", "z")], { z: gone(null, written), a: passing(letThrough), h: gone("t", 1n) }, "h")).toEqual([...asked, "z s0"]);
   });
   it("one that the walk met through two versions is checked when it was let through after one of them", () => {
     const rows = [row("a", "s1"), row("b", "s1"), row("c", "s3", "chain", "a"), row("c", "s3", "chain", "b")];

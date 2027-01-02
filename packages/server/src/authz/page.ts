@@ -17,7 +17,7 @@ import { storedListedScopes } from "../items/listed.js";
 import { ReadAudit, type Displayed, type ShownVersions } from "../items/read-audit.js";
 import { record, recordedScope, type ReadEntry } from "../items/read-log.js";
 import type { PersonHandle } from "../directory/types.js";
-import { privateScopeOf, applyRlsSettings, endRequest, ContextRejected, ContextUnavailable, failureClass, type ContextDeps } from "./context.js";
+import { privateScopeOf, applyRlsSettings, endRequest, showWithheld, ContextRejected, ContextUnavailable, failureClass, type ContextDeps } from "./context.js";
 import { createPdp, type PageActionName, type Pdp } from "./pdp.js";
 import { guarded, requestContextOf, searchAll, strictDecisions, type PepContext, type ScopeInfo } from "./pep.js";
 import { issuePagePermit, type PagePermit, type VersionRef } from "./permit.js";
@@ -173,6 +173,18 @@ export async function checkDeleteForPage(c: PageCtx, v: VersionRef): Promise<Pag
   return isShown(v) && (await userMay(c, v, "delete")) && (await userMay(c, v, "read")) ? issuePagePermit(v, { personHandle: c.person, purpose: "delete" }) : null;
 }
 
+/**
+ * May this steward act on this hidden version of their scope (REQ-SEC-082)? The user evaluation alone. With the permit the page's transaction sees the row, and no other
+ * hidden one. Null for every reason it may not, a version that does not exist included.
+ */
+export async function checkWithheldForPage(c: PageCtx, versionId: string): Promise<PagePermit | null> {
+  const r = (await c.client.query<{ id: string; scope_id: string; status: string; writer_handle: string }>("select id, scope_id, status, writer_handle from witan_withheld_ref($1)", [versionId])).rows[0];
+  const v: VersionRef | undefined = r && { id: r.id, scopeId: r.scope_id, status: r.status, writerHandle: r.writer_handle, targetScopeId: null };
+  if (!v || !(await userMay(c, v, "withheld_manage"))) return null;
+  await showWithheld(c.client, [v.id]);
+  return issuePagePermit(v, { personHandle: c.person, purpose: "withheld" });
+}
+
 const isShown = (v: VersionRef): boolean => v.status === "published" || v.status === "superseded";
 
 /**
@@ -191,12 +203,12 @@ async function userMayRead(c: PageCtx, v: VersionRef, purpose: PagePermit["purpo
 }
 
 /** The user evaluation of one action on one version: a failure of the decision point is a deny. */
-async function userMay(c: PageCtx, v: VersionRef, action: "read" | "delete"): Promise<boolean> {
+export async function userMay(c: PepContext, v: VersionRef, action: "read" | "delete" | "withheld_manage" | "restore_answer", recordedScopeId?: string): Promise<boolean> {
   const context = requestContextOf(c);
   try {
     const resp = await guarded(c, () =>
       c.pdp.evaluations({
-        evaluations: [{ subject: { type: "user", id: c.person }, action: { name: action }, resource: { type: "item", id: v.id, properties: { scope: v.scopeId, status: v.status, writer: v.writerHandle } }, context }],
+        evaluations: [{ subject: { type: "user", id: c.person }, action: { name: action }, resource: { type: "item", id: v.id, properties: { scope: v.scopeId, status: v.status, writer: v.writerHandle, ...(recordedScopeId !== undefined ? { recorded_scope: recordedScopeId } : {}) } }, context }],
         options: { evaluations_semantic: "deny_on_first_deny" },
       }),
     );
