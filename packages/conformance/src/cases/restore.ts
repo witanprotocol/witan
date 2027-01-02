@@ -181,6 +181,30 @@ export function restoreCases(w: World): void {
           expect(await restoreAsks(z1), `${run}: frank is asked again, carol is not`).toEqual([w.scope("S-sales")]);
           expect(await restoreRequest(await session("frank"), z1), `${run}: and it is offered to him`).toBeDefined();
         }
+        // In the eighth run the source that leaves is behind one that came back. alice does not read it: then it would be a source of Z1 itself.
+        const run = "eighth run";
+        const n1 = await publish(await propose(w, "bob", "S-sales"), "frank");
+        await w.quiesceReads(600);
+        const n2 = await publish(await propose(w, "bob", "S-sales", cite(n1)), "frank");
+        await w.quiesceReads(600);
+        const n3 = await publish(await propose(w, "bob", "S-sales", cite(n2)), "frank");
+        const f1 = await newF1();
+        const z1 = await publish(await propose(w, "alice", "org", cite(f1, n3)), "dave", ["carol", "frank"]);
+        await deleteShared("carol", f1);
+        await deleteShared("frank", n1);
+        expect([await stateOf(w, n2), await stateOf(w, n3), await stateOf(w, z1)], `${run}: setup`).toEqual(["withheld", "withheld", "withheld"]);
+        await asksFor("dave", z1, ["S-fin", "S-sales"], [f1, n1, n2, n3], run);
+        await answerRestore("frank", z1, "confirm");
+        expect(await restoreAsks(z1), `${run}: control, frank's confirmation stands`).toEqual([w.scope("S-fin")]);
+        await bringBack("frank", n2);
+        expect(await stateOf(w, n2), `${run}: N2 is back`).toBe("published");
+        await deleteShared("frank", n2);
+        await bringBack("frank", n3);
+        expect(await stateOf(w, n3), `${run}: N3 is back`).toBe("published");
+        await answerRestore("carol", z1, "confirm");
+        expect(await stateOf(w, z1), `${run}: Z1 stays withheld`).toBe("withheld");
+        expect(await restoreAsks(z1), `${run}: frank is asked again, carol is not`).toEqual([w.scope("S-sales")]);
+        expect(await restoreRequest(await session("frank"), z1), `${run}: and it is offered to him`).toBeDefined();
       });
     });
 
