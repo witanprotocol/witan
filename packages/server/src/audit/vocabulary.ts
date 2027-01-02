@@ -153,8 +153,9 @@ export const ACTIONS: Readonly<Record<string, ActionDef>> = {
     detail: [],
     enabledInThisBuild: true,
   },
+  // By the server only when the last confirmation of a request completes it.
   "version.restore": {
-    actors: ["person"],
+    actors: ["person", "system"],
     sessions: mcpOrPage,
     refs: [rd("version", "restored"), rd("scope", "")],
     attrs: { status: all(["published", "superseded"]) },
@@ -162,6 +163,7 @@ export const ACTIONS: Readonly<Record<string, ActionDef>> = {
     detail: [],
     enabledInThisBuild: true,
   },
+  "version.restore_request": { actors: ["person"], sessions: mcpOrPage, refs: [rd("version", "withheld"), rd("scope", "")], attrs: {}, counts: {}, detail: [], enabledInThisBuild: true },
   "version.rollback": {
     actors: ["person"],
     sessions: mcpOrPage,
@@ -297,10 +299,11 @@ export const ACTIONS: Readonly<Record<string, ActionDef>> = {
     enabledInThisBuild: true,
   },
   // `self` as on version.approve, for a declassification confirmed by the writer of the proposal (REQ-WRT-014 item 2).
-  "version.declassify": { actors: ["person"], sessions: mcpOrPage, refs: [rd("version", "pending"), rd("scope", "source")], attrs: { self: opt(["true"]) }, counts: {}, detail: [], enabledInThisBuild: true },
+  // `withheld`: for a hidden version that somebody asks back (REQ-SEC-053), in both actions of a source steward.
+  "version.declassify": { actors: ["person"], sessions: mcpOrPage, refs: [rd("version", "pending", "?"), rd("version", "withheld", "?"), rd("scope", "source")], oneOf: [["version:pending", "version:withheld"]], attrs: { self: opt(["true"]) }, counts: {}, detail: [], enabledInThisBuild: true },
   "version.reject": { actors: ["person"], sessions: mcpOrPage, refs: [rd("version", "returned"), rd("scope", "target")], attrs: {}, counts: {}, detail: [], enabledInThisBuild: true },
   // A source steward rejects a declassification (REQ-SEC-037, REQ-WRT-040): it never names the target scope (REQ-AUD-071, REQ-AUD-051).
-  "version.declassify_reject": { actors: ["person"], sessions: mcpOrPage, refs: [rd("version", "returned"), rd("scope", "source")], attrs: {}, counts: {}, detail: [], enabledInThisBuild: true },
+  "version.declassify_reject": { actors: ["person"], sessions: mcpOrPage, refs: [rd("version", "returned", "?"), rd("version", "withheld", "?"), rd("scope", "source")], oneOf: [["version:returned", "version:withheld"]], attrs: {}, counts: {}, detail: [], enabledInThisBuild: true },
   "version.withhold": { actors: ["system"], sessions: [], refs: [rd("version", "withheld", "+")], attrs: {}, counts: {}, detail: [], enabledInThisBuild: true },
 
   // Slice 3, the admin page (REQ-AUD-070 and 071 as revised for BP-39). None names an account, group, scope or org by name (REQ-AUD-011).

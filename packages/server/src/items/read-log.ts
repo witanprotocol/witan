@@ -135,6 +135,8 @@ async function setReadLogMarker(c: pg.Client, marker: Buffer): Promise<void> {
 const EMPTIED_BY_A_RESTORE = [
   "public.erased_sources", // only used together with the read log, which is gone (REQ-SEC-070 item 7)
   "public.delete_links", // a link that was used since the backup could work again
+  "public.restore_confirmations", // a refusal since the backup is not in it, so an answer before it could still count (REQ-SEC-053)
+  "public.restore_requests",
 ] as const;
 
 /**
@@ -154,10 +156,9 @@ export async function startPause(c: pg.Client, clock: Clock, log: (m: string) =>
     const fresh = new Date(clock.now().getTime() + row.window_seconds * 1000);
     resume = row.resume_at !== null && row.resume_at.getTime() > fresh.getTime() ? row.resume_at : fresh;
     await c.query("update read_log_state set resume_at = $1, marker = $2", [resume, marker]);
-    for (const table of EMPTIED_BY_A_RESTORE) {
-      // A store from an earlier release that is restored has none of them yet.
-      if ((await c.query<{ there: boolean }>("select to_regclass($1) is not null as there", [table])).rows[0]?.there) await c.query(`truncate ${table}`);
-    }
+    // A store from an earlier release that is restored has not all of them yet. In one statement, because one of them refers to another.
+    const there = (await c.query<{ t: string }>("select t from unnest($1::text[]) t where to_regclass(t) is not null", [[...EMPTIED_BY_A_RESTORE]])).rows.map((r) => r.t);
+    if (there.length > 0) await c.query(`truncate ${there.join(", ")}`);
     await c.query("commit");
   } catch (e) {
     await c.query("rollback").catch(() => undefined);

@@ -5,7 +5,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { SESSION_COOKIE, type PageSession } from "../../src/auth/sessions.js";
 import { checkWithheldForPage, establishPageContext } from "../../src/authz/page.js";
 import type { PersonHandle } from "../../src/directory/types.js";
-import { bringBack, mayAgree, restoreCheck, type BringBackResult, type RestoreCheck, type RestoreDeps, type RestoreOutcome } from "../../src/items/restore.js";
+import { allowRestore, bringBack, mayAgree, questionForPage, refuseRestore, restoreCheck, type AnswerResult, type BringBackResult, type RestoreCheck, type RestoreDeps, type RestoreOutcome } from "../../src/items/restore.js";
 import { affectedBy, eraseSharedVersion } from "../../src/items/withhold.js";
 import { NOT_FOUND } from "../../src/tools/result.js";
 import { pageOpener } from "../../src/web/page-open.js";
@@ -82,6 +82,9 @@ describe("bringing back a hidden version", () => {
     for (const [i, id] of ids.entries()) await pool().query("update item_versions set item_id = 'it_one', version_number = $2 where id = $1", [id, i + 1]);
   };
   const BACK = { kind: "back" };
+  const SENT = { kind: "sent" };
+  const RECORDED = { kind: "recorded" };
+  const DOWN = { embed: async (): Promise<never> => Promise.reject(new Error("no vector")) } as unknown as RestoreDeps["embedder"];
   const refused = (why: string) => ({ kind: "refused", why });
 
   describe("who has to agree (`restoreCheck`)", () => {
@@ -312,6 +315,254 @@ describe("bringing back a hidden version", () => {
     });
   });
 
+  const requests = async () => (await pool().query("select version_id, open, asked_by, checked, counted from restore_requests order by 1")).rows;
+  const confirmations = async (id: string) => (await pool().query("select scope_id, confirmed_by from restore_confirmations where version_id = $1 order by scope_id", [id])).rows;
+  const questionId = async (id: string, place: string) => (await pool().query<{ id: string }>("select id from restore_confirmations where version_id = $1 and scope_id = $2", [id, place])).rows[0]?.id as string;
+  /** What the page of a question gives its form: the set that it showed. Null when the page does not open for this person. */
+  const seenBy = async (question: string, person: string): Promise<string | null> => {
+    const ctx = await establishPageContext(a.e.depsFor().context, person as PersonHandle, "sess-page");
+    try {
+      return (await questionForPage(ctx, question))?.seen ?? null;
+    } finally {
+      await ctx.abort();
+    }
+  };
+  const allow = async (id: string, place: string, person: string, o: { seen?: string; over?: Partial<RestoreDeps>; fresh?: boolean; question?: string } = {}): Promise<AnswerResult> => {
+    const question = o.question ?? (await questionId(id, place));
+    return allowRestore(deps(o.over), { questionId: question, seen: o.seen ?? (await seenBy(question, person)) ?? "", session: await sessionOf(person, o.fresh) });
+  };
+  const refuse = async (id: string, place: string, person: string, o: { fresh?: boolean } = {}): Promise<AnswerResult> => refuseRestore(deps(), { questionId: await questionId(id, place), session: await sessionOf(person, o.fresh) });
+  /** A hidden note of the Company that was built on a deleted note of each of these places. Its steward is the admin. */
+  const waiting = async (...places: string[]) => {
+    const on: string[] = [];
+    for (const p of places) on.push(await become(await note(`Gone in ${p}`, { scope: p }), "erased"));
+    return become(await note("Company note", { scope: org(), on }), "withheld");
+  };
+  const stewards = (scope: string, person: string) => pool().query("insert into scope_stewards (scope_id, person_id) select $1, id from persons where person_handle = $2", [scope, person]);
+  const noSteward = (scope: string, person: string) => pool().query("delete from scope_stewards where scope_id = $1 and person_id = (select id from persons where person_handle = $2)", [scope, person]);
+
+  describe("when somebody else has to agree", () => {
+    // Who agrees has to be in both places, so for the notes of two places Carol and Hana are in both.
+    const both = async (run: () => Promise<void>) => {
+      await join(w().carol, "G-hr");
+      await join(a.hana, "G-fin");
+      try {
+        await run();
+      } finally {
+        await leave(w().carol, "G-hr");
+        await leave(a.hana, "G-fin");
+      }
+    };
+
+    it("stays hidden until the steward of the other place agrees; then the server brings it back, and its history does not name that steward", async () => {
+      const h = await waiting(fin());
+      expect(await press(h, a.admin)).toEqual(SENT);
+      expect([await status(h), await indexed([h]), (await events(h)).length]).toEqual(["withheld", [], 2]);
+      expect(await requests()).toMatchObject([{ version_id: h, open: true, asked_by: a.admin, counted: [fin()] }]);
+      expect(await confirmations(h)).toEqual([{ scope_id: fin(), confirmed_by: null }]);
+      expect(await allow(h, fin(), w().carol)).toEqual(RECORDED);
+      expect([await status(h), await indexed([h])]).toEqual(["published", [h]]);
+      expect((await events(h)).at(-1)).toEqual({ event: "restore", actor: null, channel: "system" });
+      expect([await requests(), await confirmations(h)]).toEqual([[], []]);
+      const [asked, agreed, back] = await audited();
+      expect(asked).toMatchObject({ action: "version.restore_request", actor: a.admin, refs: [["version", h, "withheld"], ["scope", org(), ""]], attrs: {} });
+      expect(agreed).toMatchObject({ action: "version.declassify", actor: w().carol, refs: [["version", h, "withheld"], ["scope", fin(), "source"]], attrs: {} });
+      expect(back).toMatchObject({ action: "version.restore", actor_kind: "system", actor: "", refs: [["version", h, "restored"], ["scope", org(), ""]], attrs: { status: "published" } });
+      expect(back.action_id).toBe(asked.action_id);
+      expect(agreed.action_id).not.toBe(asked.action_id);
+    });
+
+    it("the record says so when who agrees wrote the note, and a version that it replaces has no name in its history either", async () => {
+      const [v1, v2] = [await note("One", { scope: org() }), await note("Two", { scope: org(), writer: w().carol, on: [await become(await note("Gone"), "erased")] })];
+      await oneItem(v1, v2);
+      await become(v2, "withheld");
+      expect(await press(v2, a.admin)).toEqual(SENT);
+      // Who answers stewards the note's own place too: it is still an answer, and the server that brings it back.
+      const admin = (on: boolean) => pool().query("update users set is_admin = $2 where person_id = (select id from persons where person_handle = $1)", [w().carol, on]);
+      await admin(true);
+      try {
+        expect(await allow(v2, fin(), w().carol)).toEqual(RECORDED);
+      } finally {
+        await admin(false);
+      }
+      expect((await audited())[1]).toMatchObject({ action: "version.declassify", attrs: { self: "true" } });
+      expect([await status(v1), (await events(v1)).at(-1)]).toEqual(["superseded", { event: "supersede", actor: null, channel: "system" }]);
+    });
+
+    it("two places: both have to agree, the first answer looks like the last one, and an embedder that fails does so at both", async () => {
+      await both(async () => {
+        const h = await waiting(fin(), people());
+        await expect(press(h, a.admin, { over: { embedder: DOWN } })).rejects.toThrow("no vector");
+        expect(await press(h, a.admin)).toEqual(SENT);
+        await expect(allow(h, fin(), w().carol, { over: { embedder: DOWN } })).rejects.toThrow("no vector");
+        expect(await allow(h, fin(), w().carol)).toEqual(RECORDED);
+        expect(await status(h)).toBe("withheld");
+        await expect(allow(h, people(), a.hana, { over: { embedder: DOWN } })).rejects.toThrow("no vector");
+        expect(await allow(h, people(), a.hana)).toEqual(RECORDED);
+        expect(await status(h)).toBe("published");
+      });
+    });
+
+    it("the newest steward who asks is the one who asks; what was agreed stays, and each time has its record", async () => {
+      await both(async () => {
+        const other = await a.e.k.db.pool.query<{ id: string }>("select id from persons where person_handle = $1", [a.erin]);
+        await pool().query("update users set is_admin = true where person_id = $1", [other.rows[0]?.id]);
+        try {
+          const h = await waiting(fin(), people());
+          await press(h, a.admin);
+          await allow(h, fin(), w().carol);
+          expect(await press(h, a.erin)).toEqual(SENT);
+          expect(await confirmations(h)).toEqual(expect.arrayContaining([{ scope_id: fin(), confirmed_by: w().carol }, { scope_id: people(), confirmed_by: null }]));
+          expect(await requests()).toMatchObject([{ asked_by: a.erin }]);
+          await allow(h, people(), a.hana);
+          const log = await audited();
+          const asked = log.filter((r) => r.action === "version.restore_request");
+          expect(asked.map((r) => r.actor)).toEqual([a.admin, a.erin]);
+          expect(log.at(-1)).toMatchObject({ action: "version.restore", action_id: asked[1].action_id });
+          expect(asked[0].action_id).not.toBe(asked[1].action_id);
+        } finally {
+          await pool().query("update users set is_admin = false where person_id = $1", [other.rows[0]?.id]);
+        }
+      });
+    });
+
+    it("a refusal ends the request and what was agreed, needs no new second factor, and a later request starts from nothing", async () => {
+      await both(async () => {
+        const h = await waiting(fin(), people());
+        await press(h, a.admin);
+        await allow(h, fin(), w().carol);
+        expect(await refuse(h, people(), a.hana, { fresh: false })).toEqual(RECORDED);
+        expect([await status(h), await confirmations(h)]).toEqual(["withheld", []]);
+        expect(await requests()).toMatchObject([{ version_id: h, open: false }]);
+        const log = await audited();
+        expect(log.at(-1)).toMatchObject({ action: "version.declassify_reject", actor: a.hana, refs: [["version", h, "withheld"], ["scope", people(), "source"]] });
+        expect(log.at(-1).action_id).not.toBe(log[0].action_id);
+        expect(log.map((r) => r.action)).not.toContain("action.failed");
+        await press(h, a.admin);
+        expect((await confirmations(h)).map((c) => c.confirmed_by)).toEqual([null, null]);
+      });
+    });
+
+    it("a source that is gone since ends what was agreed; one that came back ends nothing, and its steward is not asked any more", async () => {
+      await both(async () => {
+        const [s1, s2, s3] = [await note("Finance source"), await note("People source", { scope: people() }), await note("Later")];
+        const h = await note("Company note", { scope: org(), on: [s1, s2, s3] });
+        for (const s of [s1, s2, h]) await become(s, "withheld");
+        await press(h, a.admin);
+        await allow(h, fin(), w().carol);
+        await become(s3, "erased");
+        // Hana agrees to the new set, so Carol, who did not know of it, is asked again.
+        expect(await allow(h, people(), a.hana)).toEqual(RECORDED);
+        expect(await confirmations(h)).toEqual(expect.arrayContaining([{ scope_id: fin(), confirmed_by: null }, { scope_id: people(), confirmed_by: a.hana }]));
+        expect(await status(h)).toBe("withheld");
+      });
+      await a.e.reset();
+      await both(async () => {
+        const [f, p] = [await note("Finance source"), await note("People source", { scope: people() })];
+        const h = await note("Company note", { scope: org(), on: [f, p] });
+        for (const s of [f, p, h]) await become(s, "withheld");
+        await press(h, a.admin);
+        const question = await questionId(h, people());
+        await allow(h, fin(), w().carol);
+        // As if it had been let through before the note was written: it is readable again and there is nothing new about it.
+        await pool().query("update item_versions set status = 'published' where id = $1", [p]);
+        expect(await seenBy(question, a.hana)).toBeNull();
+        expect(await allow(h, people(), a.hana)).toEqual(refused("stale"));
+        expect(await confirmations(h)).toEqual(expect.arrayContaining([{ scope_id: fin(), confirmed_by: w().carol }]));
+        expect(await press(h, a.admin)).toEqual(BACK);
+      });
+    });
+
+    it("an answer for an older set records nothing; who may not see the new place reads what everybody else reads", async () => {
+      const [gone, later, far] = [await become(await note("Gone"), "erased"), await note("Later"), await become(await note("Far", { scope: people() }), "erased")];
+      const h = await become(await note("Company note", { scope: org(), on: [gone, later] }), "withheld");
+      await press(h, a.admin);
+      const seen = (await seenBy(await questionId(h, fin()), w().carol)) as string;
+      await become(later, "erased");
+      expect(await allow(h, fin(), w().carol, { seen, fresh: false })).toEqual(refused("not_fresh"));
+      expect(await allow(h, fin(), w().carol, { seen })).toEqual(refused("changed"));
+      expect([await status(h), await confirmations(h)]).toEqual(["withheld", [{ scope_id: fin(), confirmed_by: null }]]);
+      await a.e.source(h, far, "observed", people());
+      expect(await allow(h, fin(), w().carol, { seen })).toEqual(refused("stale"));
+      expect(await refuse(h, fin(), w().carol)).toEqual(refused("stale"));
+      expect((await audited()).map((r) => r.action)).toEqual(["version.restore_request"]);
+    });
+
+    it("nobody else may answer, and the steward who asked has to keep the role: losing it ends the request, also when it comes back", async () => {
+      const h = await waiting(fin());
+      await press(h, a.admin);
+      const question = await questionId(h, fin());
+      for (const who of [a.admin, a.erin, a.hana, w().alice]) {
+        expect(await allow(h, fin(), who), who).toEqual(refused("stale"));
+        expect(await refuse(h, fin(), who), who).toEqual(refused("stale"));
+      }
+      expect(await allow(h, fin(), w().carol, { question: "00000000-0000-4000-8000-000000000000" })).toEqual(refused("stale"));
+      await pool().query("update users set status = 'disabled' where person_id = (select id from persons where person_handle = $1)", [a.admin]);
+      await pool().query("update users set status = 'active' where person_id = (select id from persons where person_handle = $1)", [a.admin]);
+      expect([await requests(), await confirmations(h)]).toMatchObject([[{ open: false }], []]);
+      expect(await allow(h, fin(), w().carol, { question })).toEqual(refused("stale"));
+      expect(await status(h)).toBe("withheld");
+    });
+
+    it.each([
+      ["the steward role", () => noSteward(fin(), w().carol), () => stewards(fin(), w().carol)],
+      ["the membership", () => leave(w().carol, "G-fin"), () => join(w().carol, "G-fin")],
+      ["the group of the place", () => pool().query("delete from scope_groups where scope_id = $1", [fin()]), () => pool().query("insert into scope_groups values ($1, md5('G-fin')::uuid)", [fin()])],
+    ] as const)("who asked loses %s: the request ends, and one of somebody else stays", async (_what, lose, back) => {
+      const mine = await become(await note("Finance note", { on: [await become(await note("People note", { scope: people() }), "erased")] }), "withheld");
+      const others = await waiting(people());
+      await press(mine, w().carol);
+      await press(others, a.admin);
+      try {
+        await lose();
+        expect(Object.fromEntries((await requests()).map((r) => [r.version_id, r.open]))).toEqual({ [mine]: false, [others]: true });
+        expect([(await confirmations(mine)).length, (await confirmations(others)).length]).toEqual([0, 1]);
+      } finally {
+        await back();
+      }
+    });
+
+    it("whatever takes the note out of hiding ends its request", async () => {
+      for (const to of ["published", "erased"] as const) {
+        const h = await waiting(fin());
+        await press(h, a.admin);
+        await become(h, to);
+        expect(await requests()).toEqual([]);
+      }
+    });
+
+    it.each([
+      ["a place without a row", "sc_gone"],
+      ["a source without a row", null],
+    ] as const)("%s: its steward reads the same answer, the request is kept and nobody is asked", async (_what, place) => {
+      const h = await note("Company note", { scope: org() });
+      await a.e.source(h, place ? await become(await note("Gone"), "erased") : "iv_gone", "observed", place ?? fin());
+      await become(h, "withheld");
+      expect(await press(h, a.admin)).toEqual(SENT);
+      expect([await requests(), await confirmations(h), await status(h)]).toMatchObject([[{ open: true }], [], "withheld"]);
+      expect((await audited()).map((r) => r.action)).toEqual(["version.restore_request"]);
+    });
+
+    it("the database itself refuses to bring a note back while an answer is missing, for who did not answer, and for who is not its steward", async () => {
+      const h = await waiting(fin());
+      await press(h, a.admin);
+      const c = await a.e.k.db.app.connect();
+      try {
+        for (const [who, answering] of [[a.admin, false], [a.admin, true], [w().carol, false], [w().carol, true], [a.hana, true]] as const) {
+          const ctx = await establishPageContext(a.e.depsFor().context, who as PersonHandle, "sess-page");
+          try {
+            await expect(ctx.client.query("select witan_restore_apply($1, $2, now(), '', null)", [h, answering]), who).rejects.toMatchObject({ code: "42501" });
+          } finally {
+            await ctx.abort();
+          }
+        }
+        for (const t of ["restore_requests", "restore_confirmations"]) await expect(c.query(`select 1 from ${t}`)).rejects.toThrow(/permission denied/);
+      } finally {
+        c.release();
+      }
+    });
+  });
+
   // Whoever comes first holds the rows and the other waits for it.
   describe("at the same time as another change", () => {
     /** Starts `one`, holds it at its last statement, starts `two`, and lets go once `two` waits. */
@@ -372,6 +623,72 @@ describe("bringing back a hidden version", () => {
       expect(gone).toEqual(refused("changed"));
       expect(await (await remove(s, w().carol))()).toMatchObject({ kind: "erased" });
       expect([await status(s), await status(h)]).toEqual(["erased", "withheld"]);
+    });
+
+    it("the delete of its source, delete first: the steward of its place is asked", async () => {
+      const s = await note("Source");
+      const h = await become(await note("Hidden", { scope: org(), on: [s] }), "withheld");
+      const del = await remove(s, w().carol);
+      expect(await race((over) => del(over), () => press(h, a.admin))).toMatchObject([{ kind: "erased" }, SENT]);
+      expect(await status(h)).toBe("withheld");
+    });
+
+    it.each(["the note", "its source"] as const)("the note and its source brought back, %s first: nobody is passed over", async (first) => {
+      const s = await become(await note("Source"), "withheld");
+      const h = await become(await note("Hidden", { scope: org(), on: [s] }), "withheld");
+      const [r1, r2] =
+        first === "the note" ? await race((over) => press(h, a.admin, { over }), () => press(s, w().carol)) : await race((over) => press(s, w().carol, { over }), () => press(h, a.admin));
+      // Let through again only now, after the note was written, so its steward is asked either way.
+      expect([r1, r2]).toEqual(first === "the note" ? [SENT, BACK] : [BACK, SENT]);
+      expect([await status(s), await status(h), await confirmations(h)]).toEqual(["published", "withheld", [{ scope_id: fin(), confirmed_by: null }]]);
+    });
+
+    it.each(["the answer", "the loss"] as const)("the last answer and the loss of the role of who asked, %s first", async (first) => {
+      const h = await become(await note("Finance note", { on: [await become(await note("People note", { scope: people() }), "erased")] }), "withheld");
+      await press(h, w().carol);
+      const question = await questionId(h, people());
+      const seen = (await seenBy(question, a.hana)) as string;
+      try {
+        if (first === "the answer") {
+          const [r] = await race((over) => allow(h, people(), a.hana, { over, question, seen }), () => noSteward(fin(), w().carol));
+          expect([r, await status(h)]).toEqual([RECORDED, "published"]);
+        } else {
+          const c = await pool().connect();
+          try {
+            await c.query("begin");
+            await c.query("delete from scope_stewards where scope_id = $1 and person_id = (select id from persons where person_handle = $2)", [fin(), w().carol]);
+            const late = allow(h, people(), a.hana, { question, seen });
+            let waited = false;
+            for (let i = 0; i < 80 && !waited; i++) {
+              waited = (await pool().query("select 1 from pg_locks where not granted")).rows.length > 0;
+              if (!waited) await new Promise((r) => setTimeout(r, 25));
+            }
+            await c.query("commit");
+            expect(waited).toBe(true);
+            expect([await late, await status(h)]).toEqual([refused("stale"), "withheld"]);
+          } finally {
+            c.release();
+          }
+        }
+      } finally {
+        await pool().query("insert into scope_stewards (scope_id, person_id) select $1, id from persons where person_handle = $2 on conflict do nothing", [fin(), w().carol]);
+      }
+    });
+
+    it.each(["the answer", "the delete"] as const)("the last answer and the delete of another source, %s first", async (first) => {
+      const s = await note("Later");
+      const h = await become(await note("Hidden", { scope: org(), on: [await become(await note("Gone"), "erased"), s] }), "withheld");
+      await press(h, a.admin);
+      const question = await questionId(h, fin());
+      const seen = (await seenBy(question, w().carol)) as string;
+      const del = await remove(s, w().carol);
+      if (first === "the answer") {
+        const [r] = await race((over) => allow(h, fin(), w().carol, { over, question, seen }), () => del());
+        expect([r, await status(h)]).toEqual([RECORDED, "published"]);
+      } else {
+        const [, r] = await race((over) => del(over), () => allow(h, fin(), w().carol, { question, seen }));
+        expect([r, await status(h)]).toEqual([refused("changed"), "withheld"]);
+      }
     });
 
     it.each(["restore", "approve"] as const)("the approval of a correction, %s first: one current version", async (first) => {

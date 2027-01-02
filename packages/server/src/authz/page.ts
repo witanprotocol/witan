@@ -185,6 +185,25 @@ export async function checkWithheldForPage(c: PageCtx, versionId: string): Promi
   return issuePagePermit(v, { personHandle: c.person, purpose: "withheld" });
 }
 
+/**
+ * May this person answer this question of a request to bring back a hidden version (REQ-SEC-053)? `stillAsked` is the check of this moment (`items/restore.ts`), which needs the
+ * hidden row: the transaction sees it from the decision on, and no longer when that check says no. Null for every reason, a question that does not exist included.
+ */
+export async function checkRestoreAnswerForPage(c: PageCtx, questionId: string, stillAsked: (versionId: string, place: string) => Promise<boolean>): Promise<{ permit: PagePermit; place: string } | null> {
+  const r = (
+    await c.client.query<{ id: string; scope_id: string; status: string; writer_handle: string; place: string }>("select id, scope_id, status, writer_handle, place from witan_restore_question($1)", [questionId])
+  ).rows[0];
+  if (!r) return null;
+  const v: VersionRef = { id: r.id, scopeId: r.scope_id, status: r.status, writerHandle: r.writer_handle, targetScopeId: null };
+  if (!(await userMay(c, v, "restore_answer", r.place))) return null;
+  await showWithheld(c.client, [v.id]);
+  if (!(await stillAsked(v.id, r.place))) {
+    await showWithheld(c.client, []);
+    return null;
+  }
+  return { permit: issuePagePermit(v, { personHandle: c.person, purpose: "withheld" }), place: r.place };
+}
+
 const isShown = (v: VersionRef): boolean => v.status === "published" || v.status === "superseded";
 
 /**

@@ -133,7 +133,7 @@ end
 $$;
 revoke all on function witan_restore_hold(text) from public;
 
--- Locks a hidden version for a steward of its scope. No row when the caller may not, for whatever reason.
+-- Locks a hidden version, and then its request, for a steward of its scope. No row when the caller may not, for whatever reason.
 create function witan_restore_lock(vid text) returns table (id text, org_id text, scope_id text, scope_kind text, status text, writer_handle text, target_scope_id text, dek_id text)
   language plpgsql volatile security definer set search_path = pg_catalog, pg_temp as $$
 begin
@@ -142,6 +142,7 @@ begin
     return;
   end if;
   perform public.witan_restore_hold(vid);
+  perform 1 from public.restore_requests r where r.version_id = vid for update;
   return query select v.id, v.org_id, v.scope_id, v.scope_kind, v.status, v.writer_handle, v.target_scope_id, v.dek_id from public.item_versions v where v.id = vid;
 end
 $$;
@@ -149,14 +150,17 @@ revoke all on function witan_restore_lock(text) from public;
 grant execute on function witan_restore_lock(text) to witan_app;
 
 -- Brings it back, with its row of the search index when people can find it again, and gives the state it has now. The caller holds the locks above and has found that nobody
--- else has to agree. Later checks of the notes that are built on it go by the number of its event (REQ-SEC-059), so the event is there whatever the version becomes.
-create function witan_restore_apply(vid text, at timestamptz, words tsvector, vec text) returns text language plpgsql volatile security definer set search_path = pg_catalog, pg_temp as $$
+-- else has to agree. `answering`: the last answer of a request brings it back, so the server does it, and no history names who answered (REQ-SEC-053). Later checks of the notes that are built on it go by the number of its event (REQ-SEC-059), so the event is there whatever the version becomes.
+create function witan_restore_apply(vid text, answering boolean, at timestamptz, words tsvector, vec text) returns text language plpgsql volatile security definer set search_path = pg_catalog, pg_temp as $$
 declare
-  actor text := current_setting('witan.person', true);
-  via text := 'admin';
+  person text := current_setting('witan.person', true);
+  actor text := case when answering then null else person end;
+  via text := case when answering then 'system' else 'admin' end;
   plan record;
 begin
-  if coalesce(actor, '') = '' or not public.witan_stewards_shared(vid, array['withheld']) then
+  if coalesce(person, '') = '' or exists (select 1 from public.restore_confirmations c where c.version_id = vid and c.confirmed_by is null)
+     or (answering and not exists (select 1 from public.restore_requests r join public.restore_confirmations c on c.version_id = r.version_id where r.version_id = vid and r.open and c.confirmed_by = person))
+     or (not answering and not public.witan_stewards_shared(vid, array['withheld'])) then
     raise exception 'restore: the caller may not bring this version back' using errcode = '42501';
   end if;
   select * into plan from public.witan_restore_plan(vid);
@@ -175,11 +179,146 @@ begin
   return case when plan.outcome = 'older' then 'superseded' else 'published' end;
 end
 $$;
-revoke all on function witan_restore_apply(text, timestamptz, tsvector, text) from public;
-grant execute on function witan_restore_apply(text, timestamptz, tsvector, text) to witan_app;
+revoke all on function witan_restore_apply(text, boolean, timestamptz, tsvector, text) from public;
+grant execute on function witan_restore_apply(text, boolean, timestamptz, tsvector, text) to witan_app;
+
+-- Sets an open request to what has to be agreed to now. What was agreed ends when somebody has to look at a source that the request did not have, and when it was closed; a
+-- source that came back ends nothing. A place that is still asked keeps its row, and so its address.
+create function witan_restore_sync(vid text, now_checked text[], now_counted text[], asks text[]) returns void language plpgsql volatile security definer set search_path = pg_catalog, pg_temp as $$
+begin
+  update public.restore_confirmations c set confirmed_by = null, confirmed_at = null
+   where c.version_id = vid and not exists (select 1 from public.restore_requests r where r.version_id = vid and r.open and now_checked <@ r.checked);
+  update public.restore_requests r set open = true, checked = now_checked, counted = now_counted where r.version_id = vid;
+  delete from public.restore_confirmations c where c.version_id = vid and c.scope_id <> all (asks);
+  insert into public.restore_confirmations (version_id, scope_id) select vid, a from unnest(asks) a on conflict (version_id, scope_id) do nothing;
+end
+$$;
+revoke all on function witan_restore_sync(text, text[], text[], text[]) from public;
+
+-- The caller asks for a hidden version back. Whoever asks last is the one who asks. True when every place that is asked has agreed.
+create function witan_restore_ask(vid text, action text, at timestamptz, now_checked text[], now_counted text[], asks text[]) returns boolean
+  language plpgsql volatile security definer set search_path = pg_catalog, pg_temp as $$
+declare
+  person text := current_setting('witan.person', true);
+begin
+  if coalesce(person, '') = '' or not public.witan_stewards_shared(vid, array['withheld']) then
+    raise exception 'restore: the caller may not ask for this version' using errcode = '42501';
+  end if;
+  insert into public.restore_requests values (vid, true, person, action, at, now_checked, now_counted) on conflict (version_id) do nothing;
+  perform public.witan_restore_sync(vid, now_checked, now_counted, asks);
+  update public.restore_requests r set asked_by = person, action_id = action, asked_at = at where r.version_id = vid;
+  return not exists (select 1 from public.restore_confirmations c where c.version_id = vid and c.confirmed_by is null);
+end
+$$;
+revoke all on function witan_restore_ask(text, text, timestamptz, text[], text[], text[]) from public;
+grant execute on function witan_restore_ask(text, text, timestamptz, text[], text[], text[]) to witan_app;
+
+-- The question with this address, for a caller who may answer it now.
+create function witan_restore_question(question uuid) returns table (id text, scope_id text, status text, writer_handle text, place text)
+  language sql stable security definer set search_path = pg_catalog, pg_temp as $$
+  select v.id, v.scope_id, v.status, v.writer_handle, c.scope_id from public.restore_confirmations c join public.item_versions v on v.id = c.version_id
+   where c.id = question and current_setting('witan.person', true) in (select h from public.witan_restore_may_answer(c.version_id, c.scope_id) h)
+$$;
+revoke all on function witan_restore_question(uuid) from public;
+grant execute on function witan_restore_question(uuid) to witan_app;
+
+-- Locks what the answer is about, in the order of `witan_restore_lock`, and only then looks whether the caller may answer. No row when not.
+create function witan_restore_answer_lock(question uuid) returns table (id text, org_id text, scope_id text, scope_kind text, status text, writer_handle text, target_scope_id text, dek_id text)
+  language plpgsql volatile security definer set search_path = pg_catalog, pg_temp as $$
+declare
+  vid text := (select c.version_id from public.restore_confirmations c where c.id = question);
+begin
+  perform 1 from public.item_versions v where v.id = vid for update;
+  perform public.witan_restore_hold(vid);
+  perform 1 from public.restore_requests r where r.version_id = vid for update;
+  return query select v.id, v.org_id, v.scope_id, v.scope_kind, v.status, v.writer_handle, v.target_scope_id, v.dek_id
+    from public.witan_restore_question(question) q join public.item_versions v on v.id = q.id;
+end
+$$;
+revoke all on function witan_restore_answer_lock(uuid) from public;
+grant execute on function witan_restore_answer_lock(uuid) to witan_app;
+
+-- Records that the caller agrees, to the set that has to be looked at now. Gives the action of the newest request, and whether every place has agreed.
+create function witan_restore_agree(question uuid, at timestamptz, now_checked text[], now_counted text[], asks text[]) returns table (action_id text, complete boolean)
+  language plpgsql volatile security definer set search_path = pg_catalog, pg_temp as $$
+declare
+  q record;
+begin
+  select * into q from public.witan_restore_question(question);
+  if q.id is null or q.place <> all (asks) then
+    raise exception 'restore: the caller may not answer this' using errcode = '42501';
+  end if;
+  perform public.witan_restore_sync(q.id, now_checked, now_counted, asks);
+  update public.restore_confirmations c set confirmed_by = current_setting('witan.person', true), confirmed_at = at where c.id = question;
+  return query select r.action_id, not exists (select 1 from public.restore_confirmations c where c.version_id = r.version_id and c.confirmed_by is null)
+    from public.restore_requests r where r.version_id = q.id;
+end
+$$;
+revoke all on function witan_restore_agree(uuid, timestamptz, text[], text[], text[]) from public;
+grant execute on function witan_restore_agree(uuid, timestamptz, text[], text[], text[]) to witan_app;
+
+-- The caller refuses: the request ends with everything that was agreed. Its row stays, closed, for the day on which it was asked.
+create function witan_restore_refuse(question uuid) returns void language plpgsql volatile security definer set search_path = pg_catalog, pg_temp as $$
+declare
+  vid text := (select q.id from public.witan_restore_question(question) q);
+begin
+  if vid is null then
+    raise exception 'restore: the caller may not answer this' using errcode = '42501';
+  end if;
+  update public.restore_requests r set open = false where r.version_id = vid;
+  delete from public.restore_confirmations c where c.version_id = vid;
+end
+$$;
+revoke all on function witan_restore_refuse(uuid) from public;
+grant execute on function witan_restore_refuse(uuid) to witan_app;
+
+-- A request is for a version that is hidden: whatever changes that ends it.
+create function restore_requests_end() returns trigger language plpgsql security definer set search_path = pg_catalog, pg_temp as $$
+begin
+  delete from public.restore_requests where version_id = new.id;
+  return null;
+end
+$$;
+revoke all on function restore_requests_end() from public;
+create trigger item_versions_end_restore_requests after update of status on item_versions for each row when (old.status = 'withheld' and new.status <> 'withheld') execute function restore_requests_end();
+
+-- It also ends when who asked is no longer an active steward and member of the version's scope, and does not come back with the role (REQ-SEC-053). The lock makes an answer
+-- that is given at the same moment wait, and then find it closed.
+create function restore_requests_lost() returns trigger language plpgsql security definer set search_path = pg_catalog, pg_temp as $$
+declare
+  lost text[];
+begin
+  select array_agg(x.version_id) into lost from (
+    select r.version_id from public.restore_requests r join public.item_versions v on v.id = r.version_id
+     where r.open and not exists (select 1 from public.witan_place_stewards(v.scope_id) q where q.handle = r.asked_by)
+     order by r.version_id for update of r
+  ) x;
+  update public.restore_requests r set open = false where r.version_id = any (lost);
+  delete from public.restore_confirmations c where c.version_id = any (lost);
+  return null;
+end
+$$;
+revoke all on function restore_requests_lost() from public;
+create trigger scope_stewards_end_restore_requests after delete on scope_stewards for each statement execute function restore_requests_lost();
+create trigger scope_groups_end_restore_requests after delete on scope_groups for each statement execute function restore_requests_lost();
+create trigger group_members_end_restore_requests after delete on group_members for each statement execute function restore_requests_lost();
+create trigger users_end_restore_requests after delete or update of status, is_admin on users for each statement execute function restore_requests_lost();
 
 -- Down Migration
-drop function witan_restore_apply(text, timestamptz, tsvector, text);
+drop trigger users_end_restore_requests on users;
+drop trigger group_members_end_restore_requests on group_members;
+drop trigger scope_groups_end_restore_requests on scope_groups;
+drop trigger scope_stewards_end_restore_requests on scope_stewards;
+drop function restore_requests_lost();
+drop trigger item_versions_end_restore_requests on item_versions;
+drop function restore_requests_end();
+drop function witan_restore_refuse(uuid);
+drop function witan_restore_agree(uuid, timestamptz, text[], text[], text[]);
+drop function witan_restore_answer_lock(uuid);
+drop function witan_restore_question(uuid);
+drop function witan_restore_ask(text, text, timestamptz, text[], text[], text[]);
+drop function witan_restore_sync(text, text[], text[], text[]);
+drop function witan_restore_apply(text, boolean, timestamptz, tsvector, text);
 drop function witan_restore_lock(text);
 drop function witan_restore_hold(text);
 drop function witan_restore_outcome(text);
