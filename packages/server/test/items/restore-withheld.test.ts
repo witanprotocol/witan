@@ -2,15 +2,19 @@
 // Copyright 2026 The Witan Authors
 import { randomBytes } from "node:crypto";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import type { AdminActor, AuditEntryView } from "../../src/admin/api.js";
+import { auditPage, type AuditServiceDeps } from "../../src/admin/audit.js";
 import { SESSION_COOKIE, type PageSession } from "../../src/auth/sessions.js";
 import { checkWithheldForPage, establishPageContext } from "../../src/authz/page.js";
 import type { PersonHandle } from "../../src/directory/types.js";
 import { allowRestore, bringBack, mayAgree, questionForPage, refuseRestore, restoreCheck, type AnswerResult, type BringBackResult, type RestoreCheck, type RestoreDeps, type RestoreOutcome } from "../../src/items/restore.js";
 import { affectedBy, eraseSharedVersion } from "../../src/items/withhold.js";
 import { NOT_FOUND } from "../../src/tools/result.js";
+import { whatOf } from "../../src/web/admin/audit.js";
 import { pageOpener } from "../../src/web/page-open.js";
 import { formFields, startApprovalEnv, type ApprovalEnv } from "../helpers/approval.js";
 import { addGrant } from "../helpers/authz.js";
+import { textOf } from "../web/admin/harness.js";
 
 // Bringing back a hidden version (REQ-SEC-053, 059, 082).
 describe("bringing back a hidden version", () => {
@@ -372,6 +376,30 @@ describe("bringing back a hidden version", () => {
       expect(back).toMatchObject({ action: "version.restore", actor_kind: "system", actor: "", refs: [["version", h, "restored"], ["scope", org(), ""]], attrs: { status: "published" } });
       expect(back.action_id).toBe(asked.action_id);
       expect(agreed.action_id).not.toBe(asked.action_id);
+    });
+
+    it("an admin who can read the note but not the place of its source reads the same line as for a proposal (REQ-AUD-051)", async () => {
+      const h = await waiting(fin());
+      await press(h, a.admin);
+      await allow(h, fin(), w().carol);
+      const { id, handle } = await sessionOf(a.admin);
+      const d = { pool: a.e.k.db.app, audit: a.audit.audit, accounts: a.store, ring: a.e.ring, keys: a.e.k.keys, clock: a.e.k.clock, records: a.store, totpDisabled: (x) => a.guard.totpDisabled(x), sessions: a.sessions, cfg: a.e.k.db.cfg, directory: w().directory } as AuditServiceDeps;
+      const entry = async (action: string): Promise<AuditEntryView> => {
+        const p = await auditPage(d, { handle, pageSessionId: id } as AdminActor, { filters: { group: "versions" } });
+        return (p.kind === "page" ? p.entries.find((e) => e.actions[0]?.action === action && e.refs.some((r) => r.type === "other" && r.id === h)) : undefined) as AuditEntryView;
+      };
+      const line = (e: AuditEntryView) => e.actions.map((x) => textOf(whatOf(e, x).value));
+      const answer = await entry("version.declassify");
+      // She reads the note, so only the place of its source is hidden.
+      expect(answer).toMatchObject({ hasHidden: true, refs: [{ role: "withheld" }] });
+      expect(line(answer)).toEqual(["declassified versions or scopes you cannot see"]);
+      expect(line(await entry("version.restore_request"))).toEqual([expect.stringMatching(/^asked to restore a withheld version in /), expect.stringMatching(/^Witan later restored a version in /)]);
+      await join(a.admin, "G-fin");
+      try {
+        expect(line(await entry("version.declassify"))).toEqual([expect.stringMatching(/^agreed, for .+, to restore a withheld version$/)]);
+      } finally {
+        await leave(a.admin, "G-fin");
+      }
     });
 
     it("the record says so when who agrees wrote the note, and a version that it replaces has no name in its history either", async () => {
