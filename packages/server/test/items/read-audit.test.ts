@@ -4,6 +4,7 @@
 // without its record, the stored form, the period keys, the retention, and the local operator's command.
 import pg from "pg";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { surviveLostConnections } from "../../src/db/lost-connection.js";
 import { settleAlerts } from "../../src/alerts/raise.js";
 import { createServer } from "../../src/bootstrap.js";
 import { parseReadAuditArgs, ReadAuditUsage, runReadAudit } from "../../src/cli/read-audit.js";
@@ -31,6 +32,7 @@ describe("the read audit", () => {
   beforeAll(async () => {
     a = await startApprovalEnv();
     ring = new pg.Pool({ connectionString: a.e.k.db.cfg.keyringDatabaseUrl, max: 2 });
+    surviveLostConnections(ring);
     carol = await a.browserFor(a.e.w.carol);
     agRef = (await pool().query<{ ref: string }>("select ref from agents where client_id = 'ag-all'")).rows[0]?.ref as string;
     await addAgent(pool(), a.e.w.orgId, "ag-rej", "approved");

@@ -6,6 +6,7 @@
 import { randomUUID } from "node:crypto";
 import pg from "pg";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { surviveLostConnections } from "../../src/db/lost-connection.js";
 import { credentialMac } from "../../src/accounts/credential-mac.js";
 import { AccountRecordStore } from "../../src/accounts/store.js";
 import { newFactorRef } from "../../src/audit/index.js";
@@ -88,6 +89,7 @@ describe("builtin-cred entries for passkeys bound before passkey sign-in (slice 
     w = await startFactorWorld();
     owner = await createKeyringOwner(w.k.db.cfg);
     kr = new pg.Pool({ connectionString: w.k.db.cfg.keyringDatabaseUrl, max: 2 });
+    surviveLostConnections(kr);
   }, 120_000);
   afterAll(async () => {
     await kr.end();

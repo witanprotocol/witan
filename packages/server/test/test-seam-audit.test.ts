@@ -3,6 +3,7 @@
 import Fastify, { type FastifyInstance } from "fastify";
 import pg from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { surviveLostConnections } from "../src/db/lost-connection.js";
 import { createGate, type AuditGate } from "../src/audit/gate.js";
 import type { ChainHead, VerifyResult } from "../src/audit/schema-types.js";
 import { runAuditCli } from "../src/cli/audit.js";
@@ -60,6 +61,7 @@ describe("test seam: the audit log", () => {
     gate = createGate({ keys: k.keys, ring, pool: k.db.app, clock: k.clock, log: () => undefined });
     await gate.evaluate();
     kr = new pg.Pool({ connectionString: k.db.cfg.keyringDatabaseUrl, max: 2 });
+    surviveLostConnections(kr);
     const clock = new OffsetClock();
     app = Fastify({ trustProxy: true });
     registerTestSeam(app, {

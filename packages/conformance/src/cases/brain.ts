@@ -9,7 +9,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { HttpAdapter } from "../adapter.js";
 import { nextPageHref } from "../admin-driver.js";
 import { FIXTURE_DIRECTORY, FIXTURE_SCOPES, canary } from "../fixture.js";
-import { grep } from "../grep.js";
+import { grep, heldBy, withoutRandom } from "../grep.js";
 import type { HarnessListener } from "../harness.js";
 import { Browser, type Pg } from "../pages.js";
 import { confirmDeclass, confirmOnPage, deleteOnPage, historyOf, lastDeclassLookup, queueLists, readQueue, rejectDeclass, rejectOnPage, stateOf, uniq, versionPage, withdraw, type Proposed } from "./approval-support.js";
@@ -140,7 +140,7 @@ export function brainCases(w: World, harness: () => HarnessListener | undefined)
       expect(noteIds(title), "the search for F1's title does not find it").not.toContain(w.id("F1"));
       expectNoCanary([...seen.map(whole), withoutText(title, `Finance forecast ${canary("F1").title}`)], ["F1", "PF"], [w.id("F1"), w.id("PF"), f.id]);
       for (const p of [...seen, found]) {
-        expect(p.html, `${p.url.pathname}: not the name S-fin`).not.toContain("S-fin");
+        expect(withoutRandom(p.html), `${p.url.pathname}: not the name S-fin`).not.toContain("S-fin");
         expect(p.html, `${p.url.pathname}: no cursor`).not.toMatch(/cursor=/);
       }
       expect(seen[0]?.html, "Home does not link to the list").not.toContain(w.scope("S-fin"));
@@ -166,7 +166,7 @@ export function brainCases(w: World, harness: () => HarnessListener | undefined)
       same(bare, await bob.get(first.replace(f.id, other2)), [f.id, other2], "the same address without the cursor");
       for (const p of [there, links, bare]) {
         expect(p.status, `${p.url.pathname}: not found`).toBe(404);
-        for (const s of ["S-fin", "CANARY-", word]) expect(p.html, `${p.url.pathname}: no name and no title`).not.toContain(s);
+        for (const s of ["S-fin", "CANARY-", word]) expect(withoutRandom(p.html), `${p.url.pathname}: no name and no title`).not.toContain(s);
         expect(noteIds(p), p.url.pathname).toEqual([]);
         expect(mainOf(p), `${p.url.pathname}: no number`).not.toMatch(/\d+ (?:notes?|links?|results?)\b/);
       }
@@ -215,7 +215,7 @@ export function brainCases(w: World, harness: () => HarnessListener | undefined)
         const body = (await res.text()) + JSON.stringify([...res.headers]);
         expect(res.status, `a bearer token at ${path}`).not.toBe(200);
         expectNoCanary([body], ["SA1"], path === pages[2] ? [] : [w.id("SA1")]);
-        expect(body, `a bearer token at ${path}`).not.toContain("S-sales");
+        expect(withoutRandom(body), `a bearer token at ${path}`).not.toContain("S-sales");
       }
       const user = await S.person(["G-sales"]);
       await acc.enrolTotp((await acc.pageSession(user)).browser, user);
@@ -248,7 +248,7 @@ export function brainCases(w: World, harness: () => HarnessListener | undefined)
         const answers = [await nothingAt(bob, sales, "the list"), await bob.get(cursor), await nothingAt(bob, notePath(w.id("SA1")), "SA1's address"), await searchFor(bob, title), await home(bob)];
         expect(answers[1]?.status, "the cursor opens nothing").not.toBe(200);
         for (const p of answers) {
-          expect(p.html, `${p.url.pathname}: not the name`).not.toContain("S-sales");
+          expect(withoutRandom(p.html), `${p.url.pathname}: not the name`).not.toContain("S-sales");
           expect(p.html, `${p.url.pathname}: not the address`).not.toContain(sales);
           for (const id of [...noteIds(list), w.id("SA1")]) expect(noteIds(p), `${p.url.pathname}: no note of S-sales`).not.toContain(id);
           expectNoCanary([whole(p).split(title).join("")], ["SA1"]);
@@ -563,7 +563,7 @@ export function brainCases(w: World, harness: () => HarnessListener | undefined)
       paged(found, sales, "the search");
       for (const p of found) {
         for (const id of fin) expect(p.html, "no sign of S-fin").not.toContain(id);
-        expect(p.html).not.toContain("S-fin");
+        expect(withoutRandom(p.html)).not.toContain("S-fin");
         expect(p.text, "no total").not.toMatch(/\b(?:30|60|90)\+? (?:\w+ )?(?:notes?|results?|match\w*|found|more)\b|\bof (?:30|60|90)\b/i);
         expect(p.text, "no extract").not.toContain("committee");
         expect(p.html, "nothing loads the next page by itself").not.toMatch(/rel="[^"]*(?:next|prefetch|prerender|preload)|http-equiv="refresh"/i);
@@ -575,8 +575,20 @@ export function brainCases(w: World, harness: () => HarnessListener | undefined)
       for (const t of titles) expect([word, "Garden notes", "S-sales"].filter((s) => t.includes(s)), `the page title "${t}"`).toEqual([]);
 
       // Cursors: another person's, another list's, another search's, and one that is too old.
-      const cursorOf = (p: Pg): string => new URL(nextPageHref(p) as string, p.url).searchParams.get("cursor") as string;
+      const nextOf = (p: Pg, name: "cursor" | "s"): string => new URL(nextPageHref(p) as string, p.url).searchParams.get(name) as string;
+      const cursorOf = (p: Pg): string => nextOf(p, "cursor");
       const [list, search] = [cursorOf(listed[0] as Pg), cursorOf(found[0] as Pg)];
+      // What these values hold, the one place where it is looked at: the other Brain cases leave them out (`withoutRandom`). Each page is asked for twice.
+      const [listAgain, foundAgain] = [await openPlace(bob, "S-sales"), await searchFor(bob, word)];
+      const secrets = [word, "Garden notes", ...["S-sales", "S-fin", "org"].map((s) => w.scope(s)), "S-sales", "S-fin", "offset", ...fin, ...all];
+      for (const [name, values] of [
+        ["the cursor of a list", [list, cursorOf(listAgain)]],
+        ["the cursor of a search", [search, cursorOf(foundAgain)]],
+        ["the key of a kept search", [nextOf(found[0] as Pg, "s"), nextOf(foundAgain, "s")]],
+      ] as const) {
+        expect(new Set(values).size, `control: ${name} is another one each time`).toBe(2);
+        expect(heldBy(values, secrets), `what ${name} holds`).toEqual([]);
+      }
       const place = placePath(w.scope("S-sales"));
       const at = (p: Pg, cursor: string): string => `${p.url.pathname}${p.url.search}${p.url.search === "" ? "?" : "&"}cursor=${encodeURIComponent(cursor)}`;
       const frank = await session("frank");
@@ -646,7 +658,7 @@ export function brainCases(w: World, harness: () => HarnessListener | undefined)
       const waiting = await both();
       expect(whereOf(waiting[0]), "the same waiting text").toBe(whereOf(waiting[1]));
       expect(waiting[0].text).toContain("Waiting for approval");
-      for (const p of [...waiting, ...(await further(bob, await S.follow(bob, "/brain/mine"))), await home(bob)]) expect(p.html, `${p.url.pathname}: not the name S-fin`).not.toContain("S-fin");
+      for (const p of [...waiting, ...(await further(bob, await S.follow(bob, "/brain/mine"))), await home(bob)]) expect(withoutRandom(p.html), `${p.url.pathname}: not the name S-fin`).not.toContain("S-fin");
 
       await rejectOnPage(await session("dave"), q1.marker);
       await rejectDeclass(await session("carol"), second.marker);
@@ -656,7 +668,7 @@ export function brainCases(w: World, harness: () => HarnessListener | undefined)
       for (const [p, q] of [[returned[0], q1], [returned[1], second]] as const) {
         const about = between(p.text, "Written by", "Written with");
         expect(about, "no return and no cause in the history").not.toMatch(/reject|declin|refus|return/i);
-        expect(mainOf(p), "no name of a steward").not.toMatch(/carol|dave/i);
+        expect(withoutRandom(mainOf(p)), "no name of a steward").not.toMatch(/carol|dave/i);
         expect(mainOf(p), "nor a handle").not.toContain(await w.handle("carol"));
         const h = await historyOf(w, "bob", q.itemId);
         expect((h.events ?? []).map((e) => e.activity), "nor in the history a tool returns").not.toContain("reject");
@@ -767,7 +779,8 @@ export function brainCases(w: World, harness: () => HarnessListener | undefined)
       await a.removeMember("G-sales", user);
       w.forget(user);
       for (const p of [await b.get("/brain/wrote"), await nothingAt(b, there, "the list for S-sales")]) {
-        for (const s of ["S-sales", scope, ...shared.flatMap((n) => [n.id, n.title])]) expect(p.html, `${p.url.pathname}: nothing of S-sales`).not.toContain(s);
+        for (const s of [scope, ...shared.flatMap((n) => [n.id, n.title])]) expect(p.html, `${p.url.pathname}: nothing of S-sales`).not.toContain(s);
+        expect(withoutRandom(p.html), `${p.url.pathname}: not the name`).not.toContain("S-sales");
       }
       expect((await b.get("/brain/wrote")).html, "control: the org is still there").toContain(w.scope("org"));
       for (const p of [m1, m2, own[1]]) await withdraw(w, user, p);
@@ -999,7 +1012,8 @@ export function brainCases(w: World, harness: () => HarnessListener | undefined)
       await a.removeMember("G-sales", "bob");
       try {
         const p = await bob.get(address);
-        for (const s of [n.id, n.title, "S-sales"]) expect(whole(p), "(a) nothing of SA1 after the removal").not.toContain(s);
+        for (const s of [n.id, n.title]) expect(whole(p), "(a) nothing of SA1 after the removal").not.toContain(s);
+        expect(withoutRandom(whole(p)), "(a) not the name of its place").not.toContain("S-sales");
       } finally {
         await a.addMember("G-sales", "bob");
         w.forget("bob");
