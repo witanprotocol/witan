@@ -12,7 +12,7 @@ import { FIXTURE_DIRECTORY, FIXTURE_SCOPES, canary } from "../fixture.js";
 import { grep } from "../grep.js";
 import type { HarnessListener } from "../harness.js";
 import { Browser, type Pg } from "../pages.js";
-import { confirmDeclass, confirmOnPage, deleteOnPage, historyOf, queueLists, readQueue, rejectDeclass, rejectOnPage, stateOf, uniq, versionPage, withdraw, type Proposed } from "./approval-support.js";
+import { confirmDeclass, confirmOnPage, deleteOnPage, historyOf, lastDeclassLookup, queueLists, readQueue, rejectDeclass, rejectOnPage, stateOf, uniq, versionPage, withdraw, type Proposed } from "./approval-support.js";
 import { between, brainSupport, lit, madeUpWord, mainOf, noteIds, noteLinks, notePath, placePath, randomScopeId, randomVersionId, whereOf, whole } from "./brain-support.js";
 import { fixtureSanity, getItem } from "./leak.js";
 import { signedInContext } from "./playwright-support.js";
@@ -302,60 +302,66 @@ export function brainCases(w: World, harness: () => HarnessListener | undefined)
       expect((page as Pg).html, "without F1's title").not.toContain(canary("F1").title);
       await withdraw(w, "hana", b2);
 
-      // (d) The title of her own note, which draws on F1.
+      // (d) The title of her own note, which draws on F1. Her part is played by an account of its own: Mine then shows N alone. hana's holds B2 and notes of earlier
+      // cases, and the scopes those hold would hide a server that forgets what N draws on.
+      const reader = await S.person(["G-fin"]);
       await quiet();
-      expect((await getItem(w, "hana", "claude", f1)).isError).toBe(false);
-      const n = await write("hana");
+      expect((await getItem(w, reader, "claude", f1)).isError).toBe(false);
+      const n = await write(reader);
       expect((await sourcesOf(n)).observed, "control: N draws on F1").toContain(`${f1} ${fin}`);
       await quiet();
-      await further(await session("hana"), await S.follow(await session("hana"), "/brain/mine"), n.versionId);
-      const b3 = await write("hana", { target: "org" });
-      expect(await listedOf(b3), "(d) S-fin is in its listed scopes").toContain(fin);
+      await further(await session(reader), await S.follow(await session(reader), "/brain/mine"), n.versionId);
+      const b3 = await write(reader, { target: "org" });
+      expect(await listedOf(b3), "(d) S-fin is its one listed scope").toEqual([fin]);
       expect((await sourcesOf(b3)).all.filter((s) => s.startsWith(f1) || s.startsWith(n.versionId)), "(d) neither F1 nor N is a source").toEqual([]);
-      expect(await asks(b3), "(d) B3 waits for a steward of S-fin").toContain(fin);
-      await withdraw(w, "hana", b3);
+      expect(await asks(b3), "(d) B3 waits for a steward of S-fin, and for nobody else").toEqual([fin]);
+      expect(await requestPage(await session("carol"), b3), `(d) carol is offered the request (${lastDeclassLookup})`).toBeDefined();
+      await withdraw(w, reader, b3);
     });
     it("TC-LEAK-093 (g) a title seen before her own note is deleted still makes her next note wait, and one she did not see again does not", { timeout: 900_000 }, async () => {
       // REQ-SEC-084 item 3, 070 item 7; REQ-ERA-001
       const [f1, fin] = [w.id("F1"), w.scope("S-fin")];
-      const fromTitles = async (): Promise<Proposed> => {
+      const fromTitles = async (writer: string): Promise<Proposed> => {
         await quiet();
-        await seeTitle(await session("hana"), "S-fin", f1);
-        const n = await write("hana");
+        await seeTitle(await session(writer), "S-fin", f1);
+        const n = await write(writer);
         expect(await listedOf(n), "control: N keeps S-fin as a listed scope").toEqual([fin]);
         return n;
       };
-      const fromF1 = async (): Promise<Proposed> => {
+      const fromF1 = async (writer: string): Promise<Proposed> => {
         await quiet();
-        expect((await getItem(w, "hana", "claude", f1)).isError).toBe(false);
-        const n = await write("hana");
+        expect((await getItem(w, writer, "claude", f1)).isError).toBe(false);
+        const n = await write(writer);
         expect((await sourcesOf(n)).observed, "control: N draws on F1").toContain(`${f1} ${fin}`);
         return n;
       };
       for (const { label, setup, sees, waits } of [
-        { label: "B5", setup: fromTitles, sees: async (n: Proposed) => void (await note(await session("hana"), n.versionId)), waits: true },
-        { label: "B6", setup: fromF1, sees: async (n: Proposed) => void (await further(await session("hana"), await S.follow(await session("hana"), "/brain/mine"), n.versionId)), waits: true },
+        { label: "B5", setup: fromTitles, sees: async (writer: string, n: Proposed) => void (await note(await session(writer), n.versionId)), waits: true },
+        { label: "B6", setup: fromF1, sees: async (writer: string, n: Proposed) => void (await further(await session(writer), await S.follow(await session(writer), "/brain/mine"), n.versionId)), waits: true },
         { label: "control", setup: fromTitles, sees: () => Promise.resolve(), waits: false },
       ]) {
-        const n = await setup();
+        // A person of their own for each step: Mine then shows N alone. A note an earlier case left there could draw on a scope carol is not in, and she would rightly not be
+        // offered the request (REQ-SEC-037); the note of the step before holds S-fin itself, and would hide a server that forgets what N drew on.
+        const writer = await S.person(["G-fin"]);
+        const n = await setup(writer);
         await quiet();
-        await sees(n);
-        const r = await w.call("hana", "claude", "brain_delete", { item_id: n.itemId });
+        await sees(writer, n);
+        const r = await w.call(writer, "claude", "brain_delete", { item_id: n.itemId });
         expect(r.isError, r.text).toBe(false);
         expect(await listedOf(n), `${label}: no listed scope is left with N`).toEqual([]);
-        const next = await write("hana", { target: "org" });
+        const next = await write(writer, { target: "org" });
         try {
           expect((await sourcesOf(next)).all.filter((x) => x.startsWith(f1)), `${label}: F1 is in no source set`).toEqual([]);
           if (waits) {
-            expect(await listedOf(next), `${label}: S-fin is in its listed scopes`).toContain(fin);
-            expect(await asks(next), `${label}: a steward of S-fin is asked`).toContain(fin);
+            expect(await listedOf(next), `${label}: S-fin is its one listed scope`).toEqual([fin]);
+            expect(await asks(next), `${label}: a steward of S-fin is asked, and nobody else`).toEqual([fin]);
             await hiddenFrom("dave", next, label);
-            expect(await requestPage(await session("carol"), next), `${label}: carol is offered the request`).toBeDefined();
+            expect(await requestPage(await session("carol"), next), `${label}: carol is offered the request (${lastDeclassLookup})`).toBeDefined();
           } else {
             expect(await queueLists(await session("dave"), next.marker), `${label}: it is in dave's queue at once`).toBe(true);
           }
         } finally {
-          await withdraw(w, "hana", next);
+          await withdraw(w, writer, next);
         }
       }
     });

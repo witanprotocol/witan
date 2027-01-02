@@ -204,18 +204,27 @@ export const declassQueueOf = async (b: Browser): Promise<Pg> => {
   return q;
 };
 
+/** What the last `declassPage` was answered, for a failure message: each list page and each request opened, with its status. */
+export let lastDeclassLookup = "no lookup yet";
 /**
  * The declassification page of the version whose title carries `marker`; undefined when no page of the steward's queue offers it. The list shows 25 requests a page in the
  * order of the request IDs, which says nothing of when a request was made, so every page is read. Opening a request records what it can carry as read by the
  * steward (REQ-SEC-070 item 5): a case that then looks at what she writes passes the IDs of the version's own `requests`, and no other request is opened.
  */
 export async function declassPage(b: Browser, marker: string, requests?: readonly string[]): Promise<{ queue: Pg; page: Pg } | undefined> {
+  const seen: string[] = [];
+  const say = (line: string): void => {
+    seen.push(line);
+    lastDeclassLookup = seen.join("; ");
+  };
   let queue = await declassQueueOf(b);
   for (let i = 0; i < QUEUE_PAGE_LIMIT; i++) {
+    say(`list page ${i + 1}: ${queue.status}, ${new Set(queue.links().map((l) => l.href).filter((h) => /\/declassifications\/[^/]+$/.test(h))).size} requests${queue.text.includes("out of date") ? ", out of date" : ""}`);
     // The list names no title and no source (REQ-SEC-037): the request is found by opening each one and looking for the marker in the proposal it shows.
     for (const link of queue.links().filter((l) => /\/declassifications\/[^/]+$/.test(l.href))) {
       if (requests && !requests.some((id) => link.href.endsWith(`/declassifications/${id}`))) continue;
       const page = await b.get(new URL(link.href, queue.url));
+      say(`${page.url.pathname}: ${page.status}, ${page.text.includes(marker) ? "the proposal" : `not the proposal (${page.text.slice(0, 60)})`}`);
       if (page.text.includes(marker)) return { queue, page };
     }
     const next = nextPageHref(queue);
