@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { settleAllAlerts } from "../../src/alerts/raise.js";
 import { ID_PREFIXES, mintId } from "../../src/ids.js";
 import { formFields, overtakeReads, startApprovalEnv, type ApprovalEnv } from "../helpers/approval.js";
 import type { Browser } from "../helpers/factors.js";
@@ -17,6 +18,7 @@ describe("the pages for hidden notes", () => {
   beforeEach(async () => {
     await a.e.reset();
     await pool().query("truncate item_numbers");
+    await settleAllAlerts();
     await pool().query("delete from integrity_alerts");
     a.logs.length = 0;
   });
@@ -73,7 +75,8 @@ describe("the pages for hidden notes", () => {
   };
   const join = (person: string, group: "G-fin" | "G-hr") => pool().query("insert into group_members (group_id, person_id) select md5($1)::uuid, id from persons where person_handle = $2", [group, person]);
   const leave = (person: string, group: "G-fin" | "G-hr") => pool().query("delete from group_members where group_id = md5($1)::uuid and person_id = (select id from persons where person_handle = $2)", [group, person]);
-  const alerts = async () => (await pool().query<{ kind: string }>("select kind from integrity_alerts")).rows.map((r) => r.kind);
+  // The server never waits for an alert that it records.
+  const alerts = async () => (await settleAllAlerts(), await pool().query<{ kind: string }>("select kind from integrity_alerts")).rows.map((r) => r.kind);
   const ask = async (id: string) => {
     const admin = await a.browserFor(a.admin);
     const shown = await read(admin, `/hidden/${id}`);
