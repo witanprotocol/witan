@@ -5,6 +5,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { applyRlsSettings } from "../../src/authz/context.js";
 import { openProposal, qualifyingStewards, removedSourceWalk, requirementScopes, type SourceFact } from "../../src/items/declass.js";
 import type { SnapshotRow } from "../../src/items/provenance.js";
+import { storedSources } from "../../src/items/restore.js";
 import { startToolEnv, type ToolEnv } from "../helpers/tools.js";
 
 const row = (versionId: string, recordedScopeId: string, kind: SnapshotRow["kind"] = "declared", viaVersionId: string | null = null): SnapshotRow => ({ versionId, recordedScopeId, kind, viaVersionId });
@@ -60,6 +61,108 @@ describe("removedSourceWalk", () => {
     const rows = [row("v0", "s0")];
     for (let i = 1; i <= 500; i++) rows.push(row(`v${i}`, `s${i}`, "chain", `v${i - 1}`));
     expect(walk(rows, {})).toHaveLength(501);
+  });
+});
+
+// REQ-SEC-053: what an answer is given for, with the real walk. Random notes built on random notes, and one hidden note, which is looked at now and then while the others are
+// approved, hidden, brought back and deleted. An answer ends when a recorded source left since the last look and is still gone, and for no other reason.
+describe("storedSources", () => {
+  it("in random graphs a source that leaves always adds an entry, and nothing else adds one", () => {
+    interface Made {
+      scope: string;
+      status: "pending" | "published" | "withheld" | "erased";
+      events: Array<[string, bigint]>;
+      rows: SnapshotRow[];
+    }
+    let seed = 7;
+    const random = (n: number): number => (seed = (seed * 48271) % 2147483647) % n;
+    const seen = { looks: 0, left: 0, missed: 0, forNothing: 0 };
+    for (let graph = 0; graph < 60_000; graph++) {
+      let clock = 0n;
+      const notes = new Map<string, Made>();
+      const at = (id: string) => notes.get(id) as Made;
+      const gone = (id: string) => ["withheld", "erased"].includes(at(id).status);
+      const record = (n: Made, event: string, status: Made["status"]) => {
+        n.events.push([event, ++clock]);
+        n.status = status;
+      };
+      /** With the rows that a real write stores: the direct ones, some also recorded in a private place, and all that these name, through what they have it from. */
+      const add = (id: string, scope: string, direct: ReadonlySet<string>, status: "pending" | "published") => {
+        const rows = [...direct].flatMap((d) => [row(d, at(d).scope, "observed"), ...(random(6) === 0 ? [row(d, "private", "observed")] : [])]);
+        for (const d of direct) {
+          for (const r of at(d).rows) {
+            const via = r.viaVersionId ?? d;
+            const there = rows.some((x) => x.versionId === r.versionId && x.recordedScopeId === r.recordedScopeId && (x.kind !== "chain" || x.viaVersionId === via));
+            if (r.recordedScopeId !== "private" && !there) rows.push(row(r.versionId, r.recordedScopeId, "chain", via));
+          }
+        }
+        const made: Made = { scope, status, events: [], rows };
+        record(made, "write", status);
+        if (status === "published") record(made, "approve", status);
+        notes.set(id, made);
+      };
+      const ids = Array.from({ length: 3 + random(5) }, (_, i) => `v${i}`);
+      for (const [i, id] of ids.entries()) {
+        const direct = new Set(Array.from({ length: i && random(3) }, () => `v${random(i)}`));
+        add(id, ["s1", "s2", "s3"][random(3)] as string, direct, random(8) === 0 ? "pending" : "published");
+      }
+      add("hidden", "org", new Set([ids.at(-1) as string, ...Array.from({ length: random(3) }, () => `v${random(ids.length)}`)]), "published");
+      const hidden = at("hidden");
+      const sources = [...new Set(hidden.rows.map((r) => r.versionId))];
+      const factOf = (id: string): SourceFact => {
+        const n = at(id);
+        const last = (...events: string[]) => n.events.findLast(([e]) => events.includes(e))?.[1] ?? null;
+        const letThrough = last("approve", "restore");
+        return {
+          known: true,
+          passes: n.status === "published" && hidden.rows.every((r) => r.versionId !== id || r.recordedScopeId === n.scope),
+          goneFrom: gone(id) ? n.scope : null,
+          goneAt: n.events.find(([e, when]) => (e === "withhold" || e === "delete") && when > (letThrough ?? 0n))?.[1] ?? null,
+          letThrough,
+          written: last("write"),
+        };
+      };
+      const look = () => {
+        const facts = new Map([...sources, "hidden"].map((id) => [id, factOf(id)]));
+        return storedSources(hidden.rows, facts, removedSourceWalk(hidden.rows, facts, "hidden"));
+      };
+      const left = new Set<string>();
+      let before: string[] | null = null;
+      for (let step = 0; step < 14; step++) {
+        const id = `v${random(ids.length)}`;
+        const n = at(id);
+        if (n.status === "pending") record(n, "approve", "published");
+        else if (n.status === "withheld" && random(3)) record(n, "restore", "published");
+        else if (n.status === "withheld") record(n, "delete", "erased");
+        else if (n.status === "published" && random(2)) {
+          record(n, "delete", "erased");
+          left.add(id);
+          for (const [other, built] of notes) {
+            if (built.status !== "published" || !built.rows.some((r) => r.versionId === id)) continue;
+            record(built, "withhold", "withheld");
+            left.add(other);
+          }
+        }
+        // Before the note itself is hidden nobody can answer for it.
+        if (hidden.status === "published") left.clear();
+        if (hidden.status === "published" || random(3)) continue;
+        const now = look();
+        if (before) {
+          const was = before;
+          const stillGone = sources.some((s) => left.has(s) && gone(s));
+          const ends = now.some((x) => !was.includes(x));
+          seen.looks++;
+          if (stillGone) seen.left++;
+          if (stillGone && !ends) seen.missed++;
+          if (!stillGone && ends) seen.forNothing++;
+        }
+        before = now;
+        left.clear();
+      }
+    }
+    expect(seen).toMatchObject({ missed: 0, forNothing: 0 });
+    expect(seen.left).toBeGreaterThan(1000);
+    expect(seen.looks).toBeGreaterThan(2 * seen.left);
   });
 });
 

@@ -7,6 +7,7 @@ import { auditPage, type AuditServiceDeps } from "../../src/admin/audit.js";
 import { SESSION_COOKIE, type PageSession } from "../../src/auth/sessions.js";
 import { checkWithheldForPage, establishPageContext } from "../../src/authz/page.js";
 import type { PersonHandle } from "../../src/directory/types.js";
+import { eraseVersion } from "../../src/items/erase.js";
 import { allowRestore, bringBack, mayAgree, offeredRestores, questionForPage, refuseRestore, restoreCheck, type AnswerResult, type BringBackResult, type RestoreCheck, type RestoreDeps, type RestoreOutcome } from "../../src/items/restore.js";
 import { affectedBy, eraseSharedVersion, eraseWithheldVersion } from "../../src/items/withhold.js";
 import { NOT_FOUND } from "../../src/tools/result.js";
@@ -110,11 +111,11 @@ describe("bringing back a hidden version", () => {
       const z = await note("Company note", { scope: org(), on: [f] });
       const y = await note("Another", { scope: org(), on: [z] });
       await become(y, "withheld");
-      expect(await ask(y, a.admin, (c) => c)).toEqual({ checked: [], compared: [], asks: [], counted: [], known: true });
+      expect(await ask(y, a.admin, (c) => c)).toEqual({ checked: [], compared: [], stored: [], asks: [], counted: [], known: true });
       await become(z, "withheld");
-      expect(await ask(y, a.admin, (c) => c)).toEqual({ checked: [`${z} ${org()}`], compared: [`${z} ${org()}`, `${z} ${org()} gone ?`], asks: [], counted: [], known: true });
+      expect(await ask(y, a.admin, (c) => c)).toEqual({ checked: [`${z} ${org()}`], compared: [`${z} ${org()}`, `${z} ${org()} gone ?`], stored: [`${z} gone ?`, `${z} ${org()}`].sort(), asks: [], counted: [], known: true });
       await become(f, "erased");
-      expect(await ask(y, a.admin, async (c, agree) => [c, await agree(fin()), await agree(people())])).toEqual([{ checked: [`${f} ${fin()}`, `${z} ${org()}`].sort(), compared: [f, z].flatMap((id) => [`${id} ${id === f ? fin() : org()}`, `${id} ${id === f ? fin() : org()} gone ?`]).sort(), asks: [fin()], counted: [fin()], known: true }, [w().carol], []]);
+      expect(await ask(y, a.admin, async (c, agree) => [c, await agree(fin()), await agree(people())])).toEqual([{ checked: [`${f} ${fin()}`, `${z} ${org()}`].sort(), compared: [f, z].flatMap((id) => [`${id} ${id === f ? fin() : org()}`, `${id} ${id === f ? fin() : org()} gone ?`]).sort(), stored: [`${f} ${fin()}`, `${f} gone ?`, `${z} ${org()}`, `${z} gone ?`].sort(), asks: [fin()], counted: [fin()], known: true }, [w().carol], []]);
       await become(z, "erased");
       expect(await asks(y)).toEqual([fin()]);
     });
@@ -650,6 +651,7 @@ describe("bringing back a hidden version", () => {
     type Made = Awaited<ReturnType<typeof setup>>;
     const back = async (id: string) => expect(await press(id, a.hana)).toEqual(BACK);
     const deleted = async (id: string) => expect(await (await remove(id, a.hana))()).toMatchObject({ kind: "erased" });
+    let mine = "";
 
     it.each([
       ["hidden, brought back, deleted", "hidden", async (m: Made) => (await back(m.p), await deleted(m.p)), true],
@@ -665,6 +667,15 @@ describe("bringing back a hidden version", () => {
       ["readable and recorded in two places, deleted", "readable", async (m: Made) => deleted(m.p), true, async (m: Made) => a.e.source(m.h, m.p, "observed", w().scopes.priv.alice)],
       ["readable, gone without an event", "readable", async (m: Made) => void (await become(m.p, "erased")), true],
       ["hidden, brought back", "hidden", async (m: Made) => back(m.p), false],
+      ["hidden, and the writer deletes a private note of their own that it was built on too", "hidden", async () => {
+        const caller = await a.e.ctxFor(w().alice);
+        await caller.abort();
+        const d = deps();
+        expect(await eraseVersion({ keys: d.keys, ring: d.ring, transition: d.transition, clock: d.clock, audit: a.audit.audit, directory: d.context.directory }, { versionId: mine, caller })).toMatchObject({ kind: "erased" });
+      }, false, async (m: Made) => {
+        mine = await a.e.put({ scope: w().scopes.priv.alice, kind: "private", status: "private", writer: w().alice, title: "Mine", content: "c" });
+        await a.e.source(m.h, mine, "observed", w().scopes.priv.alice);
+      }],
       ["hidden, deleted for good", "hidden", async (m: Made) => void expect(await destroy(m.p, a.hana)).toMatchObject({ kind: "erased" }), false],
     ] as Array<[string, "hidden" | "readable", (m: Made) => Promise<void>, boolean, ((m: Made) => Promise<void>)?]>)("%s", async (_what, source, then, ends, first) => {
       const m = await setup(source);
@@ -678,6 +689,56 @@ describe("bringing back a hidden version", () => {
       expect(await confirmations(m.h)).toEqual(expect.arrayContaining([{ scope_id: fin(), confirmed_by: w().carol }, { scope_id: people(), confirmed_by: null }]));
       expect(await allow(m.h, people(), a.hana)).toEqual(RECORDED);
       expect(await status(m.h)).toBe("published");
+    });
+
+    /** Three notes, each built on the one before it, and a note of the Company built on the last one and on a deleted one of Finance. The first one is deleted, so the rest is hidden. */
+    const line = async (middle = people()) => {
+      const n1 = await note("First", { scope: people() });
+      const n2 = await note("Second", { scope: middle, on: [n1] });
+      const n3 = await note("Third", { scope: people(), on: [n2] });
+      const h = await note("Company note", { scope: org(), on: [await become(await note("Finance source"), "erased"), n3] });
+      await deleted(n1);
+      expect([await status(n2), await status(n3), await status(h)]).toEqual(["withheld", "withheld", "withheld"]);
+      return { n2, n3, h };
+    };
+
+    it.each([["still gone", true], ["back too", false]] as const)("behind a note that came back, %s", async (_what, ends) => {
+      const { n2, n3, h } = await line();
+      await press(h, a.admin);
+      expect(await allow(h, people(), a.hana)).toEqual(RECORDED);
+      await back(n2);
+      if (ends) await deleted(n2);
+      await back(n3);
+      expect(await allow(h, fin(), w().carol)).toEqual(RECORDED);
+      expect(await status(h)).toBe(ends ? "withheld" : "published");
+    });
+
+    it("behind a note that came back, in a place that nobody asks about any more: the next press does not bring the note back", async () => {
+      const { n2, n3, h } = await line(fin());
+      await pool().query("delete from version_sources where version_id = $1 and source_version_id not in ($2, $3) and kind <> 'chain'", [h, n2, n3]);
+      await press(h, a.admin);
+      expect(await allow(h, people(), a.hana)).toEqual(RECORDED);
+      // The note of Finance was built on one of People, and the third one on that of Finance: each comes back with the yes of the other place.
+      expect(await press(n2, w().carol)).toEqual(SENT);
+      expect(await allow(n2, people(), a.hana)).toEqual(RECORDED);
+      expect(await (await remove(n2, w().carol))()).toMatchObject({ kind: "erased" });
+      expect(await press(n3, a.hana)).toEqual(SENT);
+      expect(await allow(n3, fin(), w().carol)).toEqual(RECORDED);
+      expect(await status(n3)).toBe("published");
+      expect(await press(h, a.admin)).toEqual(SENT);
+      expect([await status(h), await confirmations(h)]).toEqual(["withheld", [{ scope_id: people(), confirmed_by: null }]]);
+    });
+
+    it("that an open page is not about: the answer from that page counts, and the older one ends", async () => {
+      const { n2, n3, h } = await line();
+      for (const id of [n2, n3]) await back(id);
+      await press(h, a.admin);
+      expect(await allow(h, people(), a.hana)).toEqual(RECORDED);
+      const seen = (await seenBy(await questionId(h, fin()), w().carol)) as string;
+      await deleted(n2);
+      await back(n3);
+      expect(await allow(h, fin(), w().carol, { seen })).toEqual(RECORDED);
+      expect([await status(h), await confirmations(h)]).toEqual(["withheld", expect.arrayContaining([{ scope_id: fin(), confirmed_by: w().carol }, { scope_id: people(), confirmed_by: null }])]);
     });
 
     it("between the page and the answer: nothing is recorded and the page is shown again", async () => {

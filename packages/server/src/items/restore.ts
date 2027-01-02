@@ -16,8 +16,9 @@ import { stewardScopesOf } from "../directory/stewards.js";
 import type { Embedder } from "../search/embedder.js";
 import { tsvParams, tsvSql, vectorLiteral } from "../search/projection.js";
 import { windowOpen } from "./approve.js";
-import { removedSourceWalk, sourceFacts, storedSnapshot, type Reached } from "./declass.js";
+import { removedSourceWalk, sourceFacts, storedSnapshot, type Reached, type SourceFact } from "./declass.js";
 import { storedListedScopes } from "./listed.js";
+import type { SnapshotRow } from "./provenance.js";
 import { retryOnDeadlock, sealedRow, type LockedRow } from "./reject.js";
 import type { SealedRow } from "./store.js";
 import { indexTextOf, type ItemBody } from "./sealing.js";
@@ -29,14 +30,30 @@ type Db = Pick<Pool | PoolClient, "query">;
 export interface RestoreCheck {
   /** The sources that somebody has to look at, each as its version and a place. */
   checked: string[];
-  /** The same, and once more for each that is gone, with when it left: what an answer is given for. One that leaves adds an entry, and one that comes back adds none. */
+  /** The same, and once more for each that is gone, with when it left: the state that an open page was made for. */
   compared: string[];
+  /** What an answer is given for (`storedSources`). */
+  stored: string[];
   /** The places whose steward has to agree. */
   asks: string[];
   /** The places that each of those stewards has to be a member of, because the text may carry content of any of them (REQ-SEC-037). */
   counted: string[];
   /** False when the server does not know a place that it would have to ask: then nobody can agree, and the version stays hidden. */
   known: boolean;
+}
+
+const pair = (r: Reached): string => `${r.versionId} ${r.recordedScopeId}`;
+
+/**
+ * What an answer is given for: the sources that somebody has to look at, and every recorded source that is gone, with when it left. One that leaves adds an entry, and that
+ * ends the answers given before it; one that comes back adds none. Also for a source that the walk does not reach: one before it can be back and end the walk there.
+ */
+export function storedSources(rows: readonly SnapshotRow[], facts: ReadonlyMap<string, SourceFact>, reached: readonly Reached[]): string[] {
+  const left = rows.flatMap((r) => {
+    const fact = facts.get(r.versionId);
+    return fact?.goneFrom ? [`${r.versionId} gone ${fact.goneAt ?? "?"}`] : [];
+  });
+  return [...new Set([...reached.map(pair), ...left])].sort();
 }
 
 /**
@@ -59,7 +76,6 @@ export async function restoreCheck(db: Db, versionId: string): Promise<RestoreCh
   const asks = new Set(reached.map((r) => r.recordedScopeId).filter((id) => !fits(id)));
   const counted = new Set(places.filter((id) => !fits(id)));
   if (direct.some((r) => r.kind === "request")) for (const id of [...directPlaces.filter((p) => scopes.get(p)?.kind === "group"), ...listed]) counted.add(id);
-  const pair = (r: Reached): string => `${r.versionId} ${r.recordedScopeId}`;
   const compared = reached.flatMap((r) => {
     const fact = facts.get(r.versionId);
     return [pair(r), ...(fact?.goneFrom ? [`${pair(r)} gone ${fact.goneAt ?? "?"}`] : [])];
@@ -67,6 +83,7 @@ export async function restoreCheck(db: Db, versionId: string): Promise<RestoreCh
   return {
     checked: reached.map(pair).sort(),
     compared: compared.sort(),
+    stored: storedSources(rows, facts, reached),
     asks: [...asks].sort(),
     counted: [...counted].sort(),
     known: [...asks].every((id) => scopes.has(id)) && reached.every((r) => facts.get(r.versionId)?.known === true),
@@ -260,7 +277,7 @@ export async function bringBack(deps: RestoreDeps, input: BringBackInput): Promi
       make: async (tx, row) => {
         const actionId = deps.audit.newActionId();
         // With a place that is not known the request is kept and offered to nobody.
-        const asked = [versionId, actionId, deps.clock.now(), check.compared, check.counted, check.known ? check.asks : []];
+        const asked = [versionId, actionId, deps.clock.now(), check.stored, check.counted, check.known ? check.asks : []];
         const { rows } = await tx.query<{ complete: boolean }>("select witan_restore_ask($1, $2, $3, $4, $5, $6) as complete", asked);
         back = check.known && rows[0]?.complete === true;
         const common = { actionId, actor: pageActor(session), scope: row.scopeId };
@@ -329,7 +346,7 @@ export async function allowRestore(deps: RestoreDeps, input: AnswerInput & { see
       },
       make: async (tx, row) => {
         const at = deps.clock.now();
-        const { rows } = await tx.query<{ action_id: ActionId; complete: boolean }>("select action_id, complete from witan_restore_agree($1, $2, $3, $4, $5)", [questionId, at, check.compared, check.counted, check.asks]);
+        const { rows } = await tx.query<{ action_id: ActionId; complete: boolean }>("select action_id, complete from witan_restore_agree($1, $2, $3, $4, $5)", [questionId, at, check.stored, check.counted, check.asks]);
         const asked = rows[0] as { action_id: ActionId; complete: boolean };
         const agreed = actions.versionDeclassify({ actor: pageActor(session), withheld: row.id, sourceScope: place, self: row.writerHandle === session.handle });
         if (!asked.complete) return [agreed];

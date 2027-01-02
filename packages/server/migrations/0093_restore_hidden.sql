@@ -19,7 +19,7 @@ revoke all on function witan_source_facts(text[], text[]) from public;
 grant execute on function witan_source_facts(text[], text[]) to witan_app;
 
 -- The request to bring back a hidden version: one row for a version, whether it is open or not. `checked` holds the sources that somebody had to look at, each as its version
--- and a place, and once more with the time when it is gone; `counted` the places that who agrees must be a member of. IDs only.
+-- and a place, and every recorded source that is gone, looked at or not, with the time; `counted` the places that who agrees must be a member of. IDs only.
 create table restore_requests (
   version_id text primary key references item_versions (id) on delete cascade,
   open boolean not null,
@@ -185,8 +185,8 @@ $$;
 revoke all on function witan_restore_apply(text, boolean, timestamptz, tsvector, text) from public;
 grant execute on function witan_restore_apply(text, boolean, timestamptz, tsvector, text) to witan_app;
 
--- Sets an open request to what has to be agreed to now. What was agreed ends when somebody has to look at a source that the request did not have, or that is gone since, and when
--- it was closed; a source that came back ends nothing. A place that is still asked keeps its row, and so its address.
+-- Sets an open request to what has to be agreed to now. What was agreed ends when somebody has to look at a source that the request did not have, when any recorded source is gone
+-- since, and when it was closed; a source that came back ends nothing. A place that is still asked keeps its row, and so its address.
 create function witan_restore_sync(vid text, now_checked text[], now_counted text[], asks text[]) returns void language plpgsql volatile security definer set search_path = pg_catalog, pg_temp as $$
 begin
   update public.restore_confirmations c set confirmed_by = null, confirmed_at = null
