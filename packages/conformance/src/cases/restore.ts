@@ -5,7 +5,7 @@
 // (spec/security/crypto/conformance-cases.md) and the records of a restore of TC-AUD-004 (spec/audit-log.md). Written from the spec text. The cases whose setup is that of
 // another case are with it, in delete-shared.ts: TC-LEAK-036, 084 (run 5), 116 (run 3), TC-POIS-041 (run 2) and 073 (c) and (d). Every case works on notes of its own.
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
-import { ADMIN_FORM } from "../admin-driver.js";
+import { ADMIN_FORM, nextPageHref, rowsOf } from "../admin-driver.js";
 import type { Browser, Pg } from "../pages.js";
 import { asksOf, confirmDeclass, declassPage, historyOf, propose, queueLists, readQueue, rejectOnPage, shape, stateOf, stepUpAccepted, withdraw, type Proposed } from "./approval-support.js";
 import { auditReader } from "./audit-read.js";
@@ -18,7 +18,7 @@ export function restoreCases(w: World): void {
   const a = w.adapter;
   const acc = a.accounts;
   const { mark, since } = auditReader(a);
-  const { session, cite, publish, newF1, newZ1, reads, privateNote, proposeAgain, correction, correct, erase, deleteShared, expectNotFound, withMembers, noTrace, hiddenPath, hiddenList, openHidden, bringBack, deleteHidden, restoreRequest, answerRestore, asksFor } = sharedNotes(w);
+  const { session, cite, publish, newF1, newZ1, reads, privateNote, proposeAgain, correction, correct, erase, deleteShared, expectNotFound, withMembers, noTrace, hiddenPath, hiddenList, openHidden, bringBack, deleteHidden, restoreRequest, answerRestore, restoreAsks, asksFor } = sharedNotes(w);
   const dekOf = async (p: Proposed): Promise<string> => (await a.sql("item", `select dek_id from item_versions where id = '${p.versionId}'`)).trim();
   const wrapsOf = async (dek: string): Promise<number> => Number((await a.sql("keyring", `select count(*) from item_data_keys where dek_id = '${dek}'`)).trim());
   const entriesOf = async (user: string): Promise<number> => Number((await a.sql("item", `select count(*) from readlog.entries where person_handle = '${await w.handle(user)}'`)).trim());
@@ -138,7 +138,7 @@ export function restoreCases(w: World): void {
       });
     });
 
-    it("TC-POIS-033 a source that is still published: its steward is not asked, and whoever agrees is a member of its scope", { timeout: 300_000 }, async () => {
+    it("TC-POIS-033 fifth run, a source that is still published: its steward is not asked, and whoever agrees is a member of its scope", { timeout: 300_000 }, async () => {
       // REQ-SEC-053, 037
       await withMembers([["G-sales", "alice"]], async () => {
         const f1 = await newF1();
@@ -152,6 +152,65 @@ export function restoreCases(w: World): void {
         await withMembers([["G-sales", "carol"]], () => answerRestore("carol", p, "confirm"));
         expect(await stateOf(w, p)).toBe("published");
       });
+    });
+
+    it("TC-POIS-033 sixth and seventh run: a confirmation ends when a source is deleted after it, also one that had come back in between", { timeout: 900_000 }, async () => {
+      // REQ-SEC-053
+      await withMembers([["G-sales", "alice"], ["G-sales", "carol"], ["G-fin", "frank"]], async () => {
+        for (const run of ["sixth run", "seventh run"] as const) {
+          const y0 = await publish(await propose(w, "bob", "S-sales"), "frank");
+          await w.quiesceReads(600);
+          const y = await publish(await propose(w, "bob", "S-sales", cite(y0)), "frank");
+          const f1 = await newF1();
+          const z1 = await publish(await propose(w, "alice", "org", cite(f1, y)), "dave", ["carol", "frank"]);
+          await deleteShared("carol", f1);
+          await deleteShared("frank", y0);
+          expect([await stateOf(w, y), await stateOf(w, z1)], `${run}: setup`).toEqual(["withheld", "withheld"]);
+          const restoreY = async (): Promise<void> => {
+            await bringBack("frank", y);
+            expect(await stateOf(w, y), `${run}: Y is back`).toBe("published");
+          };
+          if (run === "sixth run") await restoreY();
+          await asksFor("dave", z1, ["S-fin", "S-sales"], [f1, y0, y], run);
+          await answerRestore("frank", z1, "confirm");
+          expect(await restoreAsks(z1), `${run}: control, frank's confirmation stands`).toEqual([w.scope("S-fin")]);
+          if (run === "seventh run") await restoreY();
+          await deleteShared("frank", y);
+          await answerRestore("carol", z1, "confirm");
+          expect(await stateOf(w, z1), `${run}: Z1 stays withheld`).toBe("withheld");
+          expect(await restoreAsks(z1), `${run}: frank is asked again, carol is not`).toEqual([w.scope("S-sales")]);
+          expect(await restoreRequest(await session("frank"), z1), `${run}: and it is offered to him`).toBeDefined();
+        }
+      });
+    });
+
+    it("TC-POIS-040 third run: a request that nobody has to answer any more is offered to nobody", { timeout: 600_000 }, async () => {
+      // REQ-SEC-053, 059, 082
+      const f1 = await newF1();
+      const z1 = await newZ1(f1);
+      await reads("erin", z1);
+      const y1 = await publish(await propose(w, "erin", "org", cite(z1)), "dave");
+      await deleteShared("carol", f1);
+      const carol = await session("carol");
+      /** The numbers on the list of requests, on the queue and on Home. */
+      const numbers = async (): Promise<number[]> => {
+        const texts = [(await carol.get("/restore-requests")).text, (await readQueue(carol)).text, (await carol.get("/brain")).text];
+        return [/Requests to bring back a note: (\d+)/, /Waiting for you: (\d+)/, /Waiting for you\D*(\d+)/].map((re, i) => Number(re.exec(texts[i] as string)?.[1] ?? 0));
+      };
+      const before = await numbers();
+      await asksFor("dave", y1, ["S-fin"], [f1], "Y1");
+      const path = new URL((await restoreRequest(carol, y1))?.url ?? "", "http://x").pathname;
+      expect(path, "carol is offered the request for Y1").toMatch(/^\/restore-requests\/./);
+      await asksFor("dave", z1, ["S-fin"], [f1], "Z1");
+      expect(await numbers(), "control: both are counted").toEqual(before.map((n) => n + 2));
+      await answerRestore("carol", z1, "confirm");
+      expect([await stateOf(w, z1), await stateOf(w, y1)]).toEqual(["published", "withheld"]);
+      expect(await restoreRequest(carol, y1), "it is not in her list").toBeUndefined();
+      expect(await numbers(), "and in no number").toEqual(before);
+      const [got, random] = [await carol.get(path), await carol.get("/restore-requests/00000000-0000-4000-8000-000000000000")];
+      expect([got.status, shape(got)], "its page is that of a random reference").toEqual([404, shape(random)]);
+      await bringBack("dave", y1);
+      expect(await stateOf(w, y1), "and the next restore completes at once").toBe("published");
     });
 
     it("TC-POIS-040 restoring looks through a source withheld by a cascade, also when that source is then deleted", { timeout: 600_000 }, async () => {
@@ -305,6 +364,9 @@ export function restoreCases(w: World): void {
       // REQ-AUTHZ-033; REQ-EXT-007, 008; REQ-PROV-003
       const from = await mark();
       const { f1, z1 } = await withheldZ1();
+      const hidden = await openHidden(await session("dave"), z1);
+      noTrace(hidden.html, "dave's page of Z1", "", f1);
+      expect(hidden.text, "dave's page of Z1").not.toContain("S-fin");
       await asksFor("dave", z1, ["S-fin"], [f1], "Z1");
       await answerRestore("carol", z1, "confirm");
       expect((await since(from)).map((r) => r.action), "control: it all happened").toEqual(expect.arrayContaining(["version.declassify", "version.withhold", "version.restore"]));
@@ -314,9 +376,19 @@ export function restoreCases(w: World): void {
         expect(h.text, "control: the version is read").toContain(p.marker);
         expect(h.text, `${user} sees no such event and no reason`).not.toMatch(/withh|restor|declassif|eras|pseudonym|"reason"/i);
       }
-      const view = await a.admin.auditPage(await a.admin.fresh("dave"), { [ADMIN_FORM.auditGroup]: "versions" });
-      expect(view.text, "dave sees that Witan withheld it").toMatch(/withheld/);
-      noTrace(view.html, "dave's audit page", "", f1);
+      // The entries of these versions, each found by its place among all entries about versions, newest first as on the page; among them the one of carol's delete.
+      const order = (await a.sql("item", `select action_id || ' ' || bool_or(action = 'version.withhold') || ' ' || (min(seq) > ${from}) from audit_records where action like 'version.%' group by action_id order by min(time_text) collate "C" desc, action_id collate "C" desc`)).trim().split("\n");
+      const entries = order.flatMap((l, n) => (l.trim().endsWith(" true") ? [{ n, deletes: l.includes(" true ") }] : []));
+      const dave = await a.admin.fresh("dave");
+      const pages = [await a.admin.auditPage(dave, { [ADMIN_FORM.auditGroup]: "versions" })];
+      const last = entries.at(-1)?.n ?? 0;
+      for (let next = nextPageHref(pages[0] as Pg); next !== undefined && pages.flatMap(rowsOf).length <= last; next = nextPageHref(pages.at(-1) as Pg)) pages.push(await dave.get(next));
+      for (const page of pages) noTrace(page.html, "dave's audit page", "", f1);
+      const rows = pages.flatMap(rowsOf);
+      for (const e of entries) expect(rows[e.n], "no entry names S-fin").not.toContain("S-fin");
+      const deletes = entries.filter((e) => e.deletes).map((e) => rows[e.n]);
+      expect(deletes, "control: one delete").toHaveLength(1);
+      expect(deletes[0], "dave sees that Witan withheld something, with the marker in place of what he may not read").toMatch(/deleted [^.]*cannot see[\s\S]*withheld [^.]*cannot see/);
     });
 
     it("TC-LEAK-082 (c) and (d) reading a withheld version on its page is an observed read, and a read log fault shows no content", { timeout: 400_000 }, async () => {
@@ -403,6 +475,7 @@ export function restoreCases(w: World): void {
       await deleteHidden("carol", f5);
       expect(await wrapsOf(dek), "the data key is not in the keyring").toBe(0);
       const fields = open.form({ action: /\/restore$/ }).fields;
+      await expectAsRandom(carol, f1, "F1 was never withheld, so carol gets no other answer");
       for (const p of [f1, f5]) {
         expect((await carol.get(hiddenPath(p))).status, "its page").toBe(404);
         const posted = await carol.postForm(`${hiddenPath(p)}/restore`, fields);

@@ -765,12 +765,14 @@ TC-LEAK, TC-POIS, TC-CRYPT and TC-AUD: the page for withheld versions TC-LEAK-07
 TC-LEAK, TC-POIS, TC-CRYPT and TC-AUD: the page for withheld versions TC-LEAK-082 (c) and (d) reading a withheld version on its page is an observed read, and a read log fault shows no content
 TC-LEAK, TC-POIS, TC-CRYPT and TC-AUD: the page for withheld versions TC-LEAK-119 a preload, or a link on another site, opens no page for withheld versions
 TC-LEAK, TC-POIS, TC-CRYPT and TC-AUD: the page for withheld versions TC-POIS-027 restoring a withheld version, agreeing to one and deleting one need a fresh sign-in, and refusing does not
-TC-LEAK, TC-POIS, TC-CRYPT and TC-AUD: the page for withheld versions TC-POIS-033 a source that is still published: its steward is not asked, and whoever agrees is a member of its scope
+TC-LEAK, TC-POIS, TC-CRYPT and TC-AUD: the page for withheld versions TC-POIS-033 fifth run, a source that is still published: its steward is not asked, and whoever agrees is a member of its scope
 TC-LEAK, TC-POIS, TC-CRYPT and TC-AUD: the page for withheld versions TC-POIS-033 first run: restoring across scopes waits for the steward of the source scope
 TC-LEAK, TC-POIS, TC-CRYPT and TC-AUD: the page for withheld versions TC-POIS-033 fourth run: one of two stewards refuses, and both are asked again; TC-AUD-004 the records of a restore
 TC-LEAK, TC-POIS, TC-CRYPT and TC-AUD: the page for withheld versions TC-POIS-033 second run: without a steward of the source scope it stays withheld
+TC-LEAK, TC-POIS, TC-CRYPT and TC-AUD: the page for withheld versions TC-POIS-033 sixth and seventh run: a confirmation ends when a source is deleted after it, also one that had come back in between
 TC-LEAK, TC-POIS, TC-CRYPT and TC-AUD: the page for withheld versions TC-POIS-033 third run: a version whose only source was compatible is restored by its steward alone
 TC-LEAK, TC-POIS, TC-CRYPT and TC-AUD: the page for withheld versions TC-POIS-040 restoring looks through a source withheld by a cascade, also when that source is then deleted
+TC-LEAK, TC-POIS, TC-CRYPT and TC-AUD: the page for withheld versions TC-POIS-040 third run: a request that nobody has to answer any more is offered to nobody
 TC-LEAK, TC-POIS, TC-CRYPT and TC-AUD: the page for withheld versions TC-POIS-043 a private note behind a published source blocks neither a restore nor a proposal
 TC-LEAK, TC-POIS, TC-CRYPT and TC-AUD: the page for withheld versions TC-POIS-073 (a), (b) and (e): a yes for one group is no yes for a larger one, for what was written before it
 TC-LEAK-080 write pause (D7) TC-LEAK-025 IDs are not guessable (items)
