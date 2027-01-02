@@ -14,7 +14,7 @@ import type { PersonHandle } from "../directory/types.js";
 import { storedSnapshot } from "../items/declass.js";
 import { bringBack, restoreOutcome, withheldDays, type RestoreDeps, type RestoreOutcome } from "../items/restore.js";
 import { openScopeNames, type ItemBody } from "../items/sealing.js";
-import { loadVersionMeta } from "../items/store.js";
+import { loadVersionMeta, type VersionMeta } from "../items/store.js";
 import { eraseWithheldVersion } from "../items/withhold.js";
 import { authentic } from "../tools/shared.js";
 import type { ApprovalDeps } from "./approval.js";
@@ -36,6 +36,7 @@ const TITLE = "Hidden note";
 const CHANGED = inFocus(html`<p class="warning" role="status"><strong>Something changed since you opened this page.</strong> Nothing was done. Read what happens and decide again.</p>`);
 const FAILED = "Open the note again. If it is still hidden, you can try once more.";
 const CANNOT = "A note that cannot be shown now";
+const REPAIR = "The person who runs Witan may be able to repair it from a backup. Once you delete it, nobody can.";
 
 /** Leads to the question. Nothing is deleted by it. */
 const DELETE_LINK = (id: string): Html => html`<section class="block" aria-labelledby="delete-note">
@@ -63,6 +64,8 @@ export function registerHidden(app: FastifyInstance, deps: ApprovalDeps): void {
   const { tools, clock } = deps;
   const pages = new HiddenPages(deps);
   const day = (d: Date): string => dateText(d, clock.now());
+  /** So that a narrow row does not end in the middle of a day. */
+  const unbroken = (s: string): string => s.replaceAll(" ", "\u00a0");
 
   /** Opens hidden notes. `broken`: those whose data key opens and whose content does not. One whose key does not open is in neither, and an outage of the keys ends the whole answer. */
   async function openHidden(r: HiddenRequest, permits: readonly PagePermit[]): Promise<{ bodies: Map<string, ItemBody>; broken: Set<string> }> {
@@ -113,7 +116,7 @@ export function registerHidden(app: FastifyInstance, deps: ApprovalDeps): void {
     const s = new Shown();
     const items = shown.map((row) => {
       const body = bodies.get(row.id);
-      return html`<li class="item"><div class="item-main"><h3><a href="${hiddenPath(row.id)}">${body ? titleHtml(s.text, body.title) : CANNOT}</a></h3><p class="item-meta">${s.place(names, row.scope_id)}, written ${day(row.created_at)}${row.hidden_at ? `, hidden ${day(row.hidden_at)}` : ""}</p></div></li>`;
+      return html`<li class="item"><div class="item-main"><h3><a href="${hiddenPath(row.id)}">${body ? titleHtml(s.text, body.title) : CANNOT}</a></h3><p class="item-meta">${s.place(names, row.scope_id)}, written ${unbroken(day(row.created_at))}${row.hidden_at ? `, hidden ${unbroken(day(row.hidden_at))}` : ""}</p></div></li>`;
     });
     const link = (dir: PageCursor["dir"], row: ListRow | undefined, name: string): Html => (row ? html`<a href="/hidden?cursor=${sealPageCursor(tools.keys, clock, binding, { dir, pos: [row.t, row.id] })}">${name}</a> ` : html``);
     return {
@@ -164,10 +167,20 @@ ${DATES_LINE}`
   }
 
   const OUTCOMES: Record<RestoreOutcome, (place: Html) => Html> = {
-    current: (place) => html`People in ${place} will find it again.`,
-    older: () => html`It comes back as an older version. The newer one stays the current version.`,
-    replaces: () => html`It becomes the current version again and replaces the one that people read now.`,
+    current: (place) => html`As things are now, people in ${place} will find it again.`,
+    older: () => html`As things are now, it comes back as an older version, and the newer one stays the current version.`,
+    replaces: () => html`As things are now, it becomes the current version again and replaces the one that people read now.`,
   };
+
+  /** The facts that the page of every hidden note shows, also of one that does not open. */
+  async function whenAndWhere(ctx: PageCtx, meta: VersionMeta, s: Shown): Promise<{ place: Html; askedAt: Date | null; days: Html }> {
+    const place = s.place(await openScopeNames(tools.keys, ctx.client, [meta.scopeId]), meta.scopeId);
+    const { hiddenAt, askedAt } = await withheldDays(ctx.client, meta.id);
+    const days = html`<dt>Scope</dt><dd>${place}</dd>
+<dt>Written</dt><dd>${day(meta.createdAt)}</dd>
+${hiddenAt ? html`<dt>Hidden</dt><dd>${day(hiddenAt)}</dd>\n` : ""}`;
+    return { place, askedAt, days };
+  }
 
   async function noteView(r: HiddenRequest, id: string, notice: Html): Promise<HiddenView | null> {
     const { ctx } = r;
@@ -177,13 +190,8 @@ ${DATES_LINE}`
     const body = opened.bodies.get(id);
     const meta = (await loadVersionMeta(ctx.client, [id]))[0];
     if (!meta || (!body && !opened.broken.has(id))) return null;
-    const names = await openScopeNames(tools.keys, ctx.client, [meta.scopeId]);
-    const { hiddenAt, askedAt } = await withheldDays(ctx.client, id);
     const s = new Shown();
-    const place = s.place(names, meta.scopeId);
-    const days = html`<dt>Scope</dt><dd>${place}</dd>
-<dt>Written</dt><dd>${day(meta.createdAt)}</dd>
-${hiddenAt ? html`<dt>Hidden</dt><dd>${day(hiddenAt)}</dd>\n` : ""}`;
+    const { place, askedAt, days } = await whenAndWhere(ctx, meta, s);
     const status = notice === CHANGED ? { status: 409 } : {};
     if (!body) {
       // Nothing of the note is shown, so nothing is recorded.
@@ -192,7 +200,7 @@ ${hiddenAt ? html`<dt>Hidden</dt><dd>${day(hiddenAt)}</dd>\n` : ""}`;
         ...status,
         body: () => html`${notice}<h1>This note cannot be shown now</h1>
 <p>So it cannot be brought back here. Tell the person who runs Witan. You can still delete it for good.</p>
-<p>The person who runs Witan may be able to repair it from a backup. Once you delete it, nobody can.</p>
+<p>${REPAIR}</p>
 <dl class="facts">
 ${days}</dl>
 ${DELETE_LINK(id)}
@@ -223,12 +231,13 @@ ${s.externals(body, deps.cfg.publicBaseUrl)}`;
 <ul>
 <li><strong>This note is hidden.</strong> Only stewards of ${place} can open this page.</li>
 <li>A note is hidden when something it was built on was deleted or hidden. Witan does not say what it was. Check that the text below is still right.</li>
-<li>${OUTCOMES[outcome](place)}</li>
+<li>${OUTCOMES[outcome](place)} If it has to wait, this can change: it then comes back as the current version or as an older one.</li>
 <li>It comes back at once, or after other people have agreed. They can read this note to decide${toOrg ? "" : html`, also when they are not in ${place}`}. You see which when you have pressed the button.</li>
 <li>Notes built on this one stay hidden. Each is brought back on its own.</li>
 </ul>
 </section>
-${askedAt ? html`<p class="notice" role="note"><strong>A steward asked for this note on ${day(askedAt)}.</strong> It is still hidden. Witan does not say why. You can ask again, or have a new note written about this.</p>\n` : ""}<div class="version">
+${askedAt ? html`<div class="notice" role="note"><p><strong>A steward asked for this note on ${day(askedAt)}.</strong> It is still hidden. Witan does not say why. If you are a steward of another place too, look under <a href="/approvals">Approvals</a>: your own answer may be needed.</p>
+<p>You can ask again. Who has to agree can change, so asking again can help. Or have a new note written about this.</p></div>\n` : ""}<div class="version">
 <section class="about-version" aria-label="About this version">
 <dl class="facts">
 ${facts}
@@ -292,7 +301,7 @@ ${DATES_LINE}`,
             reply,
             "Request sent",
             "Your request was sent",
-            html`<p>The note stays hidden until everybody who has to agree has done so. Witan does not tell you who that is, or whether somebody said no. When the note is back, it is no longer under Hidden notes. You do not have to wait: you can also have a new note written about this.</p>`,
+            html`<p>The note stays hidden until everybody who has to agree has done so. Witan does not tell you who that is, or whether somebody said no. When the note is back, it is no longer under Hidden notes. It is then the current version or an older one, depending on how things are at that moment. You do not have to wait: you can also have a new note written about this.</p><p>You may be one of them: if you are a steward of another place too, look under <a href="/approvals">Approvals</a>.</p>`,
             LIST,
           );
         }
@@ -313,22 +322,26 @@ ${DATES_LINE}`,
     const opened = await openHidden(r, [permit]);
     const body = opened.bodies.get(id);
     const ref = (await ctx.versionRefs([id]))[0];
-    if (!ref || (!body && !opened.broken.has(id))) return null;
-    if (body) await commitPageReads(ctx, [ref], "content");
+    const meta = (await loadVersionMeta(ctx.client, [id]))[0];
+    if (!ref || !meta || (!body && !opened.broken.has(id))) return null;
     const s = new Shown();
+    // Without a title these say which note it is.
+    const facts = body ? null : (await whenAndWhere(ctx, meta, s)).days;
+    if (body) await commitPageReads(ctx, [ref], "content");
     const title = body ? titleHtml(s.text, body.title) : null;
     return {
       title: "Delete a hidden note",
       body: (csrf) => html`${markerNote(s.markers)}<h1>Delete this note?</h1>
-${title ? html`<dl class="facts"><dt>The note</dt><dd class="doomed">${title}</dd></dl>\n` : ""}<p>Nobody can read it or bring it back after this. Notes built on it do not change. Private notes that people wrote with the help of it stay with their writers. It cannot be undone.</p>
-<p>${backupsLine(deps.cfg.erasureBoundDays)}</p>
+${title ? html`<dl class="facts"><dt>The note</dt><dd class="doomed">${title}</dd></dl>\n` : html`<dl class="facts">
+${facts}</dl>\n`}<p>Nobody can read it or bring it back after this. Notes built on it do not change. Private notes that people wrote with the help of it stay with their writers. It cannot be undone.</p>
+${facts === null ? "" : html`<p>${REPAIR}</p>\n`}<p>${backupsLine(deps.cfg.erasureBoundDays)}</p>
 <div class="decision">
 <form method="post" action="${hiddenDeletePath(id)}">
 <input type="hidden" name="csrf" value="${csrf}">
 <button type="submit" class="danger">Delete for good</button>
 </form>
 <a class="cancel" href="${hiddenPath(id)}">Leave it hidden</a>
-</div>`,
+</div>${facts === null ? "" : html`\n${DATES_LINE}`}`,
     };
   }
 

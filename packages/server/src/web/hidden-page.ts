@@ -18,6 +18,7 @@ import { pageOpener, type PageOpener } from "./page-open.js";
 import { restoreRequestPath } from "./refs.js";
 import { shellFor } from "./shell.js";
 import { csrfOk, issueCsrf } from "./signin.js";
+import { dateText } from "./time.js";
 
 export interface HiddenView {
   title: string;
@@ -50,7 +51,7 @@ export class Shown {
   }
   externals(body: ItemBody, base: URL): Html {
     if (body.external.length === 0) return html``;
-    return html`<h3>External citations</h3>
+    return html`<h2>External citations</h2>
 <ul class="links">
 ${body.external.map((c) => html`<li>${written(externalLink(c.uri, base))}${c.title ? html` <span class="muted">${written(this.text(c.title))}</span>` : ""}</li>`)}
 </ul>
@@ -58,9 +59,9 @@ ${body.external.map((c) => html`<li>${written(externalLink(c.uri, base))}${c.tit
   }
 }
 
-/** One row of a list of requests: the two places and nothing of the note. */
-export const restoreRow = (r: OfferedRestore, place: (id: string) => Html): Html =>
-  html`<li><a href="${restoreRequestPath(r.id)}">A note for ${place(r.place)}, built on content of ${place(r.sourcePlace)}</a></li>`;
+/** One row of a list of requests: the two places, the day of the latest request, and nothing of the note. */
+export const restoreRow = (r: OfferedRestore, now: Date, place: (id: string) => Html): Html =>
+  html`<li><a href="${restoreRequestPath(r.id)}">A note for ${place(r.place)}, built on content of ${place(r.sourcePlace)}, asked for on ${dateText(r.askedAt, now)}</a></li>`;
 
 const unavailablePage = (reply: FastifyReply): FastifyReply => sendHtml(reply, 503, page("Unavailable", html`<h1>Unavailable</h1><p>Try again in a few minutes.</p>`));
 /** A change that did not finish. `again` says how the person finds out whether it did. */

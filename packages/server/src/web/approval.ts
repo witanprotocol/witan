@@ -380,11 +380,11 @@ export function registerApprovals(app: FastifyInstance, deps: ApprovalDeps): voi
 <div class="field"><label for="f-order">Order</label> <select id="f-order" name="order">${option("oldest", "Oldest first", f.order)}${option("newest", "Newest first", f.order)}</select></div>
 <button type="submit" class="secondary">Show</button>
 </form>`;
-      const restoreRows = restores.map((r) => restoreRow(r, (id) => html`<bdi>${show(names.get(id) ?? "a scope")}</bdi>`));
+      const restoreRows = restores.map((r) => restoreRow(r, clock.now(), (id) => html`<bdi>${show(names.get(id) ?? "a scope")}</bdi>`));
       const everything = waiting + offered.length + hidden.length;
       const kinds = offered.length + hidden.length === 0
           ? ""
-          : html`<p>${waiting} to approve${offered.length === 0 ? "" : html`, <a href="#declassify">${offered.length} to declassify</a>`}${hidden.length === 0 ? "" : html`, <a href="#restore">${hidden.length} to bring back</a>`}.</p>\n`;
+          : html`<p>${waiting} to approve${offered.length === 0 ? "" : html`, <a href="#declassify">${offered.length} to declassify</a>`}${hidden.length === 0 ? "" : html`, <a href="#restore">${hidden.length} ${hidden.length === 1 ? "request" : "requests"} to bring back a note</a>`}.</p>\n`;
       const filtered = items.length > 0 && (f.scope !== null || f.agent !== null) ? html`<p>${total} to approve with this filter.</p>\n` : "";
       const first = shown[0];
       const last = shown[shown.length - 1];
@@ -419,7 +419,7 @@ ${requests.map((r) => html`<li><a href="${declassPath(r.id)}">Content of <bdi>${
 <ul class="links">
 ${restoreRows}
 </ul>${hidden.length > restores.length ? html`\n<p><a href="/restore-requests">All requests to bring back a note</a></p>` : ""}`
-      }${ctx.stewardScopes.length === 0 ? "" : html`\n<p><a href="/hidden">Hidden notes</a></p>`}${items.length === 0 ? "" : DATES_LINE}`, { shell }));
+      }${ctx.stewardScopes.length === 0 ? "" : html`\n<p><a href="/hidden">Hidden notes</a></p>`}${items.length + restores.length === 0 ? "" : DATES_LINE}`, { shell }));
     } catch (e) {
       if (overtaken(e) && !again) {
         await ctx.abort().catch(() => undefined);

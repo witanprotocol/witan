@@ -16,7 +16,7 @@ import { inFocus } from "./delete.js";
 import { HiddenPages, restoreRow, resultPage, Shown, type HiddenRequest, type HiddenView } from "./hidden-page.js";
 import { restoreDepsOf } from "./hidden.js";
 import { html, markerNote, titleHtml, written, type Html } from "./html.js";
-import { notFoundPage, notOpenedPage, steppedLine } from "./layout.js";
+import { DATES_LINE, notFoundPage, notOpenedPage, steppedLine } from "./layout.js";
 import { isBackground, isPreload } from "./opened-by.js";
 import { fillPage, InvalidCursor, openPageCursor, sealPageCursor, type PageCursor } from "./page-cursor.js";
 import { humanRoute } from "./pages.js";
@@ -61,7 +61,7 @@ export function registerRestoreRequests(app: FastifyInstance, deps: ApprovalDeps
     });
     const names = await openScopeNames(tools.keys, ctx.client, [...new Set(shown.flatMap((r) => [r.place, r.sourcePlace]))]);
     const s = new Shown();
-    const items = shown.map((r) => restoreRow(r, (id) => s.place(names, id)));
+    const items = shown.map((r) => restoreRow(r, clock.now(), (id) => s.place(names, id)));
     const link = (dir: PageCursor["dir"], r: OfferedRestore | undefined, name: string): Html => (r ? html`<a href="/restore-requests?cursor=${sealPageCursor(tools.keys, clock, binding, { dir, pos: [r.id] })}">${name}</a> ` : html``);
     return {
       title: TITLE,
@@ -72,7 +72,8 @@ ${markerNote(s.markers)}${
           : html`<ul class="links">
 ${items}
 </ul>
-<p class="pager">${earlier ? link("before", shown[0], "Previous page") : ""}${later ? link("after", shown.at(-1), "Next page") : html`<span>This is the last page.</span>`}</p>`
+<p class="pager">${earlier ? link("before", shown[0], "Previous page") : ""}${later ? link("after", shown.at(-1), "Next page") : html`<span>This is the last page.</span>`}</p>
+${DATES_LINE}`
       }`,
     };
   }
@@ -97,7 +98,9 @@ ${items}
     // A damaged note cannot be answered for. The request stays.
     if (!body || !ref) return null;
     // What this answer covers: the sources to look at that are recorded in this person's place.
-    const ids = check.checked.map((c) => c.split(" ") as [string, string]).filter(([, p]) => p === place).map(([v]) => v).slice(0, SOURCE_LIMIT);
+    const covered = check.checked.map((c) => c.split(" ") as [string, string]).filter(([, p]) => p === place).map(([v]) => v);
+    const ids = covered.slice(0, SOURCE_LIMIT);
+    const more = covered.length - ids.length;
     const refs = await ctx.versionRefs(ids);
     const permits = (await Promise.all(refs.map((v) => checkSourceForPage(ctx, v)))).filter((p): p is PagePermit => p !== null);
     const sources = await pages.open(ctx, permits);
@@ -138,7 +141,7 @@ ${content}<h2>Sources recorded in ${source}</h2>
 <ul class="links sources">
 ${items}
 </ul>
-${ref.writerHandle === ctx.person ? html`<p role="note" class="self"><strong>${SELF_TEXT}</strong></p>\n` : ""}<div class="decision">
+${more === 0 ? "" : html`<p>${more} more ${more === 1 ? "source" : "sources"} recorded in ${source} ${more === 1 ? "is" : "are"} not in this list. If you allow the note, your answer counts for every source, also for ${more === 1 ? "this one" : "these"}.</p>\n`}${ref.writerHandle === ctx.person ? html`<p role="note" class="self"><strong>${SELF_TEXT}</strong></p>\n` : ""}<div class="decision">
 ${allow(csrf)}
 ${refuse(csrf)}
 </div>

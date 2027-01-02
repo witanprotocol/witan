@@ -91,7 +91,7 @@ describe("the pages for hidden notes", () => {
       expect([page.status, title(page.body)]).toEqual([200, "Hidden notes"]);
       expect([...page.body.matchAll(/href="\/hidden\/([^"]+)"/g)].map((m) => m[1])).toEqual([first, second]);
       expect(page.body).toContain("Second &#60;b&#62;");
-      expect(textOf(page.body)).toMatch(/First[^<]*, written 2 January, hidden /);
+      expect(textOf(page.body)).toMatch(/First[^<]*, written 2\u00a0January, hidden \d+\u00a0[A-Z]/);
       for (const s of ["Nobody finds or reads them until a steward brings them back.", "start there: fewer people may have to agree."]) expect(page.body).toContain(s);
       expect(page.body).not.toMatch(/Company one|Published/);
       expect(await logged(w().carol)).toEqual([`${first} ${fin()} listed`, `${second} ${fin()} listed`].sort());
@@ -150,7 +150,7 @@ describe("the pages for hidden notes", () => {
       const page = await read(b, `/hidden/${h}`);
       expect([page.status, title(page.body)]).toEqual([200, "Hidden note"]);
       for (const s of ["<h1>Bring this note back?</h1>", "The &#60;i&#62;note", '<pre class="content written">Words of The &#60;i&#62;note</pre>', "Words of Open source", "Bring it back</button>", 'href="/hidden">Leave it hidden</a>']) expect(page.body).toContain(s);
-      expect(textOf(page.body)).toMatch(/Only stewards of .+ can open this page\.[\s\S]+People in .+ will find it again\.[\s\S]+They can read this note to decide, also when they are not in .+\./);
+      expect(textOf(page.body)).toMatch(/Only stewards of .+ can open this page\.[\s\S]+As things are now, people in .+ will find it again\. If it has to wait, this can change: it then comes back as the current version or as an older one\.[\s\S]+They can read this note to decide, also when they are not in .+\./);
       expect(page.body).not.toMatch(/Gone source|A steward asked/);
       expect(await logged(w().carol)).toEqual([`${h} ${fin()} read`, `${source} ${fin()} read`].sort());
       const done = await post(b, page.body, `/hidden/${h}/restore`);
@@ -214,7 +214,7 @@ describe("the pages for hidden notes", () => {
       for (const [i, id] of [h, newer].entries()) await pool().query("update item_versions set item_id = 'it_one', version_number = $2 where id = $1", [id, i + 1]);
       const r = await post(b, page.body, `/hidden/${h}/restore`);
       expect(r.statusCode).toBe(409);
-      expect(textOf(r.body)).toMatch(/^\s*Something changed since you opened this page\. Nothing was done\.[\s\S]+It comes back as an older version\./);
+      expect(textOf(r.body)).toMatch(/^\s*Something changed since you opened this page\. Nothing was done\.[\s\S]+As things are now, it comes back as an older version, and the newer one stays the current version\. If it has to wait, this can change: it then comes back as the current version or as an older one\./);
       expect(await status(h)).toBe("withheld");
       expect(textOf((await post(b, r.body, `/hidden/${h}/restore`)).body)).toContain("The note is back as an older version");
       expect(await status(h)).toBe("superseded");
@@ -302,6 +302,7 @@ describe("the pages for hidden notes", () => {
       expect(textOf((await read(b, `/hidden/${h}`)).body)).toMatch(/You can still delete it for good\.\s+The person who runs Witan may be able to repair it from a backup\. Once you delete it, nobody can\.[\s\S]+Delete this note/);
       const q = await question(b, h);
       expect(q.body).not.toMatch(/Broken|The note</);
+      expect(textOf(q.body)).toMatch(/^\s*Delete this note\?\s+Scope.+\s+Written\d.+\s+Hidden\d[\s\S]+It cannot be undone\.\s+The person who runs Witan may be able to repair it from a backup\. Once you delete it, nobody can\.\s+Backups made before now [\s\S]+Dates follow world time/);
       expect(title((await post(b, q.body, `/hidden/${h}/delete`)).body)).toBe("Note deleted");
       expect([await status(h), await wraps(key), await wraps(await keyOf(other))]).toEqual(["erased", 0, 1]);
     });
@@ -357,15 +358,18 @@ describe("the pages for hidden notes", () => {
     it("is offered without a title; its page shows the note, and both answers get the same page", async () => {
       const source = await hidden("Finance source");
       const [one, two] = [await asksFinance({ source, title: "Note one" }), await asksFinance({ source, title: "Note two" })];
-      for (const id of [one, two]) expect(textOf((await ask(id)).body)).toMatch(/^\s*Your request was sentThe note stays hidden until everybody who has to agree has done so\./);
+      for (const id of [one, two]) expect(textOf((await ask(id)).body)).toMatch(
+          /^\s*Your request was sentThe note stays hidden until everybody who has to agree has done so\.[\s\S]+When the note is back, it is no longer under Hidden notes\. It is then the current version or an older one, depending on how things are at that moment\.[\s\S]+You may be one of them: if you are a steward of another place too, look under Approvals\./,
+        );
       const b = await carol();
       for (const list of ["/approvals", "/restore-requests"]) {
         const body = (await read(b, list)).body;
-        expect(textOf(body)).toMatch(/Requests to bring back a note[\s\S]+A note for .+, built on content of /);
+        expect(textOf(body)).toMatch(/Requests to bring back a note[\s\S]+A note for .+, built on content of .+, asked for on \d+ [A-Z][a-z]+\s[\s\S]+Dates follow world time \(UTC\)/);
         for (const id of [one, two]) expect(body).toContain(await requestOf(id));
         expect(body).not.toMatch(/Note one|Note two|Finance source/);
       }
-      expect((await read(b, "/approvals")).body).toContain("Waiting for you: 2");
+      const queue = (await read(b, "/approvals")).body;
+      for (const s of ["Waiting for you: 2", '0 to approve, <a href="#restore">2 requests to bring back a note</a>.']) expect(queue).toContain(s);
       expect(textOf((await read(b, "/brain")).body)).toMatch(/Waiting for you\D*2\D/);
       expect(await logged(w().carol)).toEqual([]);
       const path = await requestOf(one);
@@ -373,7 +377,7 @@ describe("the pages for hidden notes", () => {
       expect([page.status, title(page.body)]).toEqual([200, "Request to bring back a note"]);
       const text = textOf(page.body);
       expect(text).toMatch(/Allow this note in .+ again\?[\s\S]+It was built on content of .+, so a steward of .+ is asked\.[\s\S]+Words of Note one[\s\S]+that is removed or that you cannot read\. Its content is not shown\.[\s\S]+Allow it in /);
-      expect(text).not.toMatch(/It can go further|it can go further|You wrote this/);
+      expect(text).not.toMatch(/It can go further|it can go further|You wrote this|not in this list/);
       expect(await logged(w().carol)).toEqual([`${one} ${org()} request`, `${source} ${fin()} request`].sort());
       const yes = await post(b, page.body, `${path}/confirm`);
       const no = await post(b, (await read(b, await requestOf(two))).body, `${await requestOf(two)}/refuse`);
@@ -399,6 +403,7 @@ describe("the pages for hidden notes", () => {
       await join(w().carol, "G-hr");
       try {
         expect(await numbers(b)).toEqual([1, 1, 1]);
+        expect((await read(b, "/approvals")).body).toContain('<a href="#restore">1 request to bring back a note</a>.');
         expect((await read(b, await requestOf(h))).status).toBe(200);
         expect(await logged(w().carol)).toEqual([`${h} ${org()} request`, `${gone} ${fin()} request`, `${open} ${w().scopes.other} request`].sort());
       } finally {
@@ -422,6 +427,20 @@ describe("the pages for hidden notes", () => {
       expect(await status(h)).toBe("published");
     });
 
+    it.each([
+      [21, "1 more source recorded in Finance is not in this list. If you allow the note, your answer counts for every source, also for this one."],
+      [23, "3 more sources recorded in Finance are not in this list. If you allow the note, your answer counts for every source, also for these."],
+    ])("%i sources of one place: 20 are shown, and a line says how many are not", async (n, line) => {
+      const on: string[] = [];
+      for (let i = 0; i < n; i++) on.push(await hidden(`Source ${i}`));
+      const h = await hidden("Company note", { scope: org(), on });
+      await ask(h);
+      const text = textOf((await read(await carol(), await requestOf(h))).body);
+      expect(text.match(/A source recorded in /g)).toHaveLength(20);
+      expect(text).toContain(line);
+      expect(text.indexOf(line)).toBeGreaterThan(text.lastIndexOf("A source recorded in "));
+    });
+
     it("who wrote the note reads that nobody else reviews it, and has read it", async () => {
       const h = await asksFinance({ writer: w().carol });
       await ask(h);
@@ -442,7 +461,7 @@ describe("the pages for hidden notes", () => {
       const admin = await a.browserFor(a.admin);
       const same = async (id: string) => (await read(admin, `/hidden/${id}`)).body.replaceAll(id, "ID").replace(/name="csrf" value="[^"]+"/g, "");
       const page = await same(waiting);
-      expect(textOf(page)).toMatch(/A steward asked for this note on .+\. It is still hidden\. Witan does not say why\./);
+      expect(textOf(page)).toMatch(/A steward asked for this note on .+\. It is still hidden\. Witan does not say why\. If you are a steward of another place too, look under Approvals: your own answer may be needed\.\s+You can ask again\. Who has to agree can change, so asking again can help\. Or have a new note written about this\.\s/);
       expect(await same(refused)).toBe(page);
       expect(await same(impossible)).toBe(page);
     });

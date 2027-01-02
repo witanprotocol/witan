@@ -99,13 +99,15 @@ export interface OfferedRestore {
   id: string;
   sourcePlace: string;
   place: string;
+  /** The latest request. */
+  askedAt: Date;
 }
 
 /** In the order of their random IDs. Read live every time, each decided as on its own page, and no hidden version stays open to the connection after it. */
 export async function offeredRestores(c: PageCtx): Promise<OfferedRestore[]> {
-  const { rows } = await c.client.query<{ id: string; source_place: string; place: string }>("select id, source_place, place from witan_restore_offered()");
+  const { rows } = await c.client.query<{ id: string; source_place: string; place: string; asked_at: Date }>("select id, source_place, place, asked_at from witan_restore_offered()");
   const offered: OfferedRestore[] = [];
-  for (const r of rows) if (await questionForPage(c, r.id)) offered.push({ id: r.id, sourcePlace: r.source_place, place: r.place });
+  for (const r of rows) if (await questionForPage(c, r.id)) offered.push({ id: r.id, sourcePlace: r.source_place, place: r.place, askedAt: r.asked_at });
   await showWithheld(c.client, []);
   return offered;
 }
