@@ -3,6 +3,7 @@
 import Fastify, { type FastifyInstance } from "fastify";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { surviveLostConnections } from "../src/db/lost-connection.js";
 import { createGate } from "../src/audit/gate.js";
 import { createSessions } from "../src/auth/sessions.js";
 import { OffsetClock } from "../src/clock.js";
@@ -31,6 +32,7 @@ describe("test seam: the route table and the guard", () => {
     k = await startKeyed();
     ring = createKeyringStore(runtimeConfig(k.db.cfg));
     kr = new pg.Pool({ connectionString: k.db.cfg.keyringDatabaseUrl, max: 2 });
+    surviveLostConnections(kr);
     h = await startAuditForTest(k);
     const gate = createGate({ keys: k.keys, ring, pool: k.db.app, clock: k.clock, log: () => undefined });
     const clock = new OffsetClock();

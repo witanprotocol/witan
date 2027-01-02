@@ -137,7 +137,8 @@ printf 'correct horse battery staple' | docker run --rm -i --network "$NET" --us
 
 # The `witan` command is on the image's PATH and runs the documented commands as written (BP-32): `--help` lists the commands, an unknown command is refused
 # with the usage status 64, and `witan audit verify` finds the log setup just started intact (it runs with the owner credentials, no server needed).
-if ! docker run --rm "$IMG" witan --help | grep -q '^usage: witan <command>'; then
+# The text is read first, here and below: behind a pipe, `grep -q` stops at the match, the writer dies on the closed pipe, and pipefail turns the match into "not found".
+if ! help="$(docker run --rm "$IMG" witan --help)" || ! grep -q '^usage: witan <command>' <<<"$help"; then
   echo "FAIL: witan --help does not run in the release image" >&2
   exit 1
 fi
@@ -237,7 +238,7 @@ probe_seam() {
     done
   done <<<"$ROUTES"
   local signin; signin="$(curl -s "http://localhost:$PORT/signin")"
-  if ! printf '%s' "$signin" | grep -q 'name="csrf"' || printf '%s' "$signin" | grep -qi 'test build'; then
+  if ! grep -q 'name="csrf"' <<<"$signin" || grep -qi 'test build' <<<"$signin"; then
     echo "FAIL: the sign-in page is missing, or shows a test-build notice (settings by $source; REQ-SEC-068 item 2)" >&2
     exit 1
   fi

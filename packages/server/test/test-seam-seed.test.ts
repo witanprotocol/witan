@@ -3,6 +3,7 @@
 import Fastify, { type FastifyInstance } from "fastify";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { surviveLostConnections } from "../src/db/lost-connection.js";
 import { createSessions } from "../src/auth/sessions.js";
 import { OffsetClock } from "../src/clock.js";
 import { getOrgId } from "../src/directory/org.js";
@@ -34,6 +35,7 @@ describe("test seam: seeding", () => {
     const clock = new OffsetClock();
     app = Fastify();
     kr = new pg.Pool({ connectionString: k.db.cfg.keyringDatabaseUrl, max: 2 });
+    surviveLostConnections(kr);
     registerTestSeam(app, { pool: k.db.pool, clock, env: "test", sessions: createSessions(k.db.pool, clock), signer: await memorySigner(), ring, keys: k.keys, embedder, keyringPool: kr });
     const dir = await app.inject({
       method: "POST",
@@ -291,7 +293,8 @@ describe("test seam: seeding", () => {
         sources: { declared: [], observed: [], chain: [], request: [] }, sealed: null,
       });
       const v = await seed();
-      const text = JSON.stringify(await get(v.version_id));
+      // Without the person handles and the org ID, random base32 in which a short name can stand by chance.
+      const text = JSON.stringify(await get(v.version_id)).replace(/"[a-z2-7]{26}"/g, '"<random>"');
       for (const secret of ["CANARY-I", "S-fin", "alice", "carol", "G-fin"]) expect(text).not.toContain(secret);
     });
   });

@@ -5,6 +5,7 @@
 import { hash } from "@node-rs/argon2";
 import pg from "pg";
 import { afterEach, describe, expect, it } from "vitest";
+import { surviveLostConnections } from "../../src/db/lost-connection.js";
 import { AccountRecordStore } from "../../src/accounts/store.js";
 import { openSetupAudit } from "../../src/audit/setup.js";
 import { ownerAuditKeys, unlockKeys, type KeyService } from "../../src/crypto/key-service.js";
@@ -179,6 +180,7 @@ describe("the cutover, the storage rewrite and the marker", () => {
     expect(await rewriteRightsMissing(l.owner)).toBeNull();
     await l.owner.query("create role limited_owner login password 'x' bypassrls");
     const limited = new pg.Pool({ connectionString: l.cfg.databaseUrl.replace(/\/\/[^@]*@/, "//limited_owner:x@"), max: 1 });
+    surviveLostConnections(limited);
     try {
       expect(await rewriteRightsMissing(limited)).toMatch(/pg_checkpoint/);
       // A member without INHERIT cannot run CHECKPOINT, so the rewrite would fail after it had begun (Rex X3, BP-41).
@@ -221,6 +223,7 @@ describe("the cutover, the storage rewrite and the marker", () => {
     const keys = await prepare(l);
     await directoryGate({ cfg: l.cfg, clock: l.clock, log, keys });
     const app = new pg.Pool({ connectionString: runtimeConfig(l.cfg).keyringDatabaseUrl, max: 1 });
+    surviveLostConnections(app);
     try {
       await expect(app.query("delete from sealed_directory_marker")).rejects.toThrow(/permission denied/);
       await expect(app.query("insert into sealed_directory_marker default values")).rejects.toThrow(/permission denied/);

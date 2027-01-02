@@ -2,6 +2,7 @@
 // Copyright 2026 The Witan Authors
 import pg from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { surviveLostConnections } from "../../src/db/lost-connection.js";
 import { runtimeConfig } from "../../src/db/roles.js";
 import { guardedSweep, MAX_ORPHANS, resolveStatesFrom, sweepStaleWraps } from "../../src/items/wrap-sweep.js";
 import { createKeyringStore, type KeyringStore } from "../../src/keyring/store.js";
@@ -22,6 +23,7 @@ describe("the stale-wrap sweep", () => {
     w = await makeWorld(k.db.pool);
     ring = createKeyringStore(runtimeConfig(k.db.cfg));
     kr = new pg.Pool({ connectionString: k.db.cfg.keyringDatabaseUrl, max: 2 });
+    surviveLostConnections(kr);
   });
   afterAll(async () => {
     await kr.end().catch(() => undefined);

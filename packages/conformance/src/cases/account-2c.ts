@@ -12,7 +12,7 @@ import { DEFAULT_CLIENT, HttpAdapter, type Limits } from "../adapter.js";
 import { nextSource, recoveryCodesIn } from "../accounts.js";
 import { Browser, CONTRACT, type Pg } from "../pages.js";
 import { directoryStrings } from "../fixture.js";
-import { grep, grepDirectory } from "../grep.js";
+import { grep, grepDirectory, withoutRandom } from "../grep.js";
 import { auditReader, type AuditRec } from "./audit-read.js";
 import { confirmOnPage, cspViolations, propose, shape, stepUpAccepted, uniq } from "./approval-support.js";
 import { LONG_PASSWORD, dirSupport, holdsOf } from "./dir-support.js";
@@ -999,7 +999,8 @@ export function account2cCases(w: World): void {
         expect(await acc.signedIn(own.browser), "carol's own password reaches frank's record, whose name differs: no session").toBe(false);
         D.expectSameResponse(own.page, unknown, `and the response is the one for an unknown name (the entry points at ${pointedTo === frank ? "frank" : pointedTo === carol ? "carol" : "another"} before the start; carol has ${carolRows} entries left; the page: ${own.page.text.replace(/\s+/g, " ").slice(0, 300)})`);
         expect((await newAlerts(alerts, (n) => n > entryAlerts)) - entryAlerts, "the integrity alert is raised for carol's entry").toBeGreaterThanOrEqual(1);
-        expect(grep(await alertRowsText(a, [await w.handle("frank")], entryRowsBefore), ["carol", await w.handle("carol"), await w.handle("frank")]), "the alert is content-free: no name, not carol's handle, and frank's only as the subject of the record the entry reached (REQ-CRYPT-130 items 1 and 2)").toEqual([]);
+        const raised = await alertRowsText(a, [await w.handle("frank")], entryRowsBefore);
+        expect([...grep(Buffer.from(withoutRandom(raised.toString("utf8"))), ["carol"]), ...grep(raised, [await w.handle("carol"), await w.handle("frank")])], "the alert is content-free: no name, not carol's handle, and frank's only as the subject of the record the entry reached (REQ-CRYPT-130 items 1 and 2)").toEqual([]);
         expect(await newPageAlerts(a, entryPageBefore), "dave sees the alert for carol's entry on the admin page").not.toBe(entryPageBefore);
       } finally {
         await D.stopped();

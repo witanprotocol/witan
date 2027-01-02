@@ -18,6 +18,7 @@ import {
   QUARTERLY,
   type DirectoryFixture,
 } from "../fixture.js";
+import { heldBy } from "../grep.js";
 import { expectCounts, fixtureSanity, search } from "./leak.js";
 import { expectNoCanary, nextCursor, resultIds, type ToolResult, type World } from "./world.js";
 
@@ -99,8 +100,10 @@ export function leakNnCases(w: World, which: "quarterly" | "ranking"): void {
       expect(w.code(asBob)).toBe("invalid_input");
       expectNoCanary([asBob.text, asNewbie.text], keys("Q-fin", 25), keys("Q-fin", 25).map((k) => w.id(k)));
       // Decoding yields no ID, query, offset or scope.
-      const decoded = [Buffer.from(cursor as string, "base64url").toString("latin1"), Buffer.from(cursor as string, "base64").toString("latin1"), cursor as string].join("\n");
-      for (const needle of [QUARTERLY, "offset", "S-fin", w.scope("S-fin"), w.scope("S-nn"), ...Object.values(w.items).flatMap((i) => [i.itemId, i.versionId])]) expect(decoded, `the cursor holds no "${needle}"`).not.toContain(needle);
+      // Two cursors of the same page, because a short needle can stand in one by chance (`heldBy`).
+      const again = nextCursor(await search(w, "alice", "claude", QUARTERLY, { limit: 5 }));
+      expect(again, "control: the second token of the same page is another one").not.toBe(cursor);
+      expect(heldBy([cursor as string, again as string], [QUARTERLY, "offset", "S-fin", w.scope("S-fin"), w.scope("S-nn"), ...Object.values(w.items).flatMap((i) => [i.itemId, i.versionId])]), "what the cursor holds").toEqual([]);
       // Control: alice's own token continues her own query.
       const own = await w.call("alice", "claude", "brain_search", { query: QUARTERLY, limit: 5, cursor });
       expect(own.isError, "alice's own cursor works").toBe(false);

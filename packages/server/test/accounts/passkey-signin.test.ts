@@ -16,6 +16,7 @@ import { AccountRecordStore } from "../../src/accounts/store.js";
 import { settleAllAlerts } from "../../src/alerts/raise.js";
 import { challengeHash, challengeOf, claimChallenge, dummyPasskeyEntry, issueChallenge, relyingParty, verifyAssertion, type ChallengeOwner } from "../../src/accounts/webauthn.js";
 import type { KeyService } from "../../src/crypto/key-service.js";
+import { surviveLostConnections } from "../../src/db/lost-connection.js";
 import { BuiltinDirectory } from "../../src/directory/builtin.js";
 import { withErasureBlock } from "../../src/directory/erasure-block.js";
 import type { Directory, PersonHandle } from "../../src/directory/types.js";
@@ -548,6 +549,7 @@ describe("passkey sign-in in the guard (slice 2d Task 6)", () => {
   let ownerRing: pg.Pool;
   beforeAll(() => {
     ownerRing = new pg.Pool({ connectionString: w.k.db.cfg.keyringDatabaseUrl, max: 2 });
+    surviveLostConnections(ownerRing);
   });
   afterAll(async () => {
     await ownerRing.end();
@@ -604,6 +606,7 @@ describe("passkey sign-in through the routes and the sign-in page (slice 2d Task
     await w.boot({ throttle: NO_WAIT });
     await registerClient(w.k.db.pool, { clientId: CLIENT_ID, name: "Test Client", redirectUris: [REDIRECT_URI] });
     ring = new pg.Pool({ connectionString: w.k.db.cfg.keyringDatabaseUrl, max: 2 });
+    surviveLostConnections(ring);
   });
   afterAll(async () => {
     await ring.end();

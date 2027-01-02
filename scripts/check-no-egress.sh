@@ -76,12 +76,22 @@ if [ "${CHECK_NO_BUILD:-0}" != 1 ]; then
   docker build -q --build-arg WITAN_TEST_SEAM=1 -f packages/server/Dockerfile -t "$SEAM" . >/dev/null
 fi
 
-# The runtime, the search code and the model are the same bytes in both images.
+# The runtime, the search code and the model are the same bytes in both images. A path that holds no file, or a file that cannot be read, fails: two empty lists are the same too.
 tree_hash() {
   docker run --rm --entrypoint sh "$1" -c \
-    'find /app/node_modules/.pnpm/onnxruntime-node@* /app/node_modules/.pnpm/@huggingface+tokenizers@* /app/dist/search /opt/witan/models -type f | LC_ALL=C sort | xargs sha256sum | sha256sum'
+    'set -eu
+     all=
+     for p in /app/node_modules/.pnpm/onnxruntime-node@* /app/node_modules/.pnpm/@huggingface+tokenizers@* /app/dist/search /opt/witan/models; do
+       files="$(find "$p" -type f)"
+       [ -n "$files" ] || { echo "no file in $p" >&2; exit 1; }
+       all="$all$files
+"
+     done
+     sums="$(printf %s "$all" | LC_ALL=C sort | xargs sha256sum)"
+     printf %s "$sums" | sha256sum'
 }
-[ "$(tree_hash "$REL")" = "$(tree_hash "$SEAM")" ] || fail "the runtime, the search code or the model differ between the release image and the test image, so this check would say nothing about the release image"
+{ rel_tree="$(tree_hash "$REL")" && seam_tree="$(tree_hash "$SEAM")"; } || fail "the runtime, the search code or the model could not be read in both images, so they cannot be compared"
+[ "$rel_tree" = "$seam_tree" ] || fail "the runtime, the search code or the model differ between the release image and the test image, so this check would say nothing about the release image"
 
 # --- Network, database, key file, setup ---------------------------------------------------------------------------------------------------------------
 docker network create --internal "$NET" >/dev/null
@@ -148,7 +158,9 @@ start_captured "$APP" "$CAP" --network "$NET" --network-alias app --user node "$
 
 # --- The detector ---------------------------------------------------------------------------------------------------------------------------------------
 db_re() { local r=""; for ip in "${DB_IPS[@]}"; do r="${r:+$r|}${ip//./\\.}"; done; printf '(%s)' "$r"; }
-cap_lines() { docker logs "$1" 2>&1 | grep -E '^[0-9]{10}\.' || true; }
+# Runs a grep whose "nothing found" (1) is an answer. Any other failure stays one: "no packets" must come from a log that was read and filtered.
+none_ok() { "$@" || [ $? = 1 ]; }
+cap_lines() { docker logs "$1" 2>&1 | none_ok grep -E '^[0-9]{10}\.'; }
 # Every pattern below is anchored at the start of the line: a DNS name is printed as it was asked and may hold spaces, so a pattern that may match anywhere
 # could be satisfied by the name itself.
 CAP_HEAD='^[0-9]+\.[0-9]+ +[^ ]+ +[A-Za-z]+ +'
@@ -169,11 +181,11 @@ violations() { # phase name
   local db self
   db="$(db_re)"
   self="(127\.0\.0\.1|${APP_IP//./\\.})"
-  grep -v -E "${CAP_HEAD}(ARP, |IP6 [0-9a-f:]+ > [0-9a-f:]+: (HBH )?ICMP6, )" \
-    | grep -v -E "${CAP_HEAD}IP (${db}\.5432 > |[0-9.]+ > ${db}\.5432: )" \
-    | grep -v -E "${CAP_HEAD}IP (${self}\.3000 > |[0-9.]+ > ${self}\.3000: )" \
-    | grep -v -E "$(question_re)" \
-    | grep -v -E "$(answer_re "$1")" || true
+  none_ok grep -v -E "${CAP_HEAD}(ARP, |IP6 [0-9a-f:]+ > [0-9a-f:]+: (HBH )?ICMP6, )" \
+    | none_ok grep -v -E "${CAP_HEAD}IP (${db}\.5432 > |[0-9.]+ > ${db}\.5432: )" \
+    | none_ok grep -v -E "${CAP_HEAD}IP (${self}\.3000 > |[0-9.]+ > ${self}\.3000: )" \
+    | none_ok grep -v -E "$(question_re)" \
+    | none_ok grep -v -E "$(answer_re "$1")"
 }
 # A capture that has stopped shows no packets, which reads like a clean server. Call it after the lines were read, so the capture was alive for all of them.
 need_capture() { # capname what
@@ -182,28 +194,29 @@ need_capture() { # capname what
 check_phase() { # phase name
   local phase="$1" all total new bad q r heard
   sleep 3
-  all="$(cap_lines "$CAP")"
+  all="$(cap_lines "$CAP")" || fail "phase '$phase': the packet capture could not be read"
   need_capture "$CAP" "phase '$phase'"
-  total="$(printf '%s\n' "$all" | grep -c . || true)"
+  total="$(printf '%s\n' "$all" | none_ok grep -c .)"
   new="$(printf '%s\n' "$all" | tail -n +"$((SEEN + 1))")"
   SEEN="$total"
-  bad="$(printf '%s\n' "$new" | violations "$phase")"
+  # No pipe into a reader that may end before the writer: the writer then dies of SIGPIPE, and pipefail ends the check with 141, without its verdict.
+  bad="$(violations "$phase" <<<"$new")" || fail "phase '$phase': the packets could not be checked"
   if [ -n "$bad" ]; then
-    echo "$bad" | head -20 >&2
+    head -20 <<<"$bad" >&2
     fail "phase '$phase': traffic other than Postgres, port 3000 and DNS for the database name left the server"
   fi
   # Every allowed DNS question needs its allowed answer, and no answer may be without a question.
-  q="$(printf '%s\n' "$new" | grep -cE "$(question_re)" || true)"
-  r="$(printf '%s\n' "$new" | grep -cE "$(answer_re "$phase")" || true)"
+  q="$(printf '%s\n' "$new" | none_ok grep -cE "$(question_re)")"
+  r="$(printf '%s\n' "$new" | none_ok grep -cE "$(answer_re "$phase")")"
   [ "$q" = "$r" ] || fail "phase '$phase': $q DNS questions but $r allowed answers"
   # Read into a variable first, here and below: with `docker logs | grep -q`, grep stops at the first match, docker then fails on the closed pipe, and under
   # pipefail the match counts as not found. An assignment of its own also ends the check when the log cannot be read.
   heard="$(docker logs "$PROXY" 2>&1)"
   if [ -n "$heard" ]; then
-    printf '%s\n' "$heard" | head -5 >&2
+    head -5 <<<"$heard" >&2
     fail "phase '$phase': the server contacted the proxy listener"
   fi
-  echo "ok: phase '$phase' ($(printf '%s\n' "$new" | grep -c . || true) packets, all allowed)"
+  echo "ok: phase '$phase' ($(printf '%s\n' "$new" | none_ok grep -c .) packets, all allowed)"
 }
 
 drive() { # mode
@@ -241,7 +254,7 @@ check_phase "shutdown (SIGTERM)"
 
 # Nothing added or changed on disk (the runtime's offline event store and device ID file). Mount points, the gate file and the certificate Docker Desktop
 # or OrbStack injects are not the server's.
-changed="$(docker diff "$APP" | grep -v -E '^[ACD] (/certs|/run|/run/secrets|/tmp|/tmp/go|/usr|/usr/local|/usr/local/share|/usr/local/share/ca-certificates(/orbstack-root\.crt)?)$' || true)"
+changed="$(docker diff "$APP" | none_ok grep -v -E '^[ACD] (/certs|/run|/run/secrets|/tmp|/tmp/go|/usr|/usr/local|/usr/local/share|/usr/local/share/ca-certificates(/orbstack-root\.crt)?)$')" || fail "the server's filesystem changes could not be read"
 if [ -n "$changed" ]; then
   echo "$changed" >&2
   fail "the server added or changed files in its own filesystem"
@@ -257,7 +270,7 @@ start_captured "$CTL" "$CTLCAP" --network "$NET" --user node "${PROXY_ENV[@]}" -
   --entrypoint sh "$REL" -c "while [ ! -e /tmp/go ]; do sleep 0.2; done; exec env -u ORT_DISABLE_TELEMETRY node /app/egress-control.mjs $CONTROL_WAIT"
 release_gate "$CTL"
 sleep "$((CONTROL_WAIT + 10))"
-control_bad="$(cap_lines "$CTLCAP" | violations control)"
+control_bad="$(cap_lines "$CTLCAP" | violations control)" || fail "positive control: the packet capture could not be read or checked"
 need_capture "$CTLCAP" "positive control"
 heard="$(docker logs "$PROXY" 2>&1)"
 [ -n "$control_bad" ] || fail "control did not fire: the capture filter saw nothing of the runtime; review before passing"

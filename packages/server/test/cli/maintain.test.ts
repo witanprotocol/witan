@@ -7,6 +7,7 @@ import { createServer, type AddressInfo } from "node:net";
 import { runner } from "node-pg-migrate";
 import pg from "pg";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { surviveLostConnections } from "../../src/db/lost-connection.js";
 import { takeRestoreLock } from "../../src/audit/serving-lock.js";
 import { takeBackupLock } from "../../src/backup/lock.js";
 import { BackupError } from "../../src/backup/seal.js";
@@ -72,7 +73,7 @@ describe.each([
   beforeAll(async () => {
     db = await startTestDb({}, { image });
     ring = new pg.Pool({ connectionString: db.cfg.keyringDatabaseUrl, max: 3 });
-    ring.on("error", () => undefined);
+    surviveLostConnections(ring);
   });
   afterAll(async () => {
     await ring?.end();
@@ -135,7 +136,7 @@ describe("witan maintain", () => {
   beforeAll(async () => {
     db = await startTestDb();
     ring = new pg.Pool({ connectionString: db.cfg.keyringDatabaseUrl, max: 3 });
-    ring.on("error", () => undefined);
+    surviveLostConnections(ring);
   });
   afterEach(async () => {
     await Promise.all(open.splice(0).map((c) => c.end().catch(() => undefined)));
@@ -233,6 +234,7 @@ describe("witan maintain", () => {
     url.username = "nobody_owner";
     url.password = "x";
     const other = new pg.Pool({ connectionString: url.toString(), max: 2 });
+    surviveLostConnections(other);
     try {
       const unproven: string[] = [];
       await rewriteProven(other, ["public.org"], QUICK, { unproven: (why) => unproven.push(why) });
@@ -462,6 +464,7 @@ describe("a database owner who is no superuser", () => {
   it("is refused before anything is written without the right to a checkpoint; with it the run ends with 0, and what it cannot do is a note", async () => {
     const db = await startTestDb();
     const ring = new pg.Pool({ connectionString: db.cfg.keyringDatabaseUrl, max: 1 });
+    surviveLostConnections(ring);
     try {
       await db.pool.query("create role plain_owner login bypassrls password 'plain-owner-pw'");
       for (const d of [db.pool, ring]) {
@@ -505,6 +508,7 @@ describe("a disk with too little space", () => {
   it("is noticed before the first table is written, and the run ends; with the space it ends with 0", async () => {
     const db = await startTestDb({}, { diskMb: 600 });
     const ring = new pg.Pool({ connectionString: db.cfg.keyringDatabaseUrl, max: 2 });
+    surviveLostConnections(ring);
     const disk = "/var/lib/postgresql";
     try {
       await ring.query(
@@ -561,6 +565,7 @@ describe("a database that was killed while it wrote a table again", () => {
     });
     const db = await startTestDb({}, { hostPort });
     const ring = new pg.Pool({ connectionString: db.cfg.keyringDatabaseUrl, max: 2 });
+    surviveLostConnections(ring);
     for (const p of [db.pool, db.app, db.indexer, ring]) p.on("error", () => undefined);
     try {
       await ring.query(
@@ -619,8 +624,10 @@ describe("the upgrade of a database of 0.1.0-alpha.3", () => {
         WITAN_INDEXER_DB_PASSWORD: INDEXER_TEST_PASSWORD,
       });
       const items = new pg.Pool({ connectionString: cfg.databaseUrl, max: 2 });
+      surviveLostConnections(items);
       await items.query("create database witan_keyring");
       const ring = new pg.Pool({ connectionString: cfg.keyringDatabaseUrl, max: 2 });
+      surviveLostConnections(ring);
       try {
         for (const [databaseUrl, folder, migrationsTable, last] of [
           [cfg.databaseUrl, "migrations", "pgmigrations", "0082"],

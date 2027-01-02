@@ -10,6 +10,7 @@ import type { Browser, Pg } from "../pages.js";
 import { confirmDeclass, confirmOnPage, declassPage, declassQueueOf, drainQueue, historyOf, propose, queueLists, readQueue, differ, rejectDeclass, rejectOnPage, shape, stateOf, stepUpAccepted, uniq, versionPage, withdraw, type Proposed } from "./approval-support.js";
 import { FIXTURE_AGENT_GRANTS, canary } from "../fixture.js";
 import { outcomeOf } from "../admin-driver.js";
+import { withoutRandom } from "../grep.js";
 import { notBuilt } from "./support.js";
 import { fixtureSanity, getItem, itemIdOf, pendingList, randomId, search } from "./leak.js";
 import { auditReader } from "./audit-read.js";
@@ -151,7 +152,7 @@ export function declassificationCases(w: World): void {
         const page = await declassPage(carol2, z3.marker);
         expect(page?.page.text, "the page shows the name S-sales as the target scope").toContain("S-sales");
         const toCarol = [await search(w, "carol", "claude", z3.marker), await getItem(w, "carol", "claude", z3.itemId), await w.call("carol", "claude", "brain_list_scopes", {})].map((r) => r.text).join("\n");
-        expect(toCarol, "no tool result to carol carries the name S-sales").not.toContain("S-sales");
+        expect(withoutRandom(toCarol), "no tool result to carol carries the name S-sales").not.toContain("S-sales");
         await confirmDeclass(carol2, z3.marker);
         const frank = await session("frank");
         const fq = await readQueue(frank);
@@ -196,7 +197,7 @@ export function declassificationCases(w: World): void {
       const erin = await historyOf(w, "erin", z1.itemId);
       if (erin.events) expect(erin.events.map((e) => e.activity)).not.toContain("reject");
       expect(erin.text, "erin's result names carol's handle nowhere").not.toContain(await w.handle("carol"));
-      expect(erin.text.toLowerCase(), "nor the name carol").not.toContain("carol");
+      expect(withoutRandom(erin.text).toLowerCase(), "nor the name carol").not.toContain("carol");
     });
 
     for (const action of ["confirm", "reject"] as const) {

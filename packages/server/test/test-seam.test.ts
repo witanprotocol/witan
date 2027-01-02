@@ -3,6 +3,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import Fastify from "fastify";
 import pg from "pg";
+import { surviveLostConnections } from "../src/db/lost-connection.js";
 import { keyForm } from "../src/accounts/name.js";
 import { keyedOrg, type KeyedOrg } from "./helpers/keyed-org.js";
 import { createSessions } from "../src/auth/sessions.js";
@@ -26,6 +27,7 @@ describe("test seam", () => {
     ring = createKeyringStore(db.cfg);
     org = await keyedOrg(db);
     kr = new pg.Pool({ connectionString: db.cfg.keyringDatabaseUrl, max: 2 });
+    surviveLostConnections(kr);
   });
   afterAll(async () => {
     await kr.end();

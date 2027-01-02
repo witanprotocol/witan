@@ -58,14 +58,14 @@ $DC down
 remove_key
 $DC up -d --wait db
 if out=$($DC run --rm --no-deps kek-init 2>&1); then fail "kek-init created a key for a brain that already has one"; fi
-echo "$out" | grep -q "this brain already has a key" || fail "kek-init did not say to restore the key file"
+[[ "$out" == *"this brain already has a key"* ]] || fail "kek-init did not say to restore the key file"
 [ ! -e "$KEY" ] || fail "kek-init created a file although the keyring holds an org key"
 restore_key
 
 # 5. The database unreachable: kek-init stops with an error and creates nothing.
 remove_key
 if out=$($DC run --rm --no-deps -e WITAN_KEYRING_DATABASE_URL=postgres://witan:x@db:1/witan_keyring kek-init 2>&1); then fail "kek-init created a key with the database unreachable"; fi
-echo "$out" | grep -q "created nothing" || fail "kek-init did not say it created nothing"
+[[ "$out" == *"created nothing"* ]] || fail "kek-init did not say it created nothing"
 [ ! -e "$KEY" ] || fail "kek-init created a file with the database unreachable"
 restore_key
 
@@ -82,7 +82,7 @@ $DC run --rm --no-deps --entrypoint node \
 $DC exec -T db psql -U witan -d witan -c "insert into org (singleton, org_id) values (true, 'org_upgrade')" >/dev/null
 if out=$($DC up -d --wait witan 2>&1); then fail "the start went on over a volume from before slice 2a"; fi
 logs="$out $($DC logs kek-init witan 2>&1 || true)"
-echo "$logs" | grep -q "witan restore" || fail "the refusal does not name witan restore"
+[[ "$logs" == *"witan restore"* ]] || fail "the refusal does not name witan restore"
 if [ "$($DC exec -T db psql -U witan -d postgres -tA -c "select count(*) from pg_database where datname = 'witan_keyring'")" = "1" ]; then
   [ "$($DC exec -T db psql -U witan -d witan_keyring -tA -c 'select count(*) from org_keys')" = "0" ] || fail "the refusal wrote an org key"
   [ "$($DC exec -T db psql -U witan -d witan_keyring -tA -c "select count(*) from key_log where event = 'created'")" = "0" ] || fail "the refusal wrote a creation to the key log"
