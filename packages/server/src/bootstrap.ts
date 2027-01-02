@@ -19,6 +19,7 @@ import { createInProgress, type InProgress } from "./audit/in-progress.js";
 import { createResumeLoop } from "./audit/resume-loop.js";
 import { createScheduledVerifier, type ScheduledVerifier } from "./audit/scheduled-verify.js";
 import { createSessions, type Sessions } from "./auth/sessions.js";
+import { refuseOpenRestore } from "./backup/open-restore.js";
 import type { Clock } from "./clock.js";
 import { loadConfig, type Config, type ToolLimits } from "./config.js";
 import { StartupRefusal, refuseDebugOptions, unlockKeys, type KeyService } from "./crypto/key-service.js";
@@ -26,7 +27,7 @@ import { runItemMigrations, runKeyringMigrations } from "./db/migrate.js";
 import { createPool, createTransitionPool, serverSupportsTransactionTimeout } from "./db/pool.js";
 import { indexerConfig, provisionAppRole, provisionIndexerRoles, runtimeConfig } from "./db/roles.js";
 import { ErasureCopy } from "./keyring/erasure-copy.js";
-import { createKeyringOwner, createKeyringStore, FINISH_RESTORE } from "./keyring/store.js";
+import { createKeyringStore } from "./keyring/store.js";
 import { guardedSweep, SWEEP_INTERVAL_MS } from "./items/wrap-sweep.js";
 
 /** How often a server still waiting for setup looks for the org key (final review Q1). */
@@ -75,24 +76,6 @@ export interface Server {
   inProgress: InProgress;
   readAudit: ServingReadAuditSink;
   toolLimiter: ToolCallLimiter;
-}
-
-/** Nothing starts on a backup that was put back in part (REQ-CRYPT-062). */
-async function refuseOpenRestore(cfg: Config): Promise<void> {
-  const ring = await createKeyringOwner(cfg).catch((e: unknown) => {
-    if ((e as { code?: string }).code === "3D000") return null; // no keyring yet
-    throw e;
-  });
-  const open = await ring
-    ?.restoreOpen()
-    .catch((e: unknown) => {
-      if ((e as { code?: string }).code === "3D000") return null;
-      throw e;
-    })
-    .finally(() => ring.close());
-  if (open) {
-    throw new StartupRefusal("restore_open", `witan: cannot start. A backup was put back at ${open.at.toISOString()}, and that is not finished.\nFinish it with the server stopped, in the service backup: ${FINISH_RESTORE}`);
-  }
 }
 
 /**
