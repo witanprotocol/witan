@@ -516,7 +516,7 @@ Step 2 comes before step 3 so that a failure part-way leaves the person's data u
 
    A restore that keeps the live keyring and is given no copy MUST NOT accept the statement that the copy is lost.
 
-Informative: items 6 to 8, the fields `history` and `scope`, and the last line of item 2 are not built in the reference server yet. They come with its ticket S5-6, and no release of it writes the copy before they are in it. The field `history` does not show a copy of the storage that was started elsewhere without a restore: that has the same history. It also does not stop a party who holds the org key.
+Informative: the field `history` does not show a copy of the storage that was started elsewhere without a restore: that has the same history. It also does not stop a party who holds the org key.
 
 Informative: with the field `scope`, a party who has only the copy learns which deletes were of shared versions, and which of those came from the same scope, with their times. It learns no name, no person and no text.
 
