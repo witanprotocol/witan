@@ -28,6 +28,8 @@ services:
         ipv4_address: ${WITAN_PROXY_ADDRESS:-172.31.77.10}
   witan:
     environment:
+      # The https address that Caddy serves, unless .env sets one. The HTTPS port is written only when you set it, and the server leaves out 443.
+      WITAN_PUBLIC_BASE_URL: ${WITAN_PUBLIC_BASE_URL:-https://${WITAN_HOSTNAME:-localhost}${WITAN_HTTPS_PORT:+:${WITAN_HTTPS_PORT}}}
       # Caddy's address, then any proxy of your own from .env (for example a CDN in front of Caddy), so this file adds Caddy and never drops your list.
       WITAN_TRUSTED_PROXIES: ${WITAN_PROXY_ADDRESS:-172.31.77.10}${WITAN_TRUSTED_PROXIES:+,${WITAN_TRUSTED_PROXIES}}
 
