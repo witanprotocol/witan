@@ -284,6 +284,8 @@ create trigger item_versions_end_restore_requests after update of status on item
 
 -- It also ends when who asked is no longer an active steward and member of the version's scope, and does not come back with the role (REQ-SEC-053). The lock makes an answer
 -- that is given at the same moment wait, and then find it closed.
+-- One case stays: a press that commits just after the role was lost leaves an open request. Nobody can answer it until the role is back, and then the stewards of the sources
+-- still have to agree. To close it, this would have to take the directory's locks before those of the version, against the lock order.
 create function restore_requests_lost() returns trigger language plpgsql security definer set search_path = pg_catalog, pg_temp as $$
 declare
   lost text[];

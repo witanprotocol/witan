@@ -341,6 +341,8 @@ describe("bringing back a hidden version", () => {
   const stewards = (scope: string, person: string) => pool().query("insert into scope_stewards (scope_id, person_id) select $1, id from persons where person_handle = $2", [scope, person]);
   const noSteward = (scope: string, person: string) => pool().query("delete from scope_stewards where scope_id = $1 and person_id = (select id from persons where person_handle = $2)", [scope, person]);
 
+  const account = (person: string, to: "active" | "disabled") => pool().query("update users set status = $2 where person_id = (select id from persons where person_handle = $1)", [person, to]);
+
   describe("when somebody else has to agree", () => {
     // Who agrees has to be in both places, so for the notes of two places Carol and Hana are in both.
     const both = async (run: () => Promise<void>) => {
@@ -497,8 +499,8 @@ describe("bringing back a hidden version", () => {
         expect(await refuse(h, fin(), who), who).toEqual(refused("stale"));
       }
       expect(await allow(h, fin(), w().carol, { question: "00000000-0000-4000-8000-000000000000" })).toEqual(refused("stale"));
-      await pool().query("update users set status = 'disabled' where person_id = (select id from persons where person_handle = $1)", [a.admin]);
-      await pool().query("update users set status = 'active' where person_id = (select id from persons where person_handle = $1)", [a.admin]);
+      await account(a.admin, "disabled");
+      await account(a.admin, "active");
       expect([await requests(), await confirmations(h)]).toMatchObject([[{ open: false }], []]);
       expect(await allow(h, fin(), w().carol, { question })).toEqual(refused("stale"));
       expect(await status(h)).toBe("withheld");
@@ -565,6 +567,13 @@ describe("bringing back a hidden version", () => {
 
   // Whoever comes first holds the rows and the other waits for it.
   describe("at the same time as another change", () => {
+    const somebodyWaits = async (): Promise<boolean> => {
+      for (let i = 0; i < 80; i++) {
+        if ((await pool().query("select 1 from pg_locks where not granted")).rows.length > 0) return true;
+        await new Promise((r) => setTimeout(r, 25));
+      }
+      return false;
+    };
     /** Starts `one`, holds it at its last statement, starts `two`, and lets go once `two` waits. */
     async function race<A, B>(one: (over: Pick<RestoreDeps, "audit">) => Promise<A>, two: () => Promise<B>): Promise<[A, B]> {
       let reached!: () => void;
@@ -575,11 +584,7 @@ describe("bringing back a hidden version", () => {
       await Promise.race([at, p1]);
       const p2 = two();
       p2.catch(() => undefined);
-      let waited = false;
-      for (let i = 0; i < 80 && !waited; i++) {
-        waited = (await pool().query("select 1 from pg_locks where not granted")).rows.length > 0;
-        if (!waited) await new Promise((r) => setTimeout(r, 25));
-      }
+      const waited = await somebodyWaits();
       release();
       expect(waited).toBe(true);
       return Promise.all([p1, p2]);
@@ -658,11 +663,7 @@ describe("bringing back a hidden version", () => {
             await c.query("begin");
             await c.query("delete from scope_stewards where scope_id = $1 and person_id = (select id from persons where person_handle = $2)", [fin(), w().carol]);
             const late = allow(h, people(), a.hana, { question, seen });
-            let waited = false;
-            for (let i = 0; i < 80 && !waited; i++) {
-              waited = (await pool().query("select 1 from pg_locks where not granted")).rows.length > 0;
-              if (!waited) await new Promise((r) => setTimeout(r, 25));
-            }
+            const waited = await somebodyWaits();
             await c.query("commit");
             expect(waited).toBe(true);
             expect([await late, await status(h)]).toEqual([refused("stale"), "withheld"]);
@@ -672,6 +673,41 @@ describe("bringing back a hidden version", () => {
         }
       } finally {
         await pool().query("insert into scope_stewards (scope_id, person_id) select $1, id from persons where person_handle = $2 on conflict do nothing", [fin(), w().carol]);
+      }
+    });
+
+    it.each([
+      ["the role", () => noSteward(fin(), w().carol), () => stewards(fin(), w().carol)],
+      ["the membership", () => leave(w().carol, "G-fin"), () => join(w().carol, "G-fin")],
+      ["the account", () => account(w().carol, "disabled"), () => account(w().carol, "active")],
+    ] as const)("a press that waits while its steward loses %s changes nothing", async (_what, lose, back) => {
+      const h = await become(await note("Hidden"), "withheld");
+      const c = await pool().connect();
+      try {
+        await c.query("begin");
+        await c.query("select 1 from item_versions where id = $1 for update", [h]);
+        const late = press(h, w().carol);
+        const waited = await somebodyWaits();
+        await lose();
+        await c.query("commit");
+        expect(waited).toBe(true);
+        expect([await late, await status(h), await requests(), await audited()]).toEqual([refused("stale"), "withheld", [], []]);
+      } finally {
+        c.release();
+        await back();
+      }
+    });
+
+    it("a second steward asks while the first loses the role: the request of the second stays open", async () => {
+      const h = await become(await note("Finance note", { on: [await become(await note("People note", { scope: people() }), "erased")] }), "withheld");
+      await press(h, w().carol);
+      await stewards(fin(), a.erin);
+      try {
+        await race((over) => press(h, a.erin, { over }), () => noSteward(fin(), w().carol));
+        expect([await requests(), await confirmations(h)]).toMatchObject([[{ open: true, asked_by: a.erin }], [{ scope_id: people() }]]);
+      } finally {
+        await noSteward(fin(), a.erin);
+        await stewards(fin(), w().carol);
       }
     });
 

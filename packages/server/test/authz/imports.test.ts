@@ -84,6 +84,11 @@ describe("decrypt and permit structure", () => {
     expect(casters).toEqual(["authz/permit.ts"]);
   });
 
+  it("only the page checks and the restore open a hidden version to their connection (REQ-SEC-082)", () => {
+    expect(importersOf("authz/context.js", "showWithheld")).toEqual(["authz/page.ts", "items/restore.ts"]);
+    expect(FILES.filter((f) => f.text.includes("witan.withheld_ids")).map((f) => f.path)).toEqual(["authz/context.ts"]);
+  });
+
   it("no tool module imports the page permit or the page read path", () => {
     const tools = FILES.filter((f) => f.path.startsWith("tools/")).filter((f) => importsOf(f.text).some((i) => /authz\/page\.js$/.test(i.from) || i.names.includes("PagePermit")));
     expect(tools.map((f) => f.path)).toEqual([]);
