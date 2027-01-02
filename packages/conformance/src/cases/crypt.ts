@@ -484,6 +484,8 @@ export function cryptCases(w: World): void {
     // REQ-CRYPT-080. The deployments of this run have an `http` public base URL on a loopback host, so they use the exception: the HTTPS steps do not apply to
     // them and are reported as not applicable (known-skips.txt). The case below fails on a deployment that does not use the exception.
     it.skip("TC-CRYPT-015 transport: plain HTTP, TLS 1.0, TLS 1.1, a CBC suite and HSTS", () => undefined);
+    // Those steps do apply to a deployment served over https (compose.caddy.yaml); the run has none.
+    notBuilt("TC-CRYPT-015 https deployment", "the server and compose.caddy.yaml send no HSTS, and no deployment of the run is served over https");
     it("TC-CRYPT-015 transport, loopback exception: the sign-in page and the MCP endpoint refuse another Host", { timeout: 120_000 }, async () => {
       const metadata = (await (await w.adapter.request("/.well-known/oauth-authorization-server")).json()) as { issuer: string };
       const own = new URL(metadata.issuer);

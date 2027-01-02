@@ -415,6 +415,7 @@ TC-CRYPT TC-CRYPT-011 content-free logs (remember, get, search)
 TC-CRYPT TC-CRYPT-012 [not built yet: erasure, backups and the audit chain are not built (slices 4 and 5)]
 TC-CRYPT TC-CRYPT-014 confirmation links [not built yet: confirmation links and the approval page are not built (slice 2b)]
 TC-CRYPT TC-CRYPT-014 opaque values are sealed (cursors)
+TC-CRYPT TC-CRYPT-015 https deployment [not built yet: the server and compose.caddy.yaml send no HSTS, and no deployment of the run is served over https]
 TC-CRYPT TC-CRYPT-015 transport, loopback exception: the sign-in page and the MCP endpoint refuse another Host
 TC-CRYPT TC-CRYPT-015 transport: plain HTTP, TLS 1.0, TLS 1.1, a CBC suite and HSTS
 TC-CRYPT TC-CRYPT-016 KEK not with the data (item store, keyring, projection, read log store, logs)
