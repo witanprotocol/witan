@@ -1052,7 +1052,7 @@ describe("witan backup and witan load", () => {
         await c.query("delete from erasure_log");
         await c.query("delete from keyring_restores");
         const migrations = new URL("../../migrations-keyring", import.meta.url).pathname;
-        const count = readdirSync(migrations).filter((f) => f >= "0013").length;
+        const count = readdirSync(migrations).filter((f) => f >= "0014").length;
         await runner({ databaseUrl: envOf(target)["WITAN_KEYRING_DATABASE_URL"]!, dir: migrations, direction: "down", count, migrationsTable: "pgmigrations_keyring", log: () => undefined });
       } finally {
         await c.end();

@@ -49,13 +49,16 @@ describe("witan restore (REQ-AUD-063, 062, 032, 043; REQ-CRYPT-062; REQ-SEC-071 
     h = await startAuditForTest(k);
   };
 
-  async function run(extra: { notifier?: RestoreNotifier; hooks?: RestoreHooks; backup?: string } = {}) {
+  async function run(extra: { notifier?: RestoreNotifier; hooks?: RestoreHooks; backup?: string; args?: string[]; onOut?: (m: string) => void } = {}) {
     const out: string[] = [];
     const err: string[] = [];
-    const code = await runRestoreCli(["--backup-time", extra.backup ?? BACKUP, "--keep-keyring"], {
+    const code = await runRestoreCli(extra.args ?? ["--backup-time", extra.backup ?? BACKUP, "--keep-keyring"], {
       cfg: k.db.cfg,
       clock: k.clock,
-      out: (m) => out.push(m),
+      out: (m) => {
+        out.push(m);
+        extra.onOut?.(m);
+      },
       err: (m) => err.push(m),
       ...(extra.notifier ? { notifier: extra.notifier } : {}),
       // The harness holds serving-role sessions of its own, so the default count is replaced; the real count has its own test below.
@@ -329,6 +332,26 @@ describe("witan restore (REQ-AUD-063, 062, 032, 043; REQ-CRYPT-062; REQ-SEC-071 
       const r = await run();
       expect((await q("select 1 from search.state")).rowCount).toBe(0);
       expect(r.out).toMatch(/search index: .*next start/);
+    });
+
+    const stop = () => Promise.reject(new Error("stop"));
+    it.each<[string, Parameters<typeof run>[0], number]>([
+      ["after the deletes are in the keyring, before the item store changed", { onOut: (m) => { if (m.startsWith("erasure log:")) throw new Error("stop"); } }, 1],
+      ["after the pause started", { hooks: { afterPause: stop } }, 0],
+      ["before the restore record", { hooks: { afterReadLog: stop } }, 0],
+      ["nowhere", {}, 0],
+    ])("ends every open request to bring a hidden note back, when it stopped %s and --continue finished it (REQ-CRYPT-062)", async (where, extra, left) => {
+      const open = async () => [(await q("select 1 from restore_requests")).rowCount, (await q("select 1 from restore_confirmations")).rowCount];
+      await q("insert into restore_requests select id, true, 'ph_x', 'act_x', now(), '{}', '{}' from item_versions limit 1");
+      await q("insert into restore_confirmations (version_id, scope_id, confirmed_by, confirmed_at) select version_id, 'sc_x', 'ph_y', now() from restore_requests");
+      expect(await open()).toEqual([1, 1]);
+      if (where === "nowhere") expect((await run()).code).toBe(EXIT.ok);
+      else {
+        await expect(run(extra)).rejects.toThrow("stop");
+        expect(await open()).toEqual([left, left]);
+        expect((await run({ args: ["--continue"] })).code).toBe(EXIT.ok);
+      }
+      expect(await open()).toEqual([0, 0]);
     });
 
     it("the next start keeps the pause, and writes stay paused", async () => {

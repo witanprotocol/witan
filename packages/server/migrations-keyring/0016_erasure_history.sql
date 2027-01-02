@@ -33,7 +33,7 @@ alter table erasure_log add column history text not null default '';
 -- was private or waiting in the backup. Never a private scope: its ID stands for a person and would outlast their erasure.
 alter table erasure_log add column scope text not null default '' check (scope = '' or kind = 'version');
 
--- As in 0013, and it reads the newest restore itself, so that the server cannot name another one. `gone_from` is what the entry says of the scope: `scope` when it is a
+-- As in 0014, and it reads the newest restore itself, so that the server cannot name another one. `gone_from` is what the entry says of the scope: `scope` when it is a
 -- group or org scope, else the empty text. False when it is another one, and when the wraps
 -- of the key do not agree: a shared wrap needs the scope, a person's wrap (a private version) must not have it.
 drop function witan_erase_data_key(text, text, text, timestamptz, text);

@@ -62,6 +62,8 @@ const KEYRING_LEFT: Record<string, string> = {
   key_log: "deletes no row; key IDs and times",
   credential_entries_ready: "a marker",
   erasure_log: "the list of deletes: IDs, handles and times, kept for the life of the deployment; it deletes no row",
+  keyring_restores: "action IDs, times and counts of each restore; it deletes no row",
+  restore_open: "the time of a backup and the command that loads it, while a restore is open; no key and no name of a person",
   sealed_directory_marker: "a marker",
   pgmigrations_keyring: "names of migrations",
 };
