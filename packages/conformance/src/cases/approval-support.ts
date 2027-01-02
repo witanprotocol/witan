@@ -236,12 +236,12 @@ export async function declassPage(b: Browser, marker: string, requests?: readonl
 }
 export async function confirmDeclass(b: Browser, marker: string): Promise<Pg> {
   const v = await declassPage(b, marker);
-  if (!v) throw new Error(`the declassification queue does not offer ${marker}`);
+  if (!v) throw new Error(`the declassification queue does not offer ${marker} (${lastDeclassLookup})`);
   return b.submit(v.page, { action: /confirm/ });
 }
 export async function rejectDeclass(b: Browser, marker: string): Promise<Pg> {
   const v = await declassPage(b, marker);
-  if (!v) throw new Error(`the declassification queue does not offer ${marker}`);
+  if (!v) throw new Error(`the declassification queue does not offer ${marker} (${lastDeclassLookup})`);
   return b.submit(v.page, { action: /reject/ });
 }
 /** A steward asks through claude for the delete of a shared note, opens the link and confirms (REQ-TOOL-902). The note may be a seeded one. */

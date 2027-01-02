@@ -724,6 +724,10 @@ export function deleteSharedCases(w: World): void {
         await atOnce(six.y, "(f) Z is published in org");
         await withdraw(w, "dave", six.y);
 
+        // Her queue lists carol's own waiting proposals, and such a title counts for the scopes of its sources (REQ-SEC-084 item 3 (b)): one that an earlier
+        // case left would make X ask another group too.
+        const left = await w.adapter.sql("item", `select id from item_versions where status = 'pending' and writer_handle = '${await w.adapter.handleOf("carol")}'`);
+        for (const id of left.split("\n").map((l) => l.trim()).filter(Boolean)) expect((await w.call("carol", "claude", "brain_withdraw", { item_id: id })).isError, `setup: carol takes ${id} back`).toBeFalsy();
         const seven = await setup();
         await deleteShared("carol", seven.f1);
         await proposeAgain("alice", seven.z, "S-fin");
