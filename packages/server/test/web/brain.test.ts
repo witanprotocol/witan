@@ -7,7 +7,7 @@ import { ReadAudit } from "../../src/items/read-audit.js";
 import { createProjection } from "../../src/search/projection.js";
 import { MAX_SEARCHES_PER_PERSON, SEARCHES_AT_ONCE, SearchQueue } from "../../src/search/queue.js";
 import { HUMAN_PAGES } from "../../src/web/pages.js";
-import { startApprovalEnv, type ApprovalEnv } from "../helpers/approval.js";
+import { overtakeReads, startApprovalEnv, type ApprovalEnv } from "../helpers/approval.js";
 import { Browser } from "../helpers/factors.js";
 
 // The Brain pages, read only (spec/brain-page.md REQ-BRAIN-001 to 017; TC-LEAK-088, 089, 091 to 093, 095 to 097, 101, 104 to 109, TC-POIS-063). The world of
@@ -260,6 +260,43 @@ describe("the Brain pages", () => {
         const res = await failing([`alter table ${table} rename to gone`, `alter table ${table.replace(name, "gone")} rename to ${name}`]);
         expect([res.statusCode, res.body.includes("Fin one")], table).toEqual([503, false]);
       }
+    });
+
+    it("a page that a delete overtakes is tried once more, on what is there then, for a session that is still there: nothing of the first try is shown or recorded", async () => {
+      const kept = await mine("Zebra stays");
+      const overtakenBy = async (url: string, change: () => Promise<unknown>) => {
+        await pool().query("delete from readlog.entries");
+        const o = overtakeReads(change);
+        const res = await get(alice, url);
+        o.restore();
+        expect(o.tries(), url).toBeGreaterThan(0);
+        return { res, tries: o.tries() };
+      };
+      const erase = (id: string) => async () => expect((await a.e.call("brain_delete", { item_id: id }, { person: w().alice })).isError).toBe(false);
+      const found = (await send(alice, { q: "zebra" })).headers["location"] as string;
+      for (const url of ["/brain/mine", found]) {
+        const gone = await mine("Zebra goes");
+        const { res, tries } = await overtakenBy(url, erase(gone));
+        expect([res.statusCode, tries, res.body.includes("Zebra stays"), res.body.includes("Zebra goes")], url).toEqual([200, 2, true, false]);
+        expect(await logged(), url).toEqual([`${kept} ${w().scopes.priv.alice} listed`]);
+      }
+      // The note itself went: the second try finds nothing to record.
+      const gone = await mine("Zebra goes");
+      const { res, tries } = await overtakenBy(note(gone), erase(gone));
+      expect([res.statusCode, tries, res.body]).toEqual([404, 1, (await get(alice, note("iv_00000000000000000000000000"))).body]);
+      expect(await logged()).toEqual([]);
+      // Two changes in one request end it: there is no third try.
+      const touch = () => pool().query(`begin; select 1 from item_versions where id = '${kept}' for update; update item_versions set status = status where id = '${kept}'; commit`);
+      await pool().query("delete from readlog.entries");
+      const o = overtakeReads(touch, 2);
+      const twice = await get(alice, "/brain/mine");
+      o.restore();
+      expect([twice.statusCode, o.tries(), twice.body.includes("Zebra")]).toEqual([503, 2, false]);
+      expect(await logged()).toEqual([]);
+      const last = await mine("Zebra goes");
+      const ended = await overtakenBy("/brain/mine", async () => (await erase(last)(), await a.sessions.revokeSessionsFor(w().alice as never)));
+      expect([ended.res.statusCode, ended.res.headers["location"]]).toEqual([303, `/signin?return_to=${encodeURIComponent("/brain/mine")}`]);
+      expect(await logged()).toEqual([]);
     });
 
     it("limits a person, not another one, and says the same for a place that exists and one that does not (REQ-BRAIN-008)", async () => {

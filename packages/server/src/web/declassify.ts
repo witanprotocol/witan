@@ -28,7 +28,7 @@ import { storedListedScopes } from "../items/listed.js";
 import { rejectDeclassification } from "../items/reject.js";
 import { makeIntegrityReporter } from "../items/integrity.js";
 import { openScopeNames, type ItemBody } from "../items/sealing.js";
-import type { ToolDeps } from "../tools/shared.js";
+import { overtaken, type ToolDeps } from "../tools/shared.js";
 import { externalLink, html, markerNote, showText, titleHtml, written, type Html } from "./html.js";
 import { doneLine, forbiddenPage, notFoundPage, notOpenedPage, page, sendHtml, steppedLine } from "./layout.js";
 import { fillPage, InvalidCursor, openPageCursor, sealPageCursor, type PageCursor } from "./page-cursor.js";
@@ -237,7 +237,7 @@ ${sourceItems.length === 0 ? html`<p>None are shown.</p>` : html`<ul class="link
 <p><a href="/declassifications">Back to the requests</a></p>`;
   }
 
-  humanRoute(app, { method: "GET", path: "/declassifications/:ref", session: "page" }, async (req, reply) => {
+  const requestPage = async (req: FastifyRequest, reply: FastifyReply, again = false): Promise<FastifyReply> => {
     if (isPreload(req) || isBackground(req)) return notOpenedPage(reply);
     const session = await sessionOf(req);
     if (!session) return toSignin(req, reply);
@@ -267,13 +267,18 @@ ${sourceItems.length === 0 ? html`<p>None are shown.</p>` : html`<ul class="link
       await ctx.abort().catch(() => undefined);
       return sendHtml(reply, 200, page("Declassification", html`${steppedLine(req.query, "Now choose Confirm declassification, or Reject.")}${view(body, names, offered, sources.items, csrf, own, toOrg, sources.titles)}`, { shell: await shellFor(reply, session.handle, "approvals", csrf) }));
     } catch (e) {
+      if (overtaken(e) && !again) {
+        await ctx.abort().catch(() => undefined);
+        return await requestPage(req, reply, true);
+      }
       deps.log?.(`declassification page unavailable: ${e instanceof Error ? e.constructor.name : "unexpected"}`);
       return unavailablePage(reply);
     } finally {
       await ctx.abort().catch(() => undefined);
       for (const later of laters) await later();
     }
-  });
+  };
+  humanRoute(app, { method: "GET", path: "/declassifications/:ref", session: "page" }, (req, reply) => requestPage(req, reply));
 
   // ---- Reject ------------------------------------------------------------------------------------------------------------------------------------
 
