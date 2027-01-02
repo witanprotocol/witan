@@ -35,7 +35,8 @@ const SPEC: Record<string, { actors: ActorKind[]; required: string[]; optional: 
   "deployment.restore": { actors: ["local_operator"], required: ["backup_time"], optional: [], counts: ["restored_head_seq", "floor_seq_before"], requiredCounts: ["restored_head_seq", "floor_seq_before"], detail: [] },
   "action.failed": { actors: ["person", "local_operator", "provider_staff", "system"], required: ["failed_action"], optional: [], counts: [], requiredCounts: [], detail: [] },
   "version.delete": { actors: ["person"], required: [], optional: [], counts: ["withheld"], requiredCounts: [], detail: [] },
-  "version.restore": { actors: ["person"], required: ["status"], optional: [], counts: [], requiredCounts: [], detail: [] },
+  "version.restore": { actors: ["person", "system"], required: ["status"], optional: [], counts: [], requiredCounts: [], detail: [] },
+  "version.restore_request": { actors: ["person"], required: [], optional: [], counts: [], requiredCounts: [], detail: [] },
   "version.rollback": { actors: ["person"], required: ["mode"], optional: ["from", "to"], counts: ["withheld", "erased", "returned", "predecessors_withheld"], requiredCounts: [], detail: [] },
   "version.system_reject": { actors: ["system"], required: ["cause"], optional: [], counts: [], requiredCounts: [], detail: [] },
   "version.restore_return": { actors: ["system"], required: [], optional: [], counts: [], requiredCounts: [], detail: [] },
@@ -135,6 +136,7 @@ const valid: Record<string, AuditEntry> = {
   "action.failed": { action: "action.failed", actor: person, attrs: { failed_action: "signing_key.revoke" } },
   "version.delete": { action: "version.delete", actor: personMcp, refs: [ref("version", "iv_1", "deleted"), ref("scope", "sc_1")], counts: { withheld: 2 } },
   "version.restore": { action: "version.restore", actor: person, refs: [ref("version", "iv_1", "restored"), ref("scope", "sc_1")], attrs: { status: "published" } },
+  "version.restore_request": { action: "version.restore_request", actor: person, refs: [ref("version", "iv_1", "withheld"), ref("scope", "sc_1")] },
   "version.rollback": {
     action: "version.rollback",
     actor: person,
@@ -289,6 +291,13 @@ describe("validateEntry", () => {
     refused({ ...valid["version.delete"]!, refs: [ref("scope", "sc_1")] }, "ref_missing");
     refused({ ...valid["version.rollback"]!, refs: [ref("scope", "sc_1"), ref("version", "iv_1", "withheld")] }, "ref_missing");
     refused({ ...valid["version.rollback"]!, refs: [ref("agent", "c", "selector"), ref("person", "usr_a", "selector"), ref("scope", "sc_1")] }, "ref_count");
+    // One answer of a source steward is about a proposal or about a hidden version, never both (REQ-SEC-053).
+    for (const [action, role] of [["version.declassify", "pending"], ["version.declassify_reject", "returned"]] as const) {
+      const scope = ref("scope", "sc_1", "source");
+      expect(() => validateEntry({ ...valid[action]!, refs: [ref("version", "iv_1", "withheld"), scope] })).not.toThrow();
+      refused({ ...valid[action]!, refs: [scope] }, "ref_missing");
+      refused({ ...valid[action]!, refs: [ref("version", "iv_1", "withheld"), ref("version", "iv_1", role), scope] }, "ref_count");
+    }
   });
 
   it("refuses a wrong actor kind", () => {

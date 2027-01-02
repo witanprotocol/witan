@@ -89,7 +89,6 @@ export function eraseCases(w: World): void {
     });
 
     describe("TC-LEAK-116 deleting a note does not remove what its readers read", () => {
-      notBuilt("TC-LEAK-116 run 3", "dave cannot delete the withheld Z1 yet (slice 5, restoring)");
 
       /** alice reads F1 and writes the private note N; after W she reads N, or does not. */
       const noteOnF1 = async (o: { readAgain: boolean }): Promise<Proposed> => {
@@ -157,11 +156,9 @@ export function eraseCases(w: World): void {
     notBuilt("TC-LEAK-118", "personal-data erasure is not built (REQ-CRYPT-053, slice 5)");
     notBuilt("TC-LEAK-121", "the restore does not replay the erasure log yet (REQ-CRYPT-062), so N2 does not stay deleted in run 1; that no backup holds the copy or a delete link, and that a pause empties both, are server tests (packages/server/test/cli/backup.test.ts, packages/server/test/items/restore-pause.test.ts)");
     notBuilt("TC-LEAK-122", "personal-data erasure is not built (REQ-CRYPT-053, slice 5)");
-    notBuilt("TC-POIS-068", "rollback and restoring a withheld version are not built (REQ-SEC-053, REQ-ERA-031)");
-    notBuilt("TC-POIS-069", "rollback and restoring a withheld version are not built (REQ-SEC-054, REQ-ERA-031)");
-    notBuilt("TC-POIS-073 (a), (b), (e), restore in (c), (d)", "a steward restores a withheld version in each of them: that is not built (REQ-SEC-053)");
+    notBuilt("TC-POIS-068", "rollback is not built (REQ-SEC-041, REQ-ERA-031)");
+    notBuilt("TC-POIS-069", "rollback is not built (REQ-SEC-054, REQ-ERA-031)");
     notBuilt("TC-CRYPT-044", "the restore does not replay the erasure log yet: the restore step of REQ-CRYPT-062 is not built (slice 5)");
-    notBuilt("TC-LEAK-119 page for withheld versions", "the page that lists withheld versions is not built (REQ-SEC-082)");
 
     it("TC-POIS-034 the writer deletes an own superseded private draft without a cascade", { timeout: 180_000 }, async () => {
       // REQ-SEC-056, 038

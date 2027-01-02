@@ -84,16 +84,23 @@ export const actions = {
       refs: [ref("version", "published", i.published), ...(i.superseded ? [ref("version", "superseded", i.superseded)] : []), ref("scope", "target", i.targetScope)],
       ...selfAttr(i),
     }),
-  versionDeclassify: (i: Acting & { pending: string; sourceScope: string; self?: boolean }): AuditEntry =>
-    built({ ...idOf(i), action: "version.declassify", actor: i.actor, refs: [ref("version", "pending", i.pending), ref("scope", "source", i.sourceScope)], ...selfAttr(i) }),
+  /** For a proposal (`pending`), or for a hidden version that somebody asks back (`withheld`, REQ-SEC-053): then the record never names its scope. */
+  versionDeclassify: (i: Acting & ({ pending: string } | { withheld: string }) & { sourceScope: string; self?: boolean }): AuditEntry =>
+    built({ ...idOf(i), action: "version.declassify", actor: i.actor, refs: ["pending" in i ? ref("version", "pending", i.pending) : ref("version", "withheld", i.withheld), ref("scope", "source", i.sourceScope)], ...selfAttr(i) }),
   /** The writer erases a version in their private scope (T7). The versions of others that go back because of it have records of their own. */
   versionDelete: (i: Acting & { deleted: string; scope: string }): AuditEntry =>
     built({ ...idOf(i), action: "version.delete", actor: i.actor, refs: [ref("version", "deleted", i.deleted), ref("scope", "", i.scope)] }),
+  /** A hidden version comes back to its scope (REQ-SEC-053). `status` is what it is now. */
+  versionRestore: (i: Acting & { restored: string; scope: string; status: "published" | "superseded" }): AuditEntry =>
+    built({ ...idOf(i), action: "version.restore", actor: i.actor, refs: [ref("version", "restored", i.restored), ref("scope", "", i.scope)], attrs: { status: i.status } }),
+  /** A steward asks for a hidden version back, and somebody else has to agree. One for each time, with its own `action_id`. */
+  versionRestoreRequest: (i: Acting & { withheld: string; scope: string }): AuditEntry =>
+    built({ ...idOf(i), action: "version.restore_request", actor: i.actor, refs: [ref("version", "withheld", i.withheld), ref("scope", "", i.scope)] }),
   versionReject: (i: Acting & { returned: string; targetScope: string }): AuditEntry =>
     built({ ...idOf(i), action: "version.reject", actor: i.actor, refs: [ref("version", "returned", i.returned), ref("scope", "target", i.targetScope)] }),
-  /** The rejection of a declassification by a source steward: names the source scope, never the target (REQ-AUD-071). */
-  versionDeclassifyReject: (i: Acting & { returned: string; sourceScope: string }): AuditEntry =>
-    built({ ...idOf(i), action: "version.declassify_reject", actor: i.actor, refs: [ref("version", "returned", i.returned), ref("scope", "source", i.sourceScope)] }),
+  /** The rejection of a declassification by a source steward, or of a request to bring a hidden version back: names the source scope, never the target (REQ-AUD-071). */
+  versionDeclassifyReject: (i: Acting & ({ returned: string } | { withheld: string }) & { sourceScope: string }): AuditEntry =>
+    built({ ...idOf(i), action: "version.declassify_reject", actor: i.actor, refs: ["returned" in i ? ref("version", "returned", i.returned) : ref("version", "withheld", i.withheld), ref("scope", "source", i.sourceScope)] }),
 
   /** `factor` is the random reference of the factor row (`newFactorRef`), never a credential ID or nickname. */
   factorBind: (i: Acting & { subject: PersonHandle; factor: FactorRef; kind: "totp" | "passkey" }): AuditEntry =>

@@ -101,6 +101,8 @@ describe("read log markers, the write pause and the observation window", () => {
         await q("insert into erased_sources (version_id, source_version_id, recorded_scope_id, kind) values ('iv_deleted', 'iv_source', 'sc_x', 'observed')");
         await q("insert into delete_links select sha256('x'), id, 'ph_x', 'ag-x', now(), now() + interval '1 hour' from item_versions limit 1");
         expect(await q("select 1 from delete_links")).toMatchObject({ rowCount: 1 });
+        await q("insert into restore_requests select id, true, 'ph_x', 'act_x', now(), '{}', '{}' from item_versions limit 1");
+        await q("insert into restore_confirmations (version_id, scope_id, confirmed_by, confirmed_at) select version_id, 'sc_x', 'ph_y', now() from restore_requests");
         logs.length = 0;
         const before = (await state()).marker;
         await start();
@@ -112,6 +114,7 @@ describe("read log markers, the write pause and the observation window", () => {
         expect(logs.join("\n")).toContain(s.resume_at?.toISOString());
         expect(await q("select 1 from erased_sources"), "no copy is left for a read log that is gone").toMatchObject({ rowCount: 0 });
         expect(await q("select 1 from delete_links"), "no link that was used since the backup works again").toMatchObject({ rowCount: 0 });
+        for (const t of ["restore_requests", "restore_confirmations"]) expect(await q(`select 1 from ${t}`), "a refusal since the backup is not in it").toMatchObject({ rowCount: 0 });
         // A restart does not end or shorten it.
         await start();
         expect((await state()).resume_at).toEqual(s.resume_at);
@@ -119,9 +122,11 @@ describe("read log markers, the write pause and the observation window", () => {
       });
     }
 
-    it("starts in a store of an earlier release, which has neither the copies nor the links", async () => {
+    it("starts in a store of an earlier release, which has neither the copies nor the links nor the requests", async () => {
       await q("alter table erased_sources rename to erased_sources_later");
       await q("alter table delete_links rename to delete_links_later");
+      await q("alter table restore_requests rename to restore_requests_later");
+      await q("alter table restore_confirmations rename to restore_confirmations_later");
       try {
         await q("update read_log_state set resume_at = null");
         const c = await k.db.pool.connect();
@@ -134,6 +139,8 @@ describe("read log markers, the write pause and the observation window", () => {
       } finally {
         await q("alter table erased_sources_later rename to erased_sources");
         await q("alter table delete_links_later rename to delete_links");
+        await q("alter table restore_requests_later rename to restore_requests");
+        await q("alter table restore_confirmations_later rename to restore_confirmations");
       }
     });
 

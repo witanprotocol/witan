@@ -109,7 +109,7 @@ export const AUDIT_GROUP_ACTIONS: Readonly<Record<AuditActionGroup, readonly str
   groups_scopes: ["group.create", "group.change", "group.delete", "group.member_add", "group.member_remove", "scope.create", "scope.change", "scope.map", "scope.unmap", "steward.add", "steward.remove"],
   agents: ["agent.status", "agent.grant", "token.issue", "client.register"],
   versions: [
-    "version.delete", "version.restore", "version.rollback", "version.system_reject", "version.restore_return", "version.approve", "version.declassify",
+    "version.delete", "version.restore", "version.restore_request", "version.rollback", "version.system_reject", "version.restore_return", "version.approve", "version.declassify",
     "version.reject", "version.declassify_reject", "version.withhold",
   ],
   settings_keys: ["setting.observation_window", "setting.org_name", "signing_key.rotate", "signing_key.revoke", "signing_key.provider_disable"],

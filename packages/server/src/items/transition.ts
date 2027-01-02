@@ -59,6 +59,7 @@ export interface TransitionSpec {
   /**
    * `false` for an erase: the version gets no wrap for its new state, and its data key is never opened. What destroys the key runs after the commit (`erase.ts`), and
    * before the old wraps of the other versions go, of which there can be thousands: the caller runs `removeOldWraps` of the result for those.
+   * Also for a hidden version that comes back: its wrap is the one of a published version (`wrapSpecOf`).
    */
   rewrap?: false;
   /** Transaction-local settings (`set_config(name, value, true)`), for the row-level security of the acting person. */

@@ -24,11 +24,13 @@ import type { PersonHandle } from "../directory/types.js";
 import { approveVersion, writerMayPublish } from "../items/approve.js";
 import { rejectVersion } from "../items/reject.js";
 import { offeredTo } from "../items/declass.js";
+import { offeredRestores } from "../items/restore.js";
 import { makeIntegrityReporter } from "../items/integrity.js";
 import { openScopeNames, type ItemBody } from "../items/sealing.js";
 import { loadVersionMeta, type VersionMeta } from "../items/store.js";
 import { overtaken, type ToolDeps } from "../tools/shared.js";
 import { externalLink, html, markerNote, nameBlock, showText, titleHtml, written, type Html } from "./html.js";
+import { restoreRow } from "./hidden-page.js";
 import { DATES_LINE, doneLine, forbiddenPage, notFoundPage, notOpenedPage, page, queueNotOpenedPage, sendHtml, steppedLine } from "./layout.js";
 import { pageOpener } from "./page-open.js";
 import { shellFor } from "./shell.js";
@@ -96,7 +98,7 @@ export const TRUST: Record<string, string> = { unreviewed: "Not yet reviewed by 
 /** The status words of the version page. No one contains another or the words of a level or warning (the declared texts of conformance section 1). */
 export const AGENT_STATUS: Record<string, string> = { approved: "approved", new: "new, awaiting approval", blocked: "blocked" };
 /** REQ-WRT-014 item 1: server text, in the queue entry and on the version page before the confirm control, when the signed-in steward wrote the version. */
-const SELF_TEXT = "You wrote this. No one else will review it.";
+export const SELF_TEXT = "You wrote this. No one else will review it.";
 const SOURCE_KINDS: Record<string, string> = { observed: "Read by the agent before writing", cited: "Cited by the writer" };
 
 /**
@@ -336,7 +338,10 @@ export function registerApprovals(app: FastifyInstance, deps: ApprovalDeps): voi
       // offered sees no mention of them. The first page is here; the rest is on the declassification page.
       const offered = await offeredTo(ctx.client, session.handle);
       const requests = offered.slice(0, QUEUE_PAGE);
-      const names = await openScopeNames(tools.keys, ctx.client, [...new Set([...ctx.stewardScopes, ...shown.map((r) => r.target_scope_id), ...requests.flatMap((r) => [r.recordedScopeId, r.targetScopeId])])]);
+      // The same for the requests to bring back a hidden note (REQ-SEC-082).
+      const hidden = await offeredRestores(ctx);
+      const restores = hidden.slice(0, QUEUE_PAGE);
+      const names = await openScopeNames(tools.keys, ctx.client, [...new Set([...ctx.stewardScopes, ...shown.map((r) => r.target_scope_id), ...requests.flatMap((r) => [r.recordedScopeId, r.targetScopeId]), ...restores.flatMap((r) => [r.place, r.sourcePlace])])]);
       // Recorded and committed before the first byte; a failure here is thrown and the page is the unavailable page, with no title (REQ-WRT-029 item 3).
       await commitPageReads(ctx, shown.map(toRef), "title");
       const writers = await deps.accounts.openRecords(shown.map((r) => r.writer_handle as PersonHandle));
@@ -375,8 +380,11 @@ export function registerApprovals(app: FastifyInstance, deps: ApprovalDeps): voi
 <div class="field"><label for="f-order">Order</label> <select id="f-order" name="order">${option("oldest", "Oldest first", f.order)}${option("newest", "Newest first", f.order)}</select></div>
 <button type="submit" class="secondary">Show</button>
 </form>`;
-      const everything = waiting + offered.length;
-      const kinds = offered.length === 0 ? "" : html`<p>${waiting} to approve, <a href="#declassify">${offered.length} to declassify</a>.</p>\n`;
+      const restoreRows = restores.map((r) => restoreRow(r, clock.now(), (id) => html`<bdi>${show(names.get(id) ?? "a scope")}</bdi>`));
+      const everything = waiting + offered.length + hidden.length;
+      const kinds = offered.length + hidden.length === 0
+          ? ""
+          : html`<p>${waiting} to approve${offered.length === 0 ? "" : html`, <a href="#declassify">${offered.length} to declassify</a>`}${hidden.length === 0 ? "" : html`, <a href="#restore">${hidden.length} ${hidden.length === 1 ? "request" : "requests"} to bring back a note</a>`}.</p>\n`;
       const filtered = items.length > 0 && (f.scope !== null || f.agent !== null) ? html`<p>${total} to approve with this filter.</p>\n` : "";
       const first = shown[0];
       const last = shown[shown.length - 1];
@@ -386,9 +394,9 @@ export function registerApprovals(app: FastifyInstance, deps: ApprovalDeps): voi
       const empty =
         f.scope !== null || f.agent !== null
           ? html`<p>Nothing to approve with this filter. <a href="/approvals">Show all my scopes.</a></p>`
-          : html`<p>${offered.length > 0 ? "Nothing to approve." : "Nothing is waiting for you."}</p>`;
+          : html`<p>${offered.length + hidden.length > 0 ? "Nothing to approve." : "Nothing is waiting for you."}</p>`;
       // The band takes connections of its own: the page's connection goes back to the pool first. Its number, the one of the heading and the one
-      // of Home are the same: every version to approve and every request to declassify, whatever filter the list wears.
+      // of Home are the same: every version to approve and every request to declassify or to bring back a note, whatever filter the list wears.
       await ctx.abort().catch(() => undefined);
       const shell = await shellFor(reply, session.handle, "approvals", issueCsrf(reply), { approvals: everything });
       sendHtml(reply, 200, page("Approvals", html`<h1>Waiting for you: ${everything}</h1>
@@ -404,7 +412,14 @@ ${items}
 <ul class="links">
 ${requests.map((r) => html`<li><a href="${declassPath(r.id)}">Content of <bdi>${show(names.get(r.recordedScopeId) ?? "a scope")}</bdi>, proposed for <bdi>${show(names.get(r.targetScopeId) ?? "another scope")}</bdi></a></li>`)}
 </ul>${offered.length > requests.length ? html`\n<p><a href="/declassifications">All requests to declassify</a></p>` : ""}`
-      }${items.length === 0 ? "" : DATES_LINE}`, { shell }));
+      }${
+        restores.length === 0
+          ? ""
+          : html`<h2 class="section" id="restore">Requests to bring back a note</h2>
+<ul class="links">
+${restoreRows}
+</ul>${hidden.length > restores.length ? html`\n<p><a href="/restore-requests">All requests to bring back a note</a></p>` : ""}`
+      }${ctx.stewardScopes.length === 0 ? "" : html`\n<p><a href="/hidden">Hidden notes</a></p>`}${items.length + restores.length === 0 ? "" : DATES_LINE}`, { shell }));
     } catch (e) {
       if (overtaken(e) && !again) {
         await ctx.abort().catch(() => undefined);

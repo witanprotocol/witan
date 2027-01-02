@@ -14,7 +14,7 @@ describe("row-level security", () => {
   let db: TestDb;
   let w: World;
   let indexer: pg.Client;
-  const ids = { alicePrivate: "iv_alice_private", alicePending: "iv_alice_pending", bobPrivate: "iv_bob_private", finPub: "iv_fin_pub", orgPub: "iv_org_pub", otherPub: "iv_other_pub", aliceOld: "iv_alice_old", bobOld: "iv_bob_old", finOld: "iv_fin_old", otherOld: "iv_other_old" };
+  const ids = { alicePrivate: "iv_alice_private", alicePending: "iv_alice_pending", bobPrivate: "iv_bob_private", finPub: "iv_fin_pub", orgPub: "iv_org_pub", otherPub: "iv_other_pub", aliceOld: "iv_alice_old", bobOld: "iv_bob_old", finOld: "iv_fin_old", otherOld: "iv_other_old", finHidden: "iv_fin_hidden", finHidden2: "iv_fin_hidden2" };
 
   async function put(o: { id: string; scope: string; kind: "private" | "group" | "org"; status: string; writer: string; target?: string; targetKind?: string }): Promise<void> {
     await db.pool.query(
@@ -29,7 +29,7 @@ describe("row-level security", () => {
   }
 
   /** Runs `fn` as the app role in one transaction with the given request settings (or none). Always rolled back. */
-  async function asApp<T>(settings: { person: string; ownScope: string; readScopes: string[]; privateReadable: boolean } | null, fn: (c: pg.PoolClient) => Promise<T>): Promise<T> {
+  async function asApp<T>(settings: { person: string; ownScope: string; readScopes: string[]; privateReadable: boolean; stewardScopes?: string[]; withheldIds?: string[] } | null, fn: (c: pg.PoolClient) => Promise<T>): Promise<T> {
     const c = await db.app.connect();
     try {
       await c.query("begin");
@@ -57,6 +57,7 @@ describe("row-level security", () => {
     await put({ id: ids.bobOld, scope: w.scopes.priv.bob, kind: "private", status: "superseded", writer: w.bob });
     await put({ id: ids.finOld, scope: w.scopes.fin, kind: "group", status: "superseded", writer: w.carol });
     await put({ id: ids.otherOld, scope: w.scopes.other, kind: "group", status: "superseded", writer: w.carol });
+    for (const id of [ids.finHidden, ids.finHidden2]) await put({ id, scope: w.scopes.fin, kind: "group", status: "withheld", writer: w.alice });
     for (const [h, v] of [[w.alice, "iv_x"], [w.bob, "iv_y"]] as const) {
       await db.pool.query("insert into readlog.entries (person_handle, version_id, recorded_scope_id) values ($1, $2, $3)", [h, v, w.scopes.org]);
     }
@@ -114,10 +115,11 @@ describe("row-level security", () => {
       expect(r.rows).toHaveLength(TABLES.length);
       for (const row of r.rows) {
         // item_versions also carries the indexer's select policy and the steward and declassification select policies (Task 9); the child tables follow it.
+        // Hidden versions have a select policy of their own (migration 0093).
         // The transition's update policies (fix round 1, item 1) add one `w` to item_versions, proposals and declassifications.
         // Task 11 (migration 0051) adds a steward select policy and a confirm update policy to declassifications.
         // Approve (Task 10, migration 0050) adds a second update policy to item_versions and to proposals, and a second insert policy to version_events.
-        const expected: Record<string, string> = { item_versions: "arrrrww", proposals: "arww", declassifications: "arrww", version_events: "aar" };
+        const expected: Record<string, string> = { item_versions: "arrrrrww", proposals: "arww", declassifications: "arrww", version_events: "aar" };
         expect(row.cmds, row.rel).toBe(expected[row.rel] ?? "ar");
       }
     });
@@ -146,7 +148,7 @@ describe("row-level security", () => {
   describe("what the app role sees", () => {
     it("with seeded rows in every table and no settings, every table reads as empty", async () => {
       const seeded = await db.pool.query<{ n: number }>("select count(*)::int as n from item_versions");
-      expect(seeded.rows[0]?.n).toBe(10);
+      expect(seeded.rows[0]?.n).toBe(12);
       for (const t of TABLES) {
         const owner = Number((await db.pool.query(`select count(*) as n from ${t}`)).rows[0].n);
         expect(owner, `${t} is seeded`).toBeGreaterThan(0);
@@ -171,6 +173,24 @@ describe("row-level security", () => {
     it("sees published and superseded versions of its readable scopes and its own private-scope versions, and nothing of anyone else's", async () => {
       await asApp(aliceSettings(), async (c) => {
         expect(await idsOf(c)).toEqual([ids.alicePending, ids.alicePrivate, ids.aliceOld, ids.finPub, ids.finOld, ids.orgPub].sort());
+      });
+    });
+
+    // REQ-SEC-082: tools and every other page set the steward scopes too, so those alone must not open one.
+    it("a hidden version opens through the setting of its own pages alone, with its child rows, and only the one that is named", async () => {
+      const steward = { ...aliceSettings(), stewardScopes: [w.scopes.fin, w.scopes.org] };
+      const hidden = "select id from item_versions where status = 'withheld'";
+      const sources = "select version_id as id from version_sources where version_id in ('iv_fin_hidden', 'iv_fin_hidden2')";
+      await asApp(steward, async (c) => {
+        expect(await idsOf(c, hidden)).toEqual([]);
+        expect(await idsOf(c, sources)).toEqual([]);
+      });
+      // Only a hidden one: the setting opens nothing else.
+      await asApp({ ...steward, withheldIds: [ids.finHidden, ids.bobPrivate, ids.otherPub] }, async (c) => {
+        expect(await idsOf(c, hidden)).toEqual([ids.finHidden]);
+        expect(await idsOf(c, sources)).toEqual([ids.finHidden]);
+        expect(await idsOf(c)).not.toEqual(expect.arrayContaining([ids.bobPrivate]));
+        expect(await idsOf(c)).not.toEqual(expect.arrayContaining([ids.otherPub]));
       });
     });
 
@@ -312,7 +332,7 @@ describe("row-level security", () => {
 
   describe("witan_indexer", () => {
     it("reads every version row and nothing else here", async () => {
-      expect((await indexer.query("select count(*)::int as n from item_versions")).rows[0].n).toBe(10);
+      expect((await indexer.query("select count(*)::int as n from item_versions")).rows[0].n).toBe(12);
       await expect(indexer.query("select count(*) from readlog.entries")).rejects.toThrow(/permission denied/);
       await expect(indexer.query("select count(*) from version_sources")).rejects.toThrow(/permission denied/);
       await expect(indexer.query("select count(*) from scopes")).rejects.toThrow(/permission denied/);

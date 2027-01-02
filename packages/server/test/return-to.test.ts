@@ -118,12 +118,12 @@ describe("the way back that another site's link to sign-in names is never the ap
     const back = async (to: string, headers: Record<string, string>, path = "/signin") =>
       /name="return_to" value="([^"]*)"/.exec((await w.app.inject({ url: `${path}?return_to=${encodeURIComponent(to)}`, headers })).body)?.[1];
     const nested = (to: string) => `/notices?return_to=${encodeURIComponent(to)}`;
-    for (const to of ["/approvals", "/%61pprovals", "/approvals?order=newest", nested("/approvals"), nested(nested("/approvals"))]) {
+    for (const to of ["/approvals", "/%61pprovals", "/approvals?order=newest", "/hidden", nested("/approvals"), nested(nested("/approvals"))]) {
       for (const path of ["/signin", "/signin/refused"]) expect(await back(to, { "sec-fetch-site": "cross-site" }, path), to).toBe("/brain");
       expect(await back(to, {}), to).toBe("/brain");
       for (const site of ["same-origin", "none"]) expect(await back(to, { "sec-fetch-site": site }), to).toBe(to);
     }
-    for (const to of ["/approvals/x", "/declassifications", "/admin", nested("/approvals/x")]) expect(await back(to, { "sec-fetch-site": "cross-site" }), to).toBe(to);
+    for (const to of ["/approvals/x", "/hidden/x", "/declassifications", "/restore-requests", "/admin", nested("/approvals/x")]) expect(await back(to, { "sec-fetch-site": "cross-site" }), to).toBe(to);
   });
 });
 

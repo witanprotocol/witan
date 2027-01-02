@@ -1057,7 +1057,7 @@ export class HttpAdapter implements ServerAdapter {
     const dump = async (database: string, ...extra: string[]): Promise<Buffer> =>
       Buffer.from((await exec(["pg_dump", "-U", "witan", "-d", database, "--inserts", ...extra])).toString("latin1").replace(/^\\(?:un)?restrict \S+\n/gm, ""), "latin1");
     // Left out of every documented dump, as in `DUMP_ARGS` of the server: a restore must not bring them back (REQ-SEC-070 item 7).
-    const noCopies = ["--exclude-table-data=public.erased_sources", "--exclude-table-data=public.delete_links"];
+    const noCopies = ["erased_sources", "delete_links", "restore_requests", "restore_confirmations"].map((t) => `--exclude-table-data=public.${t}`);
     const out: StoreDumps = {
       itemStore: opts.statistics
         ? await dump("witan", "--statistics", "--exclude-table-data=search.*", "--exclude-schema=readlog", ...noCopies)

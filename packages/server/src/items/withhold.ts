@@ -11,7 +11,7 @@ import type { PoolClient } from "pg";
 import { actions, markInProgress, pageActor, withAuditRetries, type ActionId, type AppendedHead, type AuditEntry } from "../audit/index.js";
 import type { PageSession } from "../auth/sessions.js";
 import { failureClass, rlsSettingsOf } from "../authz/context.js";
-import type { PageCtx } from "../authz/page.js";
+import { userMay, type PageCtx } from "../authz/page.js";
 import { createPdp } from "../authz/pdp.js";
 import { checkDelete, checkVersion, type PepContext } from "../authz/pep.js";
 import type { VersionRef } from "../authz/permit.js";
@@ -19,6 +19,8 @@ import { stewardScopesOf } from "../directory/stewards.js";
 import { windowOpen } from "./approve.js";
 import { finishErase, type EraseDeps } from "./erase.js";
 import { retryOnDeadlock, rewrapReturned, sealedRow, type LockedRow } from "./reject.js";
+import { wrapsAuthenticate } from "./sealing.js";
+import type { SealedRow } from "./store.js";
 import { TransitionTimedOut, transitionVersion, type TransitionApplyCtx } from "./transition.js";
 
 type Db = Pick<PoolClient, "query">;
@@ -51,34 +53,81 @@ export async function affectedBy(db: Db, versionId: string): Promise<Affected> {
   };
 }
 
-export interface EraseSharedInput {
+interface EraseInput {
   versionId: string;
+  session: PageSession;
+  /** The page's own request. Only who asks is taken from it: its connection is given back by now, and everything is decided again on the locked rows. */
+  caller: PageCtx;
+}
+
+export interface EraseSharedInput extends EraseInput {
   /** The hash of the link's reference. */
   link: Buffer;
   /** The digest of the page the person confirmed on. */
   seen: string;
-  session: PageSession;
-  /** The page's own request. Only who asks is taken from it: its connection is given back by now, and everything is decided again on the locked rows. */
-  caller: PageCtx;
 }
 
 /**
  * `finished` is false when the note is gone and its data key is not destroyed yet. `link`: the link does not work (any more), for whatever reason. After `changed`
  * and `not_fresh` it still does. Nothing changed unless it is `erased`.
  */
-export type EraseSharedResult = { kind: "erased"; finished: boolean } | { kind: "refused"; why: "link" | "not_fresh" | "changed" };
+export type EraseSharedResult<No extends string = "link"> = { kind: "erased"; finished: boolean } | { kind: "refused"; why: No | "not_fresh" | "changed" };
 
 class Refused extends Error {
-  constructor(readonly why: "link" | "changed") {
+  constructor(readonly why: "no" | "changed") {
     super("the delete of a shared version was refused");
   }
 }
 
 export async function eraseSharedVersion(deps: EraseDeps, input: EraseSharedInput): Promise<EraseSharedResult> {
+  const { link } = input;
+  let askedThrough = "";
+  return eraseFinally(deps, input, {
+    lock: async (tx) => {
+      const r = (await tx.query<LockedRow & { asked_through: string }>("select * from witan_shared_erase_lock($1, $2, $3)", [input.versionId, link, deps.clock.now()])).rows[0];
+      askedThrough = r?.asked_through ?? "";
+      return r;
+    },
+    // Both principals of this moment: the person as a member and a steward of the scope, and the agent that asked. The writer and the agent the note was written
+    // through are not asked about: a bad note of a blocked agent, or of somebody who left, must be deletable (REQ-TOOL-902).
+    may: (now, row) => mayDeleteThrough(now, askedThrough, row),
+    erase: { sql: "select witan_erase_shared($1, $2, $3, $4, 'approval_page') as ok", params: (at, actionId) => [input.versionId, link, at, actionId] },
+    seen: input.seen,
+    no: "link",
+  });
+}
+
+/**
+ * The delete for good of a hidden version, by a steward of its scope on its own page (REQ-SEC-053, 082). `stale`: it is not theirs to delete (any more), or its data key
+ * does not open: then nothing shows that the key it names is its own.
+ */
+export async function eraseWithheldVersion(deps: EraseDeps, input: EraseInput): Promise<EraseSharedResult<"stale">> {
+  return eraseFinally(deps, input, {
+    lock: async (tx) => (await tx.query<LockedRow>("select * from witan_withheld_erase_lock($1)", [input.versionId])).rows[0],
+    // A row that somebody changed can name the data key of another note, and this delete would destroy that one.
+    may: async (now, row) => (await userMay(now, row, "withheld_manage")) && (await wrapsAuthenticate([row], deps.keys, deps.ring)).get(row.id)?.ok === true,
+    erase: { sql: "select witan_erase_withheld($1, $2, $3, 'admin') as ok", params: (at, actionId) => [input.versionId, at, actionId] },
+    seen: null,
+    no: "stale",
+  });
+}
+
+/** What differs between the two deletes. `no`: the answer when the version is not the caller's to delete. */
+interface Erase<No extends string> {
+  /** Locks the version. No row when the caller may not delete it. */
+  lock: (tx: PoolClient) => Promise<LockedRow | undefined>;
+  may: (now: PepContext, row: SealedRow) => Promise<boolean>;
+  erase: { sql: string; params: (at: Date, actionId: ActionId) => unknown[] };
+  /** The digest of the page that said what the delete does to other notes. Null: the version was hidden already, and what was restored or proposed since stays. */
+  seen: string | null;
+  no: No;
+}
+
+async function eraseFinally<No extends string>(deps: EraseDeps, input: EraseInput, how: Erase<No>): Promise<EraseSharedResult<No>> {
   const size: CascadeSize = {};
-  let done: Attempt;
+  let done: Attempt<No>;
   try {
-    done = await retryOnDeadlock(() => withAuditRetries(() => eraseAndWithhold(deps, input, size)));
+    done = await retryOnDeadlock(() => withAuditRetries(() => eraseAndWithhold(deps, input, how, size)));
   } catch (e) {
     // Once, after the last try. The number is for the operator alone: the page says the same whatever the cause, because it would tell that there are notes the
     // steward cannot see.
@@ -102,16 +151,15 @@ export async function eraseSharedVersion(deps: EraseDeps, input: EraseSharedInpu
   return { kind: "erased", finished };
 }
 
-type Attempt = { refused: "link" | "not_fresh" | "changed" } | { actionId: ActionId; head: AppendedHead; removeOldWraps: (() => Promise<void>) | undefined };
+type Attempt<No extends string> = { refused: No | "not_fresh" | "changed" } | { actionId: ActionId; head: AppendedHead; removeOldWraps: (() => Promise<void>) | undefined };
 
-async function eraseAndWithhold(deps: EraseDeps, input: EraseSharedInput, size: CascadeSize): Promise<Attempt> {
-  const { session, versionId, link, caller } = input;
+async function eraseAndWithhold<No extends string>(deps: EraseDeps, input: EraseInput, how: Erase<No>, size: CascadeSize): Promise<Attempt<No>> {
+  const { session, versionId, caller } = input;
   const person = session.handle;
   const floorRead = await deps.audit.beginFloor();
   const actionId = deps.audit.newActionId();
   let head: AppendedHead | undefined;
-  let refused: "link" | "not_fresh" = "link";
-  let askedThrough = "";
+  let refused: No | "not_fresh" = how.no;
   delete size.found;
   try {
     const result = await transitionVersion(
@@ -121,17 +169,12 @@ async function eraseAndWithhold(deps: EraseDeps, input: EraseSharedInput, size: 
         rewrap: false,
         settings: rlsSettingsOf({ person, ownScope: caller.privateScopeId, readScopes: [...caller.readScopes], privateReadable: false, stewardScopes: await stewardScopesOf(deps.transition.pool, person, caller.org) }),
         lockAndLoad: async (tx) => {
-          const r = (await tx.query<LockedRow & { asked_through: string }>("select * from witan_shared_erase_lock($1, $2, $3)", [versionId, link, deps.clock.now()])).rows[0];
-          if (!r) return null;
-          askedThrough = r.asked_through;
-          return sealedRow(r);
+          const r = await how.lock(tx);
+          return r ? sealedRow(r) : null;
         },
         decide: async (tx, row) => {
           if (row.orgId !== caller.org || row.scopeKind === "private") return null;
-          // Both principals of this moment: the person as a member and a steward of the scope, and the agent that asked. The writer and the agent the note was written
-          // through are not asked about: a bad note of a blocked agent, or of somebody who left, must be deletable (REQ-TOOL-902).
-          const now = { ...caller, pdp: createPdp({ db: tx, directory: deps.directory, orgId: caller.org }) };
-          if (!(await mayDeleteThrough(now, askedThrough, row))) return null;
+          if (!(await how.may({ ...caller, pdp: createPdp({ db: tx, directory: deps.directory, orgId: caller.org }) }, row))) return null;
           if (!(await windowOpen(tx, session.id, deps.clock.now()))) {
             refused = "not_fresh";
             return null;
@@ -140,9 +183,9 @@ async function eraseAndWithhold(deps: EraseDeps, input: EraseSharedInput, size: 
         },
         apply: async (tx, row, _to, ctx) => {
           const at = deps.clock.now();
-          const done = (await tx.query<{ ok: boolean }>("select witan_erase_shared($1, $2, $3, $4, 'approval_page') as ok", [versionId, link, at, actionId])).rows[0]?.ok;
-          if (!done) throw new Refused("link");
-          const cascade = await withholdCascade(tx, ctx, { root: versionId, actionId, at, seen: input.seen, size });
+          const done = (await tx.query<{ ok: boolean }>(how.erase.sql, how.erase.params(at, actionId))).rows[0]?.ok;
+          if (!done) throw new Refused("no");
+          const cascade = await withholdCascade(tx, ctx, { root: versionId, actionId, at, seen: how.seen, size });
           await markInProgress({ client: tx }, tx, { actionId, kind: "version.delete" });
           // The last statement on the client (the interface refuses any other after it, but the commit).
           head = await deps.audit.append(tx, floorRead, [actions.versionDelete({ actor: pageActor(session), actionId, deleted: versionId, scope: row.scopeId }), ...cascade]);
@@ -151,7 +194,7 @@ async function eraseAndWithhold(deps: EraseDeps, input: EraseSharedInput, size: 
     );
     return result.kind === "done" && head ? { actionId, head, removeOldWraps: result.removeOldWraps } : { refused };
   } catch (e) {
-    if (e instanceof Refused) return { refused: e.why };
+    if (e instanceof Refused) return { refused: e.why === "no" ? how.no : e.why };
     throw e;
   }
 }
@@ -171,17 +214,17 @@ interface CascadeSize {
  * Hides and returns what was built on `root`, which this transaction erased, and gives the audit entries for it. All of it is locked before the digest is compared,
  * so what the steward agreed to is what happens.
  */
-async function withholdCascade(tx: PoolClient, ctx: TransitionApplyCtx, input: { root: string; actionId: ActionId; at: Date; seen: string; size: CascadeSize }): Promise<AuditEntry[]> {
-  const { root, actionId, at } = input;
-  const plan = (await tx.query<LockedRow & { waiting: boolean }>("select * from witan_withhold_plan($1)", [root])).rows;
+async function withholdCascade(tx: PoolClient, ctx: TransitionApplyCtx, input: { root: string; actionId: ActionId; at: Date; seen: string | null; size: CascadeSize }): Promise<AuditEntry[]> {
+  const { root, actionId, at, seen } = input;
+  const plan = (await tx.query<LockedRow & { waiting: boolean }>("select * from witan_withhold_plan($1, $2)", [root, seen === null])).rows;
   const hide = plan.filter((r) => !r.waiting).map((r) => r.id);
   const back = plan.filter((r) => r.waiting);
   input.size.found = { hide: hide.length, sendBack: back.length };
-  if ((await affectedBy(tx, root)).digest !== input.seen) throw new Refused("changed");
+  if (seen !== null && (await affectedBy(tx, root)).digest !== seen) throw new Refused("changed");
   if (plan.length === 0) return [];
   // A hidden version keeps its wrap, which is the one of a published version; one that goes back gets that of a private note.
   await rewrapReturned(ctx, back);
-  await tx.query("select witan_withhold_apply($1, $2, $3, $4)", [root, hide, back.map((r) => r.id), at]);
+  await tx.query("select witan_withhold_apply($1, $2, $3, $4, $5)", [root, hide, back.map((r) => r.id), at, seen === null]);
   const [first, ...rest] = hide;
   return [
     ...(first === undefined ? [] : [actions.versionWithhold({ actionId, withheld: [first, ...rest] })]),

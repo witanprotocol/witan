@@ -101,6 +101,8 @@ a.cancel, .actions > a:not(.button) { display: inline-flex; align-items: center;
 .notice { background: var(--soft); }
 .success { background: var(--ok-bg); }
 .warning, .marker-note { background: var(--warn-bg); color: var(--warn); }
+/* A message that takes the focus when the page opens: its focus line follows its corners. */
+main > div[tabindex="-1"]:not(.focus-target) { max-width: 44rem; border-radius: var(--panel-r); }
 /* A message can quote a long name, client ID or address: it wraps inside the box instead of widening the page (WCAG 1.4.10; Ivy R2-1). */
 .notice, .warning, .marker-note, .success { overflow-wrap: anywhere; }
 /* Blocks do not touch. */
@@ -283,11 +285,14 @@ section.body .self, main > .self { margin-top: 1.5rem; }
 .body > p, .about-version { max-width: 46rem; }
 /* The answer is one card. */
 .decision { display: flex; flex-wrap: wrap; gap: var(--s3); margin-top: var(--s4); padding: var(--s3) var(--s4); background: var(--surface); border: 1px solid var(--card-line); border-radius: var(--panel-r); box-shadow: var(--lift); }
+main > .decision { max-width: 46rem; }
 .decision form { margin: 0; }
 .decision button { margin-top: 0; }
 /* The delete page: the note's title, then what happens to it and to the notes built on it. */
 .facts > .doomed { margin: 0 0 var(--s3); font-size: var(--step-2); line-height: 1.2; overflow-wrap: anywhere; }
 .consequences { max-width: 44rem; margin-bottom: var(--s4); padding: var(--s3) var(--s4); }
+.consequences + .notice { max-width: 44rem; margin-bottom: var(--s4); padding-inline: var(--s4); }
+.consequences + .notice > :last-child { margin-bottom: 0; }
 .consequences h2 { margin: 0 0 var(--s2); }
 .consequences h3 { margin: var(--s3) 0 var(--s1); font-size: 1rem; }
 .consequences ul { margin: 0; padding-left: 1.25rem; }

@@ -102,6 +102,8 @@ export interface RlsSettingsInput {
   privateReadable: boolean;
   stewardScopes?: string[];
   declassScope?: string;
+  /** The hidden versions that this page may see, after its check (`showWithheld`). Every other request sees none. */
+  withheldIds?: string[];
 }
 export function rlsSettingsOf(s: RlsSettingsInput): Record<string, string> {
   return {
@@ -111,6 +113,7 @@ export function rlsSettingsOf(s: RlsSettingsInput): Record<string, string> {
     "witan.private_scope": s.privateReadable ? s.ownScope : "",
     "witan.steward_scopes": (s.stewardScopes ?? []).join(","),
     "witan.declass_scope": s.declassScope ?? "",
+    "witan.withheld_ids": (s.withheldIds ?? []).join(","),
   };
 }
 
@@ -120,9 +123,15 @@ export async function applyRlsSettings(client: Pick<PoolClient, "query">, s: Rls
   await client.query(
     `select set_config('witan.person', $1, true), set_config('witan.own_scope', $2, true),
             set_config('witan.read_scopes', $3, true), set_config('witan.private_scope', $4, true),
-            set_config('witan.steward_scopes', $5, true), set_config('witan.declass_scope', $6, true)`,
-    [v["witan.person"], v["witan.own_scope"], v["witan.read_scopes"], v["witan.private_scope"], v["witan.steward_scopes"], v["witan.declass_scope"]],
+            set_config('witan.steward_scopes', $5, true), set_config('witan.declass_scope', $6, true),
+            set_config('witan.withheld_ids', $7, true)`,
+    [v["witan.person"], v["witan.own_scope"], v["witan.read_scopes"], v["witan.private_scope"], v["witan.steward_scopes"], v["witan.declass_scope"], v["witan.withheld_ids"]],
   );
+}
+
+/** Opens the rows of these hidden versions to the current transaction. Only after a check that the caller may act on each of them (REQ-SEC-082). */
+export async function showWithheld(client: Pick<PoolClient, "query">, ids: readonly string[]): Promise<void> {
+  await client.query("select set_config('witan.withheld_ids', $1, true)", [ids.join(",")]);
 }
 
 export async function privateScopeOf(pool: Pool, orgId: string, handle: string): Promise<string> {
