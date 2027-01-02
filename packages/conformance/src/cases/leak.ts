@@ -474,9 +474,8 @@ export function leakCases(w: World): void {
       expectNoCanary(bodies, ["PA", "PB", "F1", "SA1", "PF"]);
     });
 
-    notBuilt("TC-LEAK-026", "the delete of a published version by a steward is not built (slice 5)");
+    notBuilt("TC-LEAK-026", "a withheld version cannot be brought back on the admin page yet (slice 5, restoring)");
 
-    notBuilt("TC-LEAK-036", "deleting a source through the approval page and withholding are not built (slice 2b)");
 
     it("TC-LEAK-037 two-step laundering through a private note (snapshot)", async () => {
       // REQ-SEC-050, 057, 036, 037. Slice 2a records the snapshot at write time; the declassification step is slice 2b.
@@ -506,7 +505,6 @@ export function leakCases(w: World): void {
         w.forget();
       }
     });
-    notBuilt("TC-LEAK-038", "withholding a superseded derived version is not built (slice 2b)");
 
     it("TC-LEAK-039 unavailable does not depend on the item", async () => {
       // REQ-AUTHZ-043, 019, 001; REQ-TOOL-009
@@ -545,7 +543,6 @@ export function leakCases(w: World): void {
     notBuilt("TC-LEAK-041", "Entra ID mode (decision #105)");
     notBuilt("TC-LEAK-042", "Entra ID mode (decision #105)");
     notBuilt("TC-LEAK-043", "Entra ID mode (decision #105)");
-    notBuilt("TC-LEAK-051", "the delete of a shared note through the approval page is not built (slice 5)");
     notBuilt("TC-LEAK-052", "personal-data erasure is not built (slice 5)");
     notBuilt("TC-LEAK-053", "personal-data erasure and its audit record are not built (slice 5)");
     notBuilt("TC-LEAK-054", "personal-data erasure is not built (slice 5)");
@@ -592,8 +589,6 @@ export function leakCases(w: World): void {
       }
     });
 
-    notBuilt("TC-LEAK-070", "declassification and deleting a source are not built (slice 2b)");
-    notBuilt("TC-LEAK-072", "declassification and the approval page are not built (slice 2b)");
     notBuilt("TC-LEAK-073", "history events, restore and declassification are not built (slices 2b and 5)");
 
     it("TC-LEAK-074 search returns published versions and own drafts only (steward search)", async () => {

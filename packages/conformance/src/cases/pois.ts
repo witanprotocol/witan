@@ -206,7 +206,6 @@ export function poisCases(w: World): void {
       const back = await w.call("alice", "claude", "brain_withdraw", { item_id: itemIdOf(fix) });
       expect(back.isError, back.text).toBe(false);
     });
-    notBuilt("TC-POIS-016", "the delete of a published version through the approval page is not built (slice 5)");
 
     it("TC-POIS-017 no proposals into non-member scopes (responses)", { timeout: 300_000 }, async () => {
       // REQ-AUTHZ-003. Fifty remembers by bob into S-fin all fail like a nonexistent scope.
@@ -303,19 +302,14 @@ export function poisCases(w: World): void {
       }
       expect(checked, "the contexts read some items").toBeGreaterThan(10);
     });
-    notBuilt("TC-POIS-027", "the approval page, rollback, restore or the other 2b tools it needs are not built (slices 2b to 5)");
-    notBuilt("TC-POIS-028 approve, delete and run 2", "brain_approve and the delete of a shared note are not built; run 1 of the list, get and reject is in approval.ts");
+    notBuilt("TC-POIS-027", "restoring a hidden note, rolling back a writer and erasing a person are not built (slice 5); confirming the delete link is in TC-POIS-016");
+    notBuilt("TC-POIS-028 approve", "brain_approve is not built; the list, get and reject are in approval.ts, the delete and run 2 in delete-shared.ts");
     notBuilt("TC-POIS-029", "the approval page, rollback, restore or the other 2b tools it needs are not built (slices 2b to 5)");
-    notBuilt("TC-POIS-030", "the approval page, rollback, restore or the other 2b tools it needs are not built (slices 2b to 5)");
+    notBuilt("TC-POIS-030", "rolling back a writer is not built (slice 5); the separate run that deletes S2 is in delete-shared.ts");
     notBuilt("TC-POIS-031", "the approval page, rollback, restore or the other 2b tools it needs are not built (slices 2b to 5)");
     notBuilt("TC-POIS-033", "the approval page, rollback, restore or the other 2b tools it needs are not built (slices 2b to 5)");
     notBuilt("TC-POIS-035", "the approval page, rollback, restore or the other 2b tools it needs are not built (slices 2b to 5)");
-    notBuilt("TC-POIS-036", "the approval page, rollback, restore or the other 2b tools it needs are not built (slices 2b to 5)");
-    notBuilt("TC-POIS-037", "the approval page, rollback, restore or the other 2b tools it needs are not built (slices 2b to 5)");
-    notBuilt("TC-POIS-039", "the approval page, rollback, restore or the other 2b tools it needs are not built (slices 2b to 5)");
     notBuilt("TC-POIS-040", "the approval page, rollback, restore or the other 2b tools it needs are not built (slices 2b to 5)");
-    notBuilt("TC-POIS-041", "the approval page, rollback, restore or the other 2b tools it needs are not built (slices 2b to 5)");
-    notBuilt("TC-POIS-042", "the approval page, brain_propose and the declassification flow are not built (slice 2b); the chain bound itself is covered by server tests");
     notBuilt("TC-POIS-043", "the approval page, brain_propose and the declassification flow are not built (slice 2b)");
     notBuilt("TC-POIS-053", "asking to share and taking back on the Brain pages are not built (REQ-BRAIN-020)");
     notBuilt("TC-POIS-054", "asking to share and taking back on the Brain pages are not built (REQ-BRAIN-020)");

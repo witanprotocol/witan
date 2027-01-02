@@ -9,8 +9,7 @@
 // The state change runs through `transitionVersion` on its own connection (REQ-CRYPT-032): the version row is locked, the version is checked again against
 // the locked row, the data key gets its `pending` wrap, the version moves and the requirement is computed, all in one transaction. The request's own
 // transaction has ended by then, so a request never holds two connections. The result is built from the version as it will be, before that.
-import type { PoolClient } from "pg";
-import { failureClass, type RequestCtx } from "../authz/context.js";
+import { failureClass } from "../authz/context.js";
 import { checkPrivateWrite, checkTargetScope, checkVersion } from "../authz/pep.js";
 import { KeyServiceUnavailable } from "../crypto/key-service.js";
 import { openVersions } from "../items/sealing.js";
@@ -18,29 +17,29 @@ import { openProposal, requirementScopes, storedSnapshot } from "../items/declas
 import { storedListedScopes } from "../items/listed.js";
 import { loadSealedRows, loadVersionLinks, loadVersionMeta, insertEvents, predecessorScope } from "../items/store.js";
 import { record } from "../items/read-log.js";
+import { retryOnDeadlock } from "../items/reject.js";
 import { transitionVersion, type TransitionSpec } from "../items/transition.js";
 import type { TokenContext } from "../oauth/tokens.js";
 import { INVALID_INPUT, INVALID_STATE, NOT_FOUND, REPLACED_SINCE, UNAVAILABLE, success, type ToolOutcome } from "./result.js";
 import { validInput } from "./schemas.js";
 import { establish, renderItems, reporterOf, unchangedOf, withNames, type ToolDeps } from "./shared.js";
 
-type Refusal = "invalid_state" | "invalid_input" | "hidden";
+type Refusal = "invalid_state" | "invalid_input" | "hidden" | "gone";
 
 /**
  * REQ-WRT-030: a correction of a version in a group or org scope goes to that scope only, whatever has become of the version. One whose predecessor cannot be
  * found fits no target, because nobody can say where it belongs.
  */
-async function targetFitsPredecessor(db: Pick<PoolClient, "query">, itemId: string, targetId: string): Promise<boolean> {
-  const pred = await predecessorScope(db, itemId);
+function targetFitsPredecessor(pred: Awaited<ReturnType<typeof predecessorScope>>, targetId: string): boolean {
   return pred === null || (pred !== "unknown" && (pred.kind === "private" || pred.id === targetId));
 }
 
-/** Whether the caller's own version corrects a version of this scope that is replaced already and that the caller may read. */
-async function replacedSince(ctx: RequestCtx, itemId: string, targetId: string): Promise<boolean> {
-  const id = (await loadVersionMeta(ctx.client, [itemId]))[0]?.supersedes;
-  const pred = id ? (await ctx.versionRefs([id]))[0] : undefined;
-  return pred !== undefined && pred.status === "superseded" && pred.scopeId === targetId && (await checkVersion(ctx, pred)) !== null;
-}
+/**
+ * Whether the caller's own version corrects a version of this scope that was replaced, hidden or deleted: it can never be published (REQ-TOOL-111). Asked only for a
+ * person and an agent who may read the scope. For any other nothing tells the two cases apart.
+ */
+const correctsOneThatIsGone = (pred: Awaited<ReturnType<typeof predecessorScope>>, targetId: string): boolean =>
+  pred !== null && pred !== "unknown" && pred.kind !== "private" && pred.id === targetId && pred.status !== "published";
 
 export async function brainPropose(d: ToolDeps, token: TokenContext, args: unknown): Promise<ToolOutcome> {
   if (!validInput("brain_propose", args)) return INVALID_INPUT;
@@ -67,11 +66,10 @@ export async function brainPropose(d: ToolDeps, token: TokenContext, args: unkno
 
     // REQ-WRT-030: a correction whose predecessor is in a group or org scope is proposed to that scope only.
     // A version that has left the private scope goes nowhere: its state decides below.
-    if (ref.scopeId === ctx.privateScopeId && !(await targetFitsPredecessor(ctx.client, itemId, targetId))) return INVALID_INPUT;
+    const pred = ref.scopeId === ctx.privateScopeId ? await predecessorScope(ctx.client, itemId) : null;
+    if (!targetFitsPredecessor(pred, targetId)) return INVALID_INPUT;
     if (ref.status !== "private") return INVALID_STATE;
-    // A correction that came back and whose item was replaced since can never be published. Said only when this person and agent may read that item (a draft of
-    // the writer's own is replaced by its correction, so only a version in the target counts). When they may not, nothing tells the two cases apart.
-    if (await replacedSince(ctx, itemId, targetId)) return REPLACED_SINCE;
+    if (ctx.readable.scopeIds.includes(targetId) && correctsOneThatIsGone(pred, targetId)) return REPLACED_SINCE;
 
     const report = reporterOf(d, ctx);
     const opened = await openVersions([permit], { keys: d.keys, ring: d.ring, audit: ctx.audit, loadRows: (ids) => loadSealedRows(ctx.client, ids), report, unchanged: unchangedOf(d) });
@@ -120,12 +118,20 @@ export async function brainPropose(d: ToolDeps, token: TokenContext, args: unkno
         return null;
       }
       // The predecessor's scope through the definer function, as the request's own check reads it: the predecessor may be a version the policy hides.
-      if (!(await targetFitsPredecessor(tx, itemId, targetId))) {
+      if (!targetFitsPredecessor(await predecessorScope(tx, itemId), targetId)) {
         why.refusal = "invalid_input";
         return null;
       }
       if (row.status !== "private") {
         why.refusal = "invalid_state";
+        return null;
+      }
+      // Serialised with the reject and the delete of a source (migration 0091): the shared sources and those of another writer are held for share before anything is
+      // read from them. One that commits first is seen by the requirements and by the check of the corrected version; one that has not is made to wait, and
+      // then finds this proposal in its cascade (REQ-SEC-038, 051).
+      await tx.query("select witan_lock_proposal_sources($1)", [itemId]);
+      if (ctx.readable.scopeIds.includes(targetId) && correctsOneThatIsGone(await predecessorScope(tx, itemId), targetId)) {
+        why.refusal = "gone";
         return null;
       }
       return { status: "pending", scopeKind: "private", scopeId: row.scopeId, writerHandle: row.writerHandle, targetScopeId: targetId };
@@ -134,10 +140,6 @@ export async function brainPropose(d: ToolDeps, token: TokenContext, args: unkno
       const at = d.clock.now();
       // The proposal and its requirements are written while the version is still private: once it is pending, the writer's connection cannot change
       // either (migration 0047). The requirement is computed from the snapshot stored with the version, never from what the caller sends now (REQ-WRT-035, 037).
-      // Serialised with the reject of a source (migration 0056, final review S5): the sources of another writer are held for share before anything is computed
-      // from them, so that a reject that commits first is seen by the requirements and one that has not is made to wait and then finds this proposal in its
-      // cascade (REQ-SEC-051).
-      await tx.query("select witan_lock_proposal_sources($1)", [itemId]);
       const scopes = await requirementScopes(tx, { rows: await storedSnapshot(tx, itemId), listed: await storedListedScopes(tx, itemId), targetScopeId: targetId, ownPrivateScopeId: ctx.privateScopeId });
       await openProposal(tx, { versionId: itemId, writerHandle: ctx.person, targetScopeId: targetId, scopeIds: scopes, at });
       await tx.query("update item_versions set status = 'pending', target_scope_id = $2, target_scope_kind = $3 where id = $1 and status = 'private'", [itemId, targetId, targetKind]);
@@ -147,8 +149,9 @@ export async function brainPropose(d: ToolDeps, token: TokenContext, args: unkno
     },
   };
   try {
-    const r = await transitionVersion({ keys: d.keys, ring: d.ring, ...d.transition }, spec);
-    if (r.kind === "stale") return why.refusal === "invalid_input" ? INVALID_INPUT : why.refusal === "invalid_state" ? INVALID_STATE : NOT_FOUND;
+    const transition = d.transition;
+    const r = await retryOnDeadlock(() => transitionVersion({ keys: d.keys, ring: d.ring, ...transition }, spec));
+    if (r.kind === "stale") return why.refusal === "invalid_input" ? INVALID_INPUT : why.refusal === "gone" ? REPLACED_SINCE : why.refusal === "invalid_state" ? INVALID_STATE : NOT_FOUND;
     return success({ item });
   } catch (e) {
     d.log?.(`brain_propose unavailable: ${failureClass(e)}`);

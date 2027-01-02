@@ -119,6 +119,7 @@ describe("erase (T7)", () => {
   const KEPT: Record<string, string> = {
     "public.actions_in_progress": "names the action, not the version",
     "public.audit_records": "the audit log names it by ID (REQ-AUD-010)",
+    "public.delete_links": "a link ends with the state of its version, so none is left for a tombstone",
     "public.directory_upgrade": "names the action of the upgrade",
     "public.erased_sources": "the copy of its source IDs and listed scopes, for a day (REQ-SEC-070 item 7)",
     "public.item_numbers": "names the note and a number, so that a number is not used again",
@@ -470,9 +471,10 @@ describe("erase (T7)", () => {
     });
 
     it.each([
-      ["with the read log maintenance once it is a day old, and nobody reads the table", false],
-      ["also when the read log purge fails", true],
-    ])("the copy goes %s", async (_name, purgeFails) => {
+      ["with the read log maintenance once it is a day old, and nobody reads the table", null, []],
+      ["also when the read log purge fails", "readlog.purge", ["read log maintenance failed; will retry"]],
+      ["also when the links to delete a note cannot be removed", "witan_drop_delete_links", ["removing the links to delete a note failed; will retry"]],
+    ])("the copy goes %s", async (_name, failing, logged) => {
       const [old, fresh] = [await priv(), await priv()];
       for (const id of [old, fresh]) {
         await a.e.source(id, "iv_observed", "observed", fin());
@@ -481,15 +483,20 @@ describe("erase (T7)", () => {
       }
       await pool().query("update erased_sources set kept_at = now() - case version_id when $1 then interval '24 hours 6 minutes' else interval '24 hours 4 minutes' end", [old]);
       const app = a.e.k.db.app;
-      const query = ((sql: string, values?: unknown[]) => (purgeFails && sql.includes("readlog.purge") ? Promise.reject(new Error("locked")) : app.query(sql, values))) as typeof app.query;
+      const query = ((sql: string, values?: unknown[]) => (failing !== null && sql.includes(failing) ? Promise.reject(new Error("locked")) : app.query(sql, values))) as typeof app.query;
+      const links = async () => (await pool().query("select 1 from delete_links where version_id = $1", [late])).rowCount;
+      const late = await priv();
+      await pool().query("insert into delete_links values (sha256('late'), $1, $2, 'ag-all', now() - interval '2 hours', now() - interval '1 hour')", [late, w().alice]);
       const logs: string[] = [];
       const timer = startReadLogMaintenance({ query }, (m) => logs.push(m), 20);
       try {
         await vi.waitFor(async () => expect(await copies(old)).toEqual([]), { timeout: 5000 });
+        // A link that is over goes too, whatever else fails.
+        if (failing !== "witan_drop_delete_links") await vi.waitFor(async () => expect(await links()).toBe(0), { timeout: 5000 });
       } finally {
         timer.stop();
       }
-      expect(new Set(logs)).toEqual(new Set(purgeFails ? ["read log maintenance failed; will retry"] : []));
+      expect(new Set(logs)).toEqual(new Set(logged));
       expect(await copies(fresh)).toEqual([{ id: "iv_observed", scope: fin(), via: null, kind: "observed" }, { id: null, scope: "sc_a", via: null, kind: "listed" }]);
       await expect(a.e.k.db.app.query("select 1 from erased_sources")).rejects.toThrow(/permission denied/);
     });

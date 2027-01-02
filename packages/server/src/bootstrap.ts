@@ -282,6 +282,7 @@ export async function createServer(
     embedder,
     searches: new SearchQueue(),
     labels: cfg.labels,
+    publicOrigin: cfg.publicBaseUrl.origin,
     ...(projection ? { rebuild: () => projection.ensure() } : {}),
     alarm: (a) => log(`tools: a version was filtered in and then denied (${a.kind}) ${a.versionId}`),
     log,

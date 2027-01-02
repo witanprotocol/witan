@@ -595,7 +595,6 @@ export function cryptCases(w: World): void {
     it.skip("TC-CRYPT-019 provider-managed KEK is per deployment and not exportable", () => undefined);
     it.skip("TC-CRYPT-020 switch to bring your own key without data migration", () => undefined);
     it.skip("TC-CRYPT-021 every key use is logged on both sides", () => undefined);
-    notBuilt("TC-CRYPT-022", "erasure, key rotation and the erasure bound are not built (slices 4 and 5)");
     // TC-CRYPT-023 needs a page session of carol: it runs with the cases of src/cases/crypt-2b.ts.
     notBuilt("TC-CRYPT-024", "erasure, key rotation and the erasure bound are not built (slices 4 and 5)");
     notBuilt("TC-CRYPT-025", "erasure, key rotation and the erasure bound are not built (slices 4 and 5)");

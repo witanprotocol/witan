@@ -12,7 +12,7 @@ import type { PoolClient } from "pg";
 import { raiseAlert } from "../alerts/raise.js";
 import { getOrgId } from "../directory/org.js";
 import { stewardScopesOf } from "../directory/stewards.js";
-import { removedAmong, removedSourceWalk, storedSnapshot } from "../items/declass.js";
+import { sourceFacts, removedAmong, removedSourceWalk, storedSnapshot } from "../items/declass.js";
 import { storedListedScopes } from "../items/listed.js";
 import { ReadAudit, type Displayed, type ShownVersions } from "../items/read-audit.js";
 import { record, recordedScope, type ReadEntry } from "../items/read-log.js";
@@ -168,6 +168,11 @@ export async function checkPredecessorForPage(c: PageCtx, v: VersionRef): Promis
   return isShown(v) ? userMayRead(c, v, "approve") : null;
 }
 
+/** May this steward delete this shared version on the delete page (REQ-TOOL-902)? The user evaluation alone: they read it as any member does, and `delete` holds. */
+export async function checkDeleteForPage(c: PageCtx, v: VersionRef): Promise<PagePermit | null> {
+  return isShown(v) && (await userMay(c, v, "delete")) && (await userMay(c, v, "read")) ? issuePagePermit(v, { personHandle: c.person, purpose: "delete" }) : null;
+}
+
 const isShown = (v: VersionRef): boolean => v.status === "published" || v.status === "superseded";
 
 /**
@@ -181,20 +186,23 @@ export async function checkVersionsForBrain(c: PageCtx, vs: readonly VersionRef[
   return permits.filter((p): p is PagePermit => p !== null);
 }
 
-/** The user evaluation of `read` for one version: a failure of the decision point is a deny. */
 async function userMayRead(c: PageCtx, v: VersionRef, purpose: PagePermit["purpose"]): Promise<PagePermit | null> {
+  return (await userMay(c, v, "read")) ? issuePagePermit(v, { personHandle: c.person, purpose }) : null;
+}
+
+/** The user evaluation of one action on one version: a failure of the decision point is a deny. */
+async function userMay(c: PageCtx, v: VersionRef, action: "read" | "delete"): Promise<boolean> {
   const context = requestContextOf(c);
   try {
     const resp = await guarded(c, () =>
       c.pdp.evaluations({
-        evaluations: [{ subject: { type: "user", id: c.person }, action: { name: "read" }, resource: { type: "item", id: v.id, properties: { scope: v.scopeId, status: v.status, writer: v.writerHandle } }, context }],
+        evaluations: [{ subject: { type: "user", id: c.person }, action: { name: action }, resource: { type: "item", id: v.id, properties: { scope: v.scopeId, status: v.status, writer: v.writerHandle } }, context }],
         options: { evaluations_semantic: "deny_on_first_deny" },
       }),
     );
-    const d = strictDecisions(resp, 1);
-    return d !== null && d[0] === true ? issuePagePermit(v, { personHandle: c.person, purpose }) : null;
+    return strictDecisions(resp, 1)?.[0] === true;
   } catch {
-    return null;
+    return false;
   }
 }
 
@@ -257,7 +265,7 @@ async function requestSources(c: PageCtx, versionId: string): Promise<ReadEntry[
   const listed = await storedListedScopes(c.client, versionId);
   if (rows.length === 0 && listed.length === 0) throw new Error("a proposal with an open declassification has no recorded source");
   const removed = await removedAmong(c.client, rows.map((r) => r.versionId));
-  const reached = removedSourceWalk(rows, removed);
+  const reached = removedSourceWalk(rows, await sourceFacts(c.client, rows));
   const scopes = await c.scopeInfo([...new Set(reached.map((r) => r.recordedScopeId))]);
   return [
     ...reached.filter((r) => scopes.get(r.recordedScopeId)?.kind !== "private").map((r): ReadEntry => ({ ...r, kind: "request", removed: removed.has(r.versionId) })),

@@ -23,7 +23,7 @@ import { whenText } from "./time.js";
 const WRONG_CODE = "That code was not accepted. Wait for the next code in your app and try again. After several wrong codes you have to wait longer before you can try again.";
 
 /** The pages a step-up may return to (#277 item 1): each prefix itself, or followed by `/` or `?` (so `/administrator` is not `/admin`). */
-const STEPUP_RETURNS = ["/admin", "/approvals", "/declassifications", "/account/password", "/account/factors"];
+const STEPUP_RETURNS = ["/admin", "/approvals", "/declassifications", "/confirm", "/account/password", "/account/factors"];
 const DRAFT_KEY = /^[0-9a-z]{26}$/;
 
 /**
@@ -44,6 +44,7 @@ function leadOf(returnTo: string): string {
   if (returnTo === "/account/password") return "Confirm it is you before you change your password.";
   if (returnTo.startsWith("/account/")) return "Confirm it is you before you change your second factors.";
   if (returnTo.startsWith("/declassifications")) return "Confirm it is you before you declassify.";
+  if (returnTo.startsWith("/confirm/")) return "Confirm it is you before you delete.";
   return "Confirm it is you before you approve.";
 }
 

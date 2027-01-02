@@ -132,7 +132,7 @@ describe("brain_delete", () => {
     expect((listed.structured as { items?: Array<{ item: { id: string } }> }).items?.map((i) => i.item.id)).toEqual([waits]);
   });
 
-  it("another person's version, a shared one and an unknown ID get the same answer, from its writer and its steward too, and nothing changes", async () => {
+  it("another person's version, a shared one and an unknown ID get the same answer, from its writer too, and nothing changes", async () => {
     const pending = await a.proposal();
     const own = await note();
     const shared = await a.e.put({ scope: w().scopes.fin, kind: "group", writer: w().alice, title: "Published", content: "x" });
@@ -141,6 +141,58 @@ describe("brain_delete", () => {
     for (const person of [w().carol, w().bob, a.admin]) for (const id of [pending, own, shared]) expect(JSON.stringify(await del({ item_id: id }, person, "ag-all"))).toBe(none);
     for (const agent of ["ag-all", "ag-brand-new"]) expect(JSON.stringify(await del({ item_id: shared }, w().alice, agent))).toBe(none);
     expect([await statusOf(pending), await statusOf(own), await statusOf(shared)]).toEqual(["pending", "private", "published"]);
+    expect((await a.e.k.db.pool.query("select 1 from delete_links")).rowCount).toBe(0);
+  });
+
+  it("a steward of a shared version gets a link through an agent that may delete there, and nothing changes; a member, another steward and any other agent get the answer of an unknown ID", async () => {
+    const { pool } = a.e.k.db;
+    await addAgent(pool, w().orgId, "ag-steward", "approved");
+    await addGrant(pool, "ag-steward", { selector: "groups", actions: ["read", "delete"], effect: "allow" });
+    const [v, old, hidden] = await Promise.all((["published", "superseded", "withheld"] as const).map((status) => a.e.put({ scope: w().scopes.fin, kind: "group", status, writer: w().alice, title: "T", content: "c" })));
+    const none = JSON.stringify(NOT_FOUND);
+    for (const [person, agent] of [[w().alice, "ag-steward"], [a.erin, "ag-steward"], [a.hana, "ag-steward"], [a.admin, "ag-steward"], [w().carol, "ag-all"], [w().carol, "ag-delonly"]] as const) {
+      expect(JSON.stringify(await del({ item_id: v }, person, agent)), agent).toBe(none);
+    }
+    expect(JSON.stringify(await del({ item_id: hidden }, w().carol, "ag-steward"))).toBe(none);
+    for (const id of [v, old] as string[]) {
+      const out = await del({ item_id: id, reason: "Reason canary." }, w().carol, "ag-steward");
+      expect(out.structured).toEqual({
+        item_id: id,
+        outcome: "confirmation_required",
+        confirmation_url: expect.stringMatching(/^https:\/\/brain\.example\.com\/confirm\/c_[0-9a-hjkmnp-tv-z]{26}$/) as string,
+        expires_at: new Date(a.e.k.clock.now().getTime() + 3600_000).toISOString(),
+        message: "Nothing is deleted yet. The person must open this link and confirm. It works once, for 1 hour, and only for them.",
+      });
+      expect(validOutput("brain_delete", out.structured)).toBe(true);
+      // The server keeps no copy of the link and no reason.
+      const url = String((out.structured as { confirmation_url: string }).confirmation_url);
+      const kept = JSON.stringify([(await pool.query("select * from delete_links")).rows, (await pool.query("select refs, attrs, detail from audit_records")).rows, a.e.logs]);
+      expect(kept).not.toContain(url.split("/confirm/")[1]);
+      expect(kept).not.toContain("Reason canary");
+    }
+    expect([await statusOf(v as string), await statusOf(old as string)]).toEqual(["published", "superseded"]);
+    // Over plain http only to the computer itself (REQ-WRT-025).
+    const at = (publicOrigin: string) => brainDelete({ ...a.e.depsFor(), publicOrigin }, a.e.token(w().carol, "ag-steward"), { item_id: v });
+    for (const origin of ["http://localhost:3000", "http://127.0.0.1:3000", "http://[::1]:3000", "http://localhost"]) {
+      const out = await at(origin);
+      expect((out.structured as { confirmation_url: string }).confirmation_url.startsWith(`${origin}/confirm/c_`), origin).toBe(true);
+      expect(validOutput("brain_delete", out.structured), origin).toBe(true);
+    }
+    const links = (await pool.query("select 1 from delete_links")).rowCount;
+    for (const origin of ["http://brain.example.com", "http://localhost.example.com", "http://127.0.0.1.example.com", "http://192.168.1.10:3000"]) {
+      expect(await at(origin), origin).toEqual(UNAVAILABLE);
+      const url = `${origin}/confirm/c_x`;
+      expect(validOutput("brain_delete", { item_id: v, outcome: "confirmation_required", confirmation_url: url, expires_at: new Date().toISOString(), message: "m" }), url).toBe(false);
+    }
+    expect((await pool.query("select 1 from delete_links")).rowCount).toBe(links);
+    // A steward who is no member of the group any more reads nothing there.
+    const member = "group_id = md5('G-fin')::uuid and person_id = (select id from persons where person_handle = $1)";
+    await pool.query(`delete from group_members where ${member}`, [w().carol]);
+    try {
+      expect(JSON.stringify(await del({ item_id: v }, w().carol, "ag-steward"))).toBe(none);
+    } finally {
+      await pool.query("insert into group_members (group_id, person_id) select md5('G-fin')::uuid, id from persons where person_handle = $1", [w().carol]);
+    }
   });
 
   it("both principals count: an agent without delete, or without read, on private gets not_found", async () => {

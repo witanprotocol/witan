@@ -92,7 +92,7 @@ function warningBlock(level: string | null): Html | null {
   const key = warnKey(level);
   return key === null ? null : html`<p class="warning" role="note" data-warning="${key.toLowerCase()}"><strong>Warning:</strong> ${QUEUE_WARNINGS[key]}</p>`;
 }
-const TRUST: Record<string, string> = { unreviewed: "Not yet reviewed by a steward", reviewed: "Reviewed by a steward" };
+export const TRUST: Record<string, string> = { unreviewed: "Not yet reviewed by a steward", reviewed: "Reviewed by a steward" };
 /** The status words of the version page. No one contains another or the words of a level or warning (the declared texts of conformance section 1). */
 export const AGENT_STATUS: Record<string, string> = { approved: "approved", new: "new, awaiting approval", blocked: "blocked" };
 /** REQ-WRT-014 item 1: server text, in the queue entry and on the version page before the confirm control, when the signed-in steward wrote the version. */
@@ -134,9 +134,19 @@ function agentParts(clientId: string, registration: string | null, name: string 
  * boundary, with or without the stylesheet. The field keeps the host (REQ-PRIN-013 item 1). The queue passes no warning: it shows the warning as a block of
  * its own, at the head of the entry.
  */
-function agentRowHtml(show: (s: string) => Html, clientId: string, registration: string | null, name: string | null, redirectHosts: readonly string[], warning: string | null): Html {
+export function agentRowHtml(show: (s: string) => Html, clientId: string, registration: string | null, name: string | null, redirectHosts: readonly string[], warning: string | null): Html {
   const parts = agentParts(clientId, registration, name, redirectHosts, warning);
   return parts.chosen === null ? show(parts.known) : html`${show(parts.known)}${nameBlock(show(parts.chosen))}`;
+}
+
+/** The writer: by display name where the record holds one, always with the account name, labelled as the sign-in name (REQ-WRT-021, decision #386). No record: unknown. */
+export function writerFacts(show: (s: string) => Html, writer: { name: string; displayName?: string | undefined } | undefined): Html {
+  const signIn = writer ? html`<dd><bdi>${show(writer.name)}</bdi></dd>` : "";
+  return !writer
+    ? html`<dt>Written by</dt><dd>unknown</dd>`
+    : writer.displayName === undefined
+      ? html`<dt>Written by (sign-in name)</dt>${signIn}`
+      : html`<dt>Written by</dt><dd><bdi>${show(writer.displayName)}</bdi></dd>\n<dt>Sign-in name</dt>${signIn}`;
 }
 
 /** A level as a chip (REQ-PRIN-013). A level that is not one of the four is shown as it is, with no colour of its own. */
@@ -509,7 +519,6 @@ ${requests.map((r) => html`<li><a href="${declassPath(r.id)}">Content of <bdi>${
     { entry, names, sources, held }: Awaited<ReturnType<typeof versionFacts>>,
     opened: OpenOutcome,
   ): { confirm: string | null; view: (csrf: string, proposalRef: string) => Html } {
-    // By display name where the record holds one, always with the account name, labelled as the sign-in name (REQ-WRT-021, decision #386).
     const writer = opened.kind === "ok" ? opened.record : undefined;
     const agent = entry?.status;
     let markers = 0;
@@ -522,12 +531,7 @@ ${requests.map((r) => html`<li><a href="${declassPath(r.id)}">Content of <bdi>${
     const content = written(show(body.content), "pre");
     const label = body.label !== null ? written(show(body.label)) : null;
     const target = html`<bdi>${show(names.get(meta.targetScopeId ?? "") ?? "a scope")}</bdi>`;
-    const signIn = writer ? html`<dd><bdi>${show(writer.name)}</bdi></dd>` : "";
-    const writtenBy = !writer
-      ? html`<dt>Written by</dt><dd>unknown</dd>`
-      : writer.displayName === undefined
-        ? html`<dt>Written by (sign-in name)</dt>${signIn}`
-        : html`<dt>Written by</dt><dd><bdi>${show(writer.displayName)}</bdi></dd>\n<dt>Sign-in name</dt>${signIn}`;
+    const writtenBy = writerFacts(show, writer);
     const agentLine =
       meta.agentClientId === null
         ? html`<dd>None: written by a person.</dd>`

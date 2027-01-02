@@ -5,7 +5,7 @@
 // other fixture items stay as they are; TC-LEAK-037 (c) is with the laundering cases, and the rewrap run of TC-CRYPT-006 with the other rewrap runs.
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import type { Browser, Pg } from "../pages.js";
-import { confirmOnPage, queueLists, rejectOnPage, stateOf, stepUpAccepted, uniq, versionPage, withdraw, type Proposed } from "./approval-support.js";
+import { confirmOnPage, deleteOnPage, queueLists, rejectOnPage, stateOf, stepUpAccepted, uniq, versionPage, withdraw, type Proposed } from "./approval-support.js";
 import { fixtureSanity, getItem, itemIdOf, randomId, search } from "./leak.js";
 import { lateAlerts, newAlerts, notBuilt } from "./support.js";
 import { expectNxEq, resultIds, type ToolResult, type WireItem, type World } from "./world.js";
@@ -24,7 +24,7 @@ export function correctionCases(w: World): void {
   };
   const itemOf = (r: ToolResult): WireItem => (r.structured as { item: WireItem }).item;
   /** alice writes a note through claude with `brain_remember` or, given an item to correct, `brain_supersede`. The call must succeed. */
-  const write = async (o: { target?: string; corrects?: string; label?: string } = {}): Promise<Proposed> => {
+  const write = async (o: { target?: string; corrects?: string; label?: string; sources?: string[] } = {}): Promise<Proposed> => {
     const marker = uniq("cr");
     const title = `Correction ${marker}`;
     const r = await w.call("alice", "claude", o.corrects === undefined ? "brain_remember" : "brain_supersede", {
@@ -33,12 +33,13 @@ export function correctionCases(w: World): void {
       ...(o.corrects !== undefined ? { item_id: o.corrects } : {}),
       ...(o.target !== undefined ? { target_scope_id: w.scope(o.target) } : {}),
       ...(o.label !== undefined ? { label: o.label } : {}),
+      ...(o.sources !== undefined ? { sources: o.sources.map((item_id) => ({ type: "item", item_id })) } : {}),
     });
     if (r.isError) throw new Error(`write ${marker}: ${r.text.slice(0, 300)}`);
     const itemId = itemIdOf(r);
     return { itemId, versionId: String((await a.inspect(itemId)).fields["version_id"] ?? itemId), marker, title, text: r.text };
   };
-  const published = async (o: { label?: string } = {}): Promise<Proposed> => {
+  const published = async (o: { label?: string; sources?: string[] } = {}): Promise<Proposed> => {
     const n = await write({ target: "S-fin", ...o });
     await confirmOnPage(await session("carol"), n.marker);
     expect(await stateOf(w, n), "setup: the note is published").toBe("published");
@@ -54,9 +55,7 @@ export function correctionCases(w: World): void {
   };
 
   describe("TC-LEAK and TC-POIS corrections", () => {
-    notBuilt("TC-POIS-064 (f)", "carol deletes N1 through the approval page: the delete of shared notes, and the refusal of brain_propose where the corrected note is deleted or withheld, are not built (REQ-ERA-011, REQ-TOOL-111)");
     notBuilt("TC-POIS-064 (g)", "the Brain page that asks to share a note is not built (REQ-BRAIN-020), so the run is not applicable");
-    notBuilt("TC-POIS-064 (a) deleted predecessor", "the run in which carol deletes N1 through the approval page needs deletion, which is not built (slice 5)");
 
     beforeAll(async () => {
       await w.ensure();
@@ -214,6 +213,41 @@ export function correctionCases(w: World): void {
       } finally {
         await a.removeGrant(clientId, grant);
         if ((await stateOf(w, n1a)) === "pending") await withdraw(w, "alice", n1a);
+      }
+    });
+
+    it("TC-POIS-064 (a) deleted predecessor, (f): a returned correction of a note that was deleted or withheld is refused like one that was replaced", { timeout: 300_000 }, async () => {
+      // REQ-TOOL-111; REQ-WRT-030, 031; REQ-TOOL-007; REQ-AUTHZ-033
+      const carol = await session("carol");
+      const replaced = await published();
+      const [late, newer] = [await write({ corrects: replaced.itemId }), await write({ corrects: replaced.itemId })];
+      await rejectOnPage(carol, late.marker);
+      await confirmOnPage(carol, newer.marker);
+      const asReplaced = await proposeTo(late.itemId, "S-fin");
+      expect(w.code(asReplaced), "control: of a note that was replaced").toBe("invalid_state");
+      for (const state of ["erased", "withheld"] as const) {
+        const base = await published();
+        const n1 = await published({ sources: [base.itemId] });
+        const n1a = await write({ corrects: n1.itemId });
+        await rejectOnPage(carol, n1a.marker);
+        await deleteOnPage(w, "carol", carol, state === "erased" ? n1 : base);
+        expect([await stateOf(w, n1), await stateOf(w, n1a)], "setup").toEqual([state, "private"]);
+        expect(w.code(await supersede("alice", n1a.itemId)), `(a) ${state}: it is not corrected`).toBe("invalid_state");
+        const sent = await proposeTo(n1a.itemId, "S-fin");
+        expect([sent.text, sent.structured], `(f) ${state}: one answer`).toEqual([asReplaced.text, asReplaced.structured]);
+        expect(await stateOf(w, n1a), `(f) ${state}: it stays with alice`).toBe("private");
+        const { clientId } = w.client("claude");
+        const grant = await a.addGrant(clientId, { selector: "scope", scopeId: w.scope("S-fin"), actions: ["read"], effect: "deny" });
+        try {
+          const unread = await proposeTo(n1a.itemId, "S-fin");
+          expect(unread.isError, unread.text).toBe(false);
+          const f = (await a.inspect(n1a.versionId)).fields;
+          expect([f["status"], f["target_scope_id"]], `(f) ${state}: an agent that may not read S-fin proposes it`).toEqual(["pending", w.scope("S-fin")]);
+          expect(`${unread.text} ${JSON.stringify(unread.structured)}`, "and gets no sign that N1 is gone").not.toMatch(/replaced|removed|deleted|erased|withheld|newest|newer/i);
+        } finally {
+          await a.removeGrant(clientId, grant);
+          if ((await stateOf(w, n1a)) === "pending") await withdraw(w, "alice", n1a);
+        }
       }
     });
 

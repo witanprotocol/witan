@@ -214,7 +214,7 @@ describe("brain_propose", () => {
       for (const target of [e.w.scopes.fin, e.w.scopes.org]) expect((await propose({ item_id: done, target_scope_id: target })).structured).toEqual(INVALID_STATE.structured);
     });
 
-    it("a returned correction whose predecessor was replaced since is refused, and only a caller who may read that one is told", async () => {
+    it("a returned correction whose predecessor was replaced, hidden or deleted since is refused, and an agent without read on its scope gets no sign", async () => {
       const returned = async (over: Partial<Parameters<typeof e.put>[0]>) => {
         const pred = await e.put({ scope: e.w.scopes.fin, kind: "group", status: "superseded", writer: e.w.carol, title: "Predecessor", content: "old", ...over });
         return e.put({ scope: e.w.scopes.priv.alice, kind: "private", writer: e.w.alice, title: "Correction", content: "new", supersedes: pred });
@@ -224,12 +224,20 @@ describe("brain_propose", () => {
       expect((await row(fix)).status).toBe("private");
       // Another target is the same mistake as before the replacement.
       expect((await propose({ item_id: fix, target_scope_id: e.w.scopes.org })).structured).toMatchObject({ error: { code: "invalid_input" } });
-      // An agent that may not read the scope, and a version nobody may read: proposed as always, so the answer tells nothing.
+      const hidden = await returned({ status: "withheld" });
+      expect(await propose({ item_id: hidden, target_scope_id: e.w.scopes.fin })).toEqual(REPLACED_SINCE);
+      const deleted = await returned({});
+      await e.k.db.pool.query(
+        `update item_versions set status = 'erased', body = null, trust_level = null, agent_written = null, agent_client_id = null, agent_level = null, agent_name = null, version_number = null,
+                approver_handle = null, erased_at = now(), erase_action_id = 'act_x' where id = (select supersedes from item_versions where id = $1)`,
+        [deleted],
+      );
+      expect(await propose({ item_id: deleted, target_scope_id: e.w.scopes.fin })).toEqual(REPLACED_SINCE);
+      // An agent that may not read the scope: proposed as always, so the answer tells nothing.
       await addAgent(e.k.db.pool, e.w.orgId, "ag-unread", "approved");
       await addGrant(e.k.db.pool, "ag-unread", { selector: "groups", actions: ["propose"], effect: "allow" });
       await addGrant(e.k.db.pool, "ag-unread", { selector: "private", actions: ["read", "write_private"], effect: "allow" });
-      itemOf(await e.call("brain_propose", { item_id: fix, target_scope_id: e.w.scopes.fin }, { person: e.w.alice, agent: "ag-unread" }));
-      itemOf(await propose({ item_id: await returned({ status: "withheld" }), target_scope_id: e.w.scopes.fin }));
+      for (const id of [fix, hidden, deleted]) itemOf(await e.call("brain_propose", { item_id: id, target_scope_id: e.w.scopes.fin }, { person: e.w.alice, agent: "ag-unread" }));
       // The correction of an own draft replaced it at once, and is proposed.
       itemOf(await propose({ item_id: await returned({ scope: e.w.scopes.priv.alice, kind: "private", writer: e.w.alice }), target_scope_id: e.w.scopes.fin }));
     });

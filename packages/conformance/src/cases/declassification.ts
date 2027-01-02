@@ -42,7 +42,7 @@ export function declassificationCases(w: World): void {
   };
 
   describe("TC-LEAK declassification and laundering", () => {
-    notBuilt("TC-LEAK-082 (c), (d)", "Z1 is withheld after carol deletes F1 (TC-LEAK-036, deletion and withholding, slice 5), and the admin page of slice 3 shows no version's title or content to open");
+    notBuilt("TC-LEAK-082 (c), (d)", "the admin page shows no title or content of the withheld Z1 to open (slice 5, restoring)");
     beforeAll(async () => {
       await w.ensure();
       await fixtureSanity(w, "start");
@@ -857,8 +857,7 @@ export function declassificationCases(w: World): void {
       });
     });
 
-    notBuilt("TC-LEAK-084 run 4", "SA1 is deleted through the approval page: the delete of shared notes is not built (slice 5)");
-    notBuilt("TC-LEAK-084 run 5", "M is withheld and then erased: withholding and the delete of shared notes are not built (slice 5)");
+    notBuilt("TC-LEAK-084 run 5", "M is withheld, and a withheld version cannot be deleted yet (slice 5, restoring)");
 
     it("TC-LEAK-084 run 6: every source of Z is recorded, more than the page shows", { timeout: 120000 }, async () => {
       // REQ-SEC-070 item 5, 052

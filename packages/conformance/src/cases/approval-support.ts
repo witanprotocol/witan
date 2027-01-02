@@ -4,6 +4,7 @@
 // steward's browser would (the queue shows titles, Kai PI12, so a unique marker in the title finds the page without
 // knowing its opaque reference), and read the state back through the inspection hook.
 import { randomBytes } from "node:crypto";
+import { expect } from "vitest";
 import { nextPageHref } from "../admin-driver.js";
 import type { Link } from "../forms.js";
 import type { Browser, Pg } from "../pages.js";
@@ -235,14 +236,29 @@ export async function declassPage(b: Browser, marker: string, requests?: readonl
 }
 export async function confirmDeclass(b: Browser, marker: string): Promise<Pg> {
   const v = await declassPage(b, marker);
-  if (!v) throw new Error(`the declassification queue does not offer ${marker}`);
+  if (!v) throw new Error(`the declassification queue does not offer ${marker} (${lastDeclassLookup})`);
   return b.submit(v.page, { action: /confirm/ });
 }
 export async function rejectDeclass(b: Browser, marker: string): Promise<Pg> {
   const v = await declassPage(b, marker);
-  if (!v) throw new Error(`the declassification queue does not offer ${marker}`);
+  if (!v) throw new Error(`the declassification queue does not offer ${marker} (${lastDeclassLookup})`);
   return b.submit(v.page, { action: /reject/ });
 }
+/** A steward asks through claude for the delete of a shared note, opens the link and confirms (REQ-TOOL-902). The note may be a seeded one. */
+export async function deleteOnPage(w: World, user: string, b: Browser, p: { itemId: string; versionId: string }): Promise<void> {
+  const r = await w.call(user, "claude", "brain_delete", { item_id: p.itemId });
+  expect(r.isError, r.text).toBe(false);
+  const page = await b.get(new URL((r.structured as { confirmation_url: string }).confirmation_url).pathname);
+  expectLive(page, /^\/confirm\/[^/]+$/, "the delete page");
+  const done = await b.submit(page, { action: /\/confirm\// });
+  expect(done.status, done.text.slice(0, 200)).toBe(200);
+  expect(String((await w.adapter.inspect(p.versionId)).fields["status"]), `${p.versionId} is deleted`).toBe("erased");
+}
+
+/** Who still has to confirm before the target is asked: the recorded scopes of the open requests. */
+export const asksOf = async (w: World, p: { versionId: string }): Promise<string[]> =>
+  (await w.adapter.sql("item", `select recorded_scope_id from declassifications where proposal_version_id = '${p.versionId}' and state = 'required' order by 1`)).split("\n").map((l) => l.trim()).filter((l) => l !== "");
+
 /** Whether the steward's approval queue lists the version (its title carries `marker`) on any of its pages. */
 export const queueLists = async (b: Browser, marker: string): Promise<boolean> => (await readQueue(b, { until: listsMarker(marker) })).text.includes(marker);
 

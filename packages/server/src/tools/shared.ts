@@ -51,6 +51,8 @@ export interface ToolDeps {
   changePool?: Pick<Pool, "query">;
   /** Starts a rebuild of the search projection (the embedder's vectors no longer match the stored ones). */
   rebuild?: () => void;
+  /** Where the server's own pages are, for the link of a delete that a person confirms. Absent: that delete answers `unavailable`. */
+  publicOrigin?: string;
   /** Content-free operator log (a tool name and a fixed phrase, never an argument, an ID or a result). */
   log?: (m: string) => void;
 }

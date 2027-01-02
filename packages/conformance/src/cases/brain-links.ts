@@ -5,10 +5,9 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { nextPageHref } from "../admin-driver.js";
 import type { Pg } from "../pages.js";
-import { confirmOnPage, queueLists, stateOf, withdraw } from "./approval-support.js";
+import { confirmOnPage, deleteOnPage, queueLists, stateOf, withdraw } from "./approval-support.js";
 import { brainSupport, notePath, side, whole, type Note } from "./brain-support.js";
 import { fixtureSanity, getItem } from "./leak.js";
-import { notBuilt } from "./support.js";
 import type { World } from "./world.js";
 
 export function brainLinkCases(w: World): void {
@@ -104,7 +103,24 @@ export function brainLinkCases(w: World): void {
       await withdraw(w, "alice", alices[1] as (typeof hers)[0]);
       await withdraw(w, "alice", pf3);
     });
-    notBuilt("TC-LEAK-105 withheld and erased notes", "the withheld and the erased note are shared ones: withholding and the delete of shared notes are not built (REQ-SEC-039, REQ-ERA-011)");
+    it("TC-LEAK-105 a withheld and an erased note are in no link", { timeout: 300_000 }, async () => {
+      // REQ-AUTHZ-022, 030; REQ-SEC-039; REQ-BRAIN-014
+      await quiet();
+      const [f, base] = [await seed("S-fin"), await seed("S-fin")];
+      const published = await seed("S-fin", { sources: [f.id] });
+      const [withheld, erased] = [await seed("S-fin", { sources: [f.id, base.id] }), await seed("S-fin", { sources: [f.id] })];
+      const usedIn = async (user: string): Promise<Pg> => note(await session(user), f.id);
+      expect(ids(await usedIn("hana"), "Used in").sort(), "control: while they are published all three are there").toEqual([published.id, withheld.id, erased.id].sort());
+      for (const n of [base, erased]) await deleteOnPage(w, "carol", await session("carol"), { itemId: n.id, versionId: n.id });
+      expect(String((await a.inspect(withheld.id)).fields["status"]), "setup").toBe("withheld");
+      await inGroup("G-fin", "dave", async () => {
+        for (const user of ["hana", "alice", "carol", "dave"]) {
+          const p = await usedIn(user);
+          expect(ids(p, "Used in"), `${user}: the published note alone`).toEqual([published.id]);
+          for (const n of [withheld, erased]) noSign(p, n, `${user}: no sign of the others`);
+        }
+      });
+    });
 
     it("TC-LEAK-106 a link ends with the membership", { timeout: 300_000 }, async () => {
       // REQ-SEC-013, REQ-AUTHZ-032; REQ-BRAIN-010, 014. Built-in directory: on the next request.

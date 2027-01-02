@@ -51,6 +51,7 @@ const ITEM_LEFT: Record<string, string> = {
   "public.audit_records.detail": "the audit log deletes no row",
   "public.audit_records.mac": "a MAC",
   "public.admin_forms.token_hash": "a hash of a random value that ends within the hour",
+  "public.delete_links.link_hash": "a hash of a random value that ends within the hour; the rest of the row is IDs and times",
   "public.read_log_state.marker": "a random value that opens nothing",
   "readlog.marker.marker": "a random value that opens nothing",
 };

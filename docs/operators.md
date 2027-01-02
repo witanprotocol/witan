@@ -33,7 +33,7 @@ The optional tunnel profile connects from another address that is not trusted, s
 
 ## The limit on tool calls (REQ-TOOL-014)
 
-The server limits how many tool calls an agent can make, which slows down an agent caught in a loop or misled by a note. It does not stop one: at the default numbers one person can still store up to 2000 notes or changes a day, which is about 0.03 GB of plain text, and the records of up to 10000 calls. Keep watching the disk. An agent of a steward can still return 5 proposals an hour to their writers, and an agent can delete 10 of the person's own private or waiting notes an hour. Six limits apply to one person through one agent. The same person through all their agents together gets twice each number.
+The server limits how many tool calls an agent can make, which slows down an agent caught in a loop or misled by a note. It does not stop one: at the default numbers one person can still store up to 2000 notes or changes a day, which is about 0.03 GB of plain text, and the records of up to 10000 calls. Keep watching the disk. An agent of a steward can still return 5 proposals an hour to their writers, and an agent can delete 10 of the person's own private or waiting notes an hour. A request for the link to delete a shared note counts as one of these 10; the note itself is only deleted when a steward confirms on the page. Six limits apply to one person through one agent. The same person through all their agents together gets twice each number.
 
 | Setting | Default | Meaning |
 |---|---|---|
@@ -42,7 +42,7 @@ The server limits how many tool calls an agent can make, which slows down an age
 | `WITAN_TOOL_WRITES_PER_MINUTE` | `20` | Of those, calls of tools that change something, such as `brain_remember`, `brain_propose` and `brain_reject`. |
 | `WITAN_TOOL_WRITES_PER_DAY` | `1000` | The same, in 24 hours. |
 | `WITAN_TOOL_REJECTS_PER_HOUR` | `5` | Of those, calls of `brain_reject` in one hour. A steward with a longer queue goes on at `/approvals`, which this limit does not touch. |
-| `WITAN_TOOL_DELETES_PER_HOUR` | `10` | Of those, calls of `brain_delete` in one hour. A deletion cannot be undone. The earlier private drafts of a note go with it, and the call counts once. |
+| `WITAN_TOOL_DELETES_PER_HOUR` | `10` | Of those, calls of `brain_delete` in one hour. A deletion cannot be undone. The earlier private drafts of a note go with it, and the call counts once. A call for a shared note only makes a link, and counts too. |
 
 Each value is a whole number from 1 to 10000 (100000 for the two day limits), set in `deploy/compose/.env` and read at the start; the limit cannot be turned off. A minute, hour or day begins with the first call that is let through, and when it ends the full number is allowed again, so up to twice the number can fall close together around that moment. Every call that is let through counts the same, whatever it names and whatever it returns. A refused call counts nowhere, so an agent that keeps trying does not make the wait longer.
 
@@ -389,6 +389,25 @@ A later release adds a copy of the erasure log to the backup folder, under a nam
 A restore puts back an older state. It can bring back a second factor the holder had removed, recovery codes that were already used, and reset the throttle counters (R16 in `spec/security/threat-model.md`). It also empties the read log, so the server pauses calls that create a version for one observation window after every restore (REQ-SEC-071); reads and confirming proposals go on. Tell the holders of factors that were removed on purpose to remove them again.
 
 A restore from an older backup also undoes every change made after that backup. Besides the removals above, these come back: notes that were deleted (with their data keys, if the keyring is restored too), group memberships, steward and admin roles, scope mappings, agent grants and blocks, names shown to colleagues that were changed or removed, disabled accounts, revoked sessions, rejected and withdrawn proposals (such a proposal is pending again, so a steward can approve it), cancelled setup codes, revoked token signing keys, and changed passwords (the old password works again). `witan restore` does not replay the erasure log or replace the signing keys, and says so when it ends.
+
+**Deleting a shared note.** A steward deletes one with a link that `brain_delete` gives their AI app: the link works once, for 1 hour, only for that person, and only while that app may still read and delete notes in that place. The server makes such links only when `WITAN_PUBLIC_BASE_URL` starts with `https://`, or with `http://` and an address of the computer itself (`localhost`, `127.0.0.1`, `[::1]`), as in a trial. With `http://` and any other address the tool answers that it is unavailable, and the log says why. The notes that were built on the deleted one are hidden or go back to their writers in the same step. That step has a time limit, 60 seconds unless `WITAN_TRANSITION_TIMEOUT_SECONDS` says otherwise. It was tested with 5000 hidden notes and 1000 that go back. Nobody can bring hidden notes back in this release. A restore cancels every link that is still open.
+
+**"Witan could not finish this" on the delete page:** the server was busy, or too many notes were built on the note. When the link still shows the note, nothing was changed. The log says where it stopped. "delete of a shared note did not finish" says how many notes it had to hide and send back, or "number not known" when it ended before the list was complete; a line "delete confirm unavailable" follows it. "delete page unavailable" means that already the page could not be made. A line that ends in `time_limit`, `db_57014`, `db_25P03` or `db_25P04` means that it took too long.
+
+These times were measured on a busy laptop:
+
+| What was built on the deleted note | Time |
+|---|---|
+| 3000 private notes of one writer, each written after reading all earlier ones. They stay | under 1 second |
+| 5000 shared notes that are hidden and 1000 waiting notes that go back | 6 to 14 seconds |
+| a chain of 4000 shared notes, in which each one was built on the one before it | 5 seconds |
+| 5000 waiting notes that go back | 33 seconds |
+
+Waiting notes cost the most, because each one gets a new key wrap. Anyone who can read the note can propose many notes built on it, and this release has no limit on how many one person may have waiting. With far more than 5000 a delete can reach the 60 seconds; the log then gives the number. Longer chains were not tested.
+
+When a delete keeps running into the limit, trying again does not help. With a long chain, let a steward first delete a note about halfway along it, or nearer to its end when that does not finish either. The notes after it are hidden by that, and the next delete passes over them. With many waiting notes, let the stewards of the places they wait for reject them first.
+
+While a large delete runs, other changes can wait for it, and some can be answered with "unavailable" for a few seconds. Reading goes on. Trying again after the delete works.
 
 **A keyring that was damaged or incomplete for a time.** Notes that were withdrawn, rejected or sent back in that time can stay unreadable after you put the right keyring back. Their text and their keys are still there. Do not delete them: a later release of `witan restore` makes them readable again.
 

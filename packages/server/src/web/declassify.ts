@@ -22,7 +22,7 @@ import { ContextRejected, ContextUnavailable } from "../authz/context.js";
 import type { PagePermit, VersionRef } from "../authz/permit.js";
 import type { Clock } from "../clock.js";
 import type { Config } from "../config.js";
-import { isOwnProposal, offeredTo, removedAmong, removedSourceWalk, storedSnapshot, type OfferedRequest } from "../items/declass.js";
+import { isOwnProposal, sourceFacts, offeredTo, removedSourceWalk, storedSnapshot, type OfferedRequest } from "../items/declass.js";
 import { confirmDeclassification } from "../items/declassify.js";
 import { storedListedScopes } from "../items/listed.js";
 import { rejectDeclassification } from "../items/reject.js";
@@ -173,7 +173,7 @@ ${items}
    */
   async function sourcesOf(ctx: PageCtx, offered: OfferedRequest): Promise<{ items: SourceLine[]; refs: VersionRef[]; titles: Titles; later: () => Promise<void> }> {
     const rows = await storedSnapshot(ctx.client, offered.versionId);
-    const reached = removedSourceWalk(rows, await removedAmong(ctx.client, rows.map((r) => r.versionId)));
+    const reached = removedSourceWalk(rows, await sourceFacts(ctx.client, rows));
     const ids = reached.filter((r) => r.recordedScopeId === offered.recordedScopeId).map((r) => r.versionId).sort().slice(0, SOURCE_LIMIT);
     const isListed = (await storedListedScopes(ctx.client, offered.versionId)).includes(offered.recordedScopeId);
     const titles: Titles = !isListed ? null : rows.some((r) => r.kind === "request") ? "or request" : "seen";

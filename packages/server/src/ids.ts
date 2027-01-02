@@ -3,7 +3,7 @@
 import { randomBytes } from "node:crypto";
 
 /** Prefixes of the identifiers the server mints. Opaque to clients (REQ-ITEM-002). */
-export const ID_PREFIXES = { scope: "sc_", item: "it_", version: "iv_", dataKey: "dk_", readAudit: "ra_", readAuditKey: "rk_" } as const;
+export const ID_PREFIXES = { scope: "sc_", item: "it_", version: "iv_", dataKey: "dk_", readAudit: "ra_", readAuditKey: "rk_", deleteLink: "c_" } as const;
 
 // Crockford base32 (no i, l, o, u), lower case: IDs are compared as sent and never case-folded.
 const ALPHABET = "0123456789abcdefghjkmnpqrstvwxyz";

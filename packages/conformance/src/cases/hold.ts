@@ -28,6 +28,12 @@ export function holdCases(w: World): void {
     await a.setClock(new Date(at));
     w.forget();
   };
+  /** A member of G-sales who has read nothing yet: what bob read in earlier cases would make his proposals ask another group first. */
+  const writer = async (): Promise<string> => {
+    const user = uniq("hw");
+    await a.addUser({ username: user, password: pwOf(user), groups: ["G-sales"] });
+    return user;
+  };
   /** A fresh account with a bound TOTP factor and its recovery codes; a steward of S-sales when asked (the role the hold matters for). */
   const actor = async (prefix: string, o: { steward: boolean }): Promise<string> => {
     const user = uniq(prefix);
@@ -35,7 +41,7 @@ export function holdCases(w: World): void {
     await a.addUser({ username: user, password: pwOf(user), groups: [o.steward ? "G-sales" : "G-fin"] });
     if (o.steward) {
       await a.addSteward(w.scope("S-sales"), user).catch(onlyExists);
-      registerSteward(user, "S-sales", "bob");
+      registerSteward(user, "S-sales", await writer());
     }
     await acc.enrolTotp((await acc.pageSession(user)).browser, user);
     await acc.settle(user);
@@ -171,11 +177,11 @@ export function holdCases(w: World): void {
       const r = await recoverAndBind(user);
       await a.addMember("G-sales", user).catch(onlyExists);
       await a.addSteward(w.scope("S-sales"), user).catch(onlyExists);
-      registerSteward(user, "S-sales", "bob");
+      registerSteward(user, "S-sales", await writer());
       try {
         const s = await signedIn(user);
         expect(stepUpAccepted(await acc.stepUpTotp(s, user)), "she steps up with the new factor").toBe(true);
-        expect((await confirmAttempt(w, s, user)).state, "a confirm of a version bob proposed to S-sales is not applied").toBe("pending");
+        expect((await confirmAttempt(w, s, user)).state, "a confirm of a version proposed to S-sales is not applied").toBe("pending");
         await moveTo(r + H_MS + 60_000);
         await expectConfirmSucceeds(w, await signedIn(user), user, "after r + H a step-up with that factor makes the confirm succeed");
       } finally {

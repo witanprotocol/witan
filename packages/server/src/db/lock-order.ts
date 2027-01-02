@@ -32,6 +32,9 @@
 //     the last-admin lock, REQ-PRIN-031 item 3), then the `admin_forms` row `for update` (single use, REQ-SEC-049). `runAdminAction` takes all three
 //     itself, in this order, before its body (Cass I5). A child row's generation trigger updates its parent row, which comes earlier in the order and which
 //     every path has locked already.
+// 10. The delete of a shared version locks that version, then its link (`delete_links`), and then the versions that were built on it, in ascending ID. They are
+//     not known before the first lock, so a path that locks two of these by ID alone can meet it the other way round: the database ends one, which is tried again
+//     (`retryOnDeadlock`).
 
 /** Tables in the order their rows are locked. Version rows are locked in ascending version ID when a path locks several. */
 export const LOCK_ORDER = [
