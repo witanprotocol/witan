@@ -37,8 +37,11 @@ fi
 #   oneshot <command...>         run a command of the image against the storage and key file (raw output and exit code), for a stopped server
 #   restore <name> <backup-time> stop the server, put the snapshot back, run `restore.js --backup-time <time>` on it (the server stays stopped), print its
 #                                exit code and output; the caller starts the server
+#   load-split <item snap> <keyring snap>   load the item store from one snapshot and the keyring from another (server stays stopped)
+#   start-logged                 as start, with the folder of TC-CRYPT-044 in the container: the server keeps its erasure log in $D8_ERASURE_DIR/log
+#   oneshot-logged <command...>  as oneshot, with that folder, and $D8_ERASURE_DIR/backups as the backup folder; WITAN_BACKUP_RECIPIENT is passed on
 if [ "${WITAN_RESTART_TARGET:-}" = d8 ]; then
-  : "${D8_NAME:?}" "${D8_NET:?}" "${D8_PORT:?}" "${D8_KEY_FILE:?}" "${WITAN_CONFORMANCE_D8_DB_CONTAINER:?}" "${IMG:?}"
+  : "${D8_NAME:?}" "${D8_NET:?}" "${D8_PORT:?}" "${D8_KEY_FILE:?}" "${WITAN_CONFORMANCE_D8_DB_CONTAINER:?}" "${IMG:?}" "${D8_ERASURE_DIR:?}"
   APP="$D8_NAME"
   PG="$WITAN_CONFORMANCE_D8_DB_CONTAINER"
   PORT="$D8_PORT"
@@ -58,12 +61,14 @@ if [ "${WITAN_RESTART_TARGET:-}" = d8 ]; then
     out="$(docker logs "$APP" 2>&1 | tail -c 20000)"
     if [ "$rc" = 0 ]; then emit8 true "" "$out"; else emit8 false "$(docker inspect -f '{{.State.ExitCode}}' "$APP" 2>/dev/null || true)" "$out"; fi
   }
-  start8() { NAME="$APP" DEP_NET="$D8_NET" HOST_PORT="$PORT" PUBLIC_URL="http://localhost:$PORT" KEY_FILE_HOST="$D8_KEY_FILE" bash scripts/conformance-deployment.sh >/dev/null 2>&1; }
-  # Puts a snapshot back: the server is stopped, both databases are dropped (no connection can be left) and loaded from the dumps.
+  start8() { NAME="$APP" DEP_NET="$D8_NET" HOST_PORT="$PORT" PUBLIC_URL="http://localhost:$PORT" KEY_FILE_HOST="$D8_KEY_FILE" bash scripts/conformance-deployment.sh "$@" >/dev/null 2>&1; }
+  LOGGED=(-v "$D8_ERASURE_DIR:/conf-erasure" -e WITAN_ERASURE_LOG_DIR=/conf-erasure/log)
+  # Puts a snapshot back ($1 for the item store, $2 for the keyring when it is another one): the server is stopped, both databases are dropped (no connection
+  # can be left) and loaded from the dumps.
   load8() {
     docker stop -t 5 "$APP" >/dev/null 2>&1 || true
-    for db in witan witan_keyring; do
-      dump="/tmp/snap-$1-$db.dump"
+    for pair in "witan:$1" "witan_keyring:${2:-$1}"; do
+      db="${pair%%:*}"; dump="/tmp/snap-${pair#*:}-$db.dump"
       docker exec "$PG" test -f "$dump" || return 1
       docker exec "$PG" dropdb -U witan --force --if-exists "$db" || return 1
       docker exec "$PG" createdb -U witan "$db" || return 1
@@ -73,6 +78,8 @@ if [ "${WITAN_RESTART_TARGET:-}" = d8 ]; then
   case "${1:-}" in
   stop) docker stop -t 5 "$APP" >/dev/null 2>&1; emit8 false "" "stopped" ;;
   start) start8; report8 ;;
+  start-logged) start8 "${LOGGED[@]}"; report8 ;;
+  load-split) load8 "$2" "$3" || { emit8 false 2 "loading the backups failed"; exit 0; }; emit8 false "" "loaded $2 and $3" ;;
   kill) docker kill "$APP" >/dev/null 2>&1; start8; report8 ;;
   snapshot)
     for db in witan witan_keyring; do docker exec "$PG" pg_dump -U witan -Fc -d "$db" -f "/tmp/snap-$2-$db.dump" || { emit8 false 2 "snapshot failed"; exit 0; }; done
@@ -92,15 +99,17 @@ if [ "${WITAN_RESTART_TARGET:-}" = d8 ]; then
       "$IMG" node dist/cli/restore.js --backup-time "$3" --erasure-log-lost 2>&1)"
     code=$?
     emit8 false "$code" "$out" ;;
-  oneshot) # a command of the image run once against the deployment's storage and key file, for when the server container is stopped; raw output, its exit code
+  oneshot | oneshot-logged) # a command of the image run once against the deployment's storage and key file, for when the server container is stopped; raw output, its exit code
+    more=()
+    [ "$1" = oneshot ] || more=("${LOGGED[@]}" -e WITAN_BACKUP_DIR=/conf-erasure/backups -e WITAN_BACKUP_RECIPIENT="${WITAN_BACKUP_RECIPIENT:-}")
     shift
     docker run --rm -i --network "$D8_NET" --user node \
       -e DATABASE_URL=postgres://witan:conf@db:5432/witan -e WITAN_KEYRING_DATABASE_URL=postgres://witan:conf@db:5432/witan_keyring \
       -e WITAN_APP_DB_PASSWORD="${WITAN_APP_DB_PASSWORD:-conformance-app-password}" -e WITAN_INDEXER_DB_PASSWORD="${WITAN_INDEXER_DB_PASSWORD:-conformance-indexer-password}" \
       -e WITAN_PUBLIC_BASE_URL="http://localhost:$PORT" -e WITAN_ENV=test -v "$D8_KEY_FILE:/run/secrets/witan_kek:ro" \
-      "$IMG" "$@"
+      ${more[@]+"${more[@]}"} "$IMG" "$@"
     exit $? ;;
-  *) emit8 false 2 "usage (d8): stop | start | kill | snapshot <name> | rollback <name> | reset <name> | restore <name> <backup-time> | oneshot <command...>" ;;
+  *) emit8 false 2 "usage (d8): stop | start | kill | snapshot <name> | rollback <name> | reset <name> | restore <name> <backup-time> | load-split <item> <keyring> | start-logged | oneshot <command...> | oneshot-logged <command...>" ;;
   esac
   exit 0
 fi

@@ -277,6 +277,10 @@ for _ in $(seq 1 30); do
 done
 docker exec "$PG8" createdb -U witan witan_keyring
 d8_setup
+# The folders of TC-CRYPT-044 (src/cases/crypt-044.ts): the server's own erasure log, the backups, and the copies that the case keeps elsewhere. The containers
+# write there as their own user, so on a Linux host they have to be open to others.
+mkdir -p "$HARNESS_DIR/d8-erasure"/{log,backups,kept}
+chmod 0777 "$HARNESS_DIR/d8-erasure"/{log,backups,kept}
 NAME="$APP8" DEP_NET="$NET8" HOST_PORT="$PORT8" PUBLIC_URL="http://localhost:$PORT8" KEY_FILE_HOST="$KEY_DIR/d8.key" bash scripts/conformance-deployment.sh
 
 # D9: its own network, database, port and key file; only src/run-d9.ts touches it. The earlier release's image sets it up and serves it first; the harness
@@ -432,7 +436,7 @@ WITAN_CONFORMANCE_URL="http://localhost:$PORT" \
   WITAN_CONFORMANCE_D10_DB_CONTAINER="$PG10" \
   WITAN_CONFORMANCE_D10_APP_CONTAINER="$APP10" \
   D10_NAME="$APP10" D10_NET="$NET10" D10_PORT="$PORT10" D10_KEY_FILE="$KEY_DIR/d10.key" D10_SNAP_DIR="$KEY_DIR/d10-snaps" IMG_2C="$IMG_2C" \
-  D8_NAME="$APP8" D8_NET="$NET8" D8_PORT="$PORT8" D8_KEY_FILE="$KEY_DIR/d8.key" \
+  D8_NAME="$APP8" D8_NET="$NET8" D8_PORT="$PORT8" D8_KEY_FILE="$KEY_DIR/d8.key" D8_ERASURE_DIR="$HARNESS_DIR/d8-erasure" \
   D7_NAME="$APP7" D7_NET="$NET7" D7_PORT="$PORT7" D7_KEY_FILE="$KEY_DIR/d7.key" \
   WITAN_CONFORMANCE_KEK_FILE="$KEY_DIR/own.key" \
   WITAN_CONFORMANCE_KEK_FILE_FOREIGN="$KEY_DIR/d2.key" \

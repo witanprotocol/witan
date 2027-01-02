@@ -546,6 +546,12 @@ export interface ServerAdapter {
   startNoWait(): Promise<void>;
   loadSplit(itemSnapshot: string, keyringSnapshot: string): Promise<void>;
   runRestore(backupTime: Date): Promise<CommandResult>;
+  /**
+   * TC-CRYPT-044 on D8: the start of a server that keeps its copy of the erasure log in a folder which outlives its container (`/conf-erasure/log`), and a command of the
+   * image in a one-off container with that folder and the backup folder beside it (`/conf-erasure/backups`).
+   */
+  startLogged(): Promise<RestartResult>;
+  runLogged(args: string[], o?: { input?: string; recipient?: string }): Promise<CommandResult>;
   /** A copy of both databases under a name (`snapshot`), and putting it back with the server stopped, then starting it (`rollbackTo`). */
   snapshot(name: string): Promise<void>;
   rollbackTo(name: string): Promise<RestartResult>;
@@ -1315,7 +1321,7 @@ export class HttpAdapter implements ServerAdapter {
   private async control(...args: string[]): Promise<RestartResult> {
     const root = process.env["WITAN_CONFORMANCE_REPO_ROOT"];
     if (!root) throw new Error("this needs WITAN_CONFORMANCE_REPO_ROOT (the conformance run script sets it)");
-    const wait = args[0] === "start" || args[0] === "kill";
+    const wait = args[0] === "start" || args[0] === "start-logged" || args[0] === "kill";
     const mark = wait ? await this.keyLogMark() : undefined;
     const r = await this.exec("bash", [`${root}/scripts/conformance-restart.sh`, ...args], undefined, { ...process.env, ...(this.opts.deployment ? { WITAN_RESTART_TARGET: this.opts.deployment } : {}) });
     this.clockOffsetMs = 0; // a restarted server clock is real time again (assumption 8)
@@ -1421,6 +1427,14 @@ export class HttpAdapter implements ServerAdapter {
   async loadSplit(itemSnapshot: string, keyringSnapshot: string): Promise<void> {
     const r = await this.control("load-split", itemSnapshot, keyringSnapshot);
     if (r.exitCode !== undefined) throw new Error(`loading ${itemSnapshot} and ${keyringSnapshot} failed: ${r.output}`);
+  }
+  startLogged(): Promise<RestartResult> {
+    return this.control("start-logged");
+  }
+  async runLogged(args: string[], o: { input?: string; recipient?: string } = {}): Promise<CommandResult> {
+    const env = { ...process.env, WITAN_RESTART_TARGET: this.opts.deployment, WITAN_BACKUP_RECIPIENT: o.recipient ?? "" };
+    const r = await this.exec("bash", [`${String(process.env["WITAN_CONFORMANCE_REPO_ROOT"])}/scripts/conformance-restart.sh`, "oneshot-logged", ...args], o.input, env);
+    return { exitCode: r.code, output: `${r.stdout}${r.stderr}` };
   }
   async runRestore(backupTime: Date): Promise<CommandResult> {
     const r = await this.control("restore-run", backupTime.toISOString());
