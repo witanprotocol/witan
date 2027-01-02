@@ -162,7 +162,7 @@ export function restoreCases(w: World): void {
           await w.quiesceReads(600);
           const y = await publish(await propose(w, "bob", "S-sales", cite(y0)), "frank");
           const f1 = await newF1();
-          const z1 = await publish(await propose(w, "alice", "org", cite(f1, y)), "dave", ["carol", "frank"]);
+          const z1 = await publish(await propose(w, "alice", "org", cite(f1, y0, y)), "dave", ["carol", "frank"]);
           await deleteShared("carol", f1);
           await deleteShared("frank", y0);
           expect([await stateOf(w, y), await stateOf(w, z1)], `${run}: setup`).toEqual(["withheld", "withheld"]);
