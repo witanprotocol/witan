@@ -111,6 +111,43 @@ describe("loadConfig", () => {
     });
   });
 
+  // REQ-CRYPT-080: plain HTTP is for this computer only. The URL parser normalises case, short forms of an address and the dot after one.
+  describe("a public base URL on plain http", () => {
+    it.each([
+      "https://brain.example.com",
+      "https://localhost:8443",
+      "https://192.168.1.10",
+      "https://localhost.example.com",
+      "http://localhost",
+      "http://localhost:3000",
+      "HTTP://LocalHost:3000",
+      "http://127.0.0.1:3000",
+      "http://127.255.0.9:3000",
+      "http://127.1:3000",
+      "http://127.0.0.1.:3000",
+      "http://[::1]:3000",
+      "http://[0:0:0:0:0:0:0:1]:3000",
+    ])("starts on %s", (url) => {
+      expect(() => loadConfig({ ...base, WITAN_PUBLIC_BASE_URL: url })).not.toThrow();
+    });
+
+    it.each([
+      "http://brain.example.com",
+      "HTTP://Brain.Example.com",
+      "http://192.168.1.10:3000",
+      "http://0.0.0.0:3000",
+      "http://128.0.0.1",
+      "http://witan:3000",
+      "http://localhost.:3000",
+      "http://localhost.example.com",
+      "http://127.0.0.1.example.com",
+      "http://localhost@brain.example.com",
+      "http://[::ffff:127.0.0.1]:3000",
+    ])("does not start on %s, and names the setting and a right value", (url) => {
+      expect(() => loadConfig({ ...base, WITAN_PUBLIC_BASE_URL: url })).toThrow(/^WITAN_PUBLIC_BASE_URL .*https:\/\/brain\.example\.com.*http:\/\/localhost:3000/);
+    });
+  });
+
   it("requires a public base URL and a database URL", () => {
     expect(() => loadConfig({ DATABASE_URL: "postgres://x/y" })).toThrow(/WITAN_PUBLIC_BASE_URL/);
     expect(() => loadConfig({ WITAN_PUBLIC_BASE_URL: "http://localhost" })).toThrow(/DATABASE_URL/);
