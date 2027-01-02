@@ -115,6 +115,7 @@ export interface RestoreCliDeps {
 
 const NOT_BUILT = [
   "removing the rows of deleted notes that the backup brought back (nobody can read them: their keys are gone)",
+  "hiding again the shared notes that were built on a deleted note (they can be read and found again: a steward has to delete them)",
   "REQ-CRYPT-115 for the brain token signing keys",
   "projection rebuild (only from items whose data key is present)",
   "reading the window in force before the overwrite (REQ-SEC-071 item 5)",

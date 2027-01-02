@@ -273,7 +273,7 @@ describe("witan restore (REQ-AUD-063, 062, 032, 043; REQ-CRYPT-062; REQ-SEC-071 
       const r = await run();
       const text = r.out + r.err;
       expect(text).toMatch(/no notice channel/i);
-      for (const step of ["removing the rows of deleted notes", "REQ-CRYPT-115", "projection rebuild", "window in force before the overwrite"]) expect(text).toContain(step);
+      for (const step of ["removing the rows of deleted notes", "hiding again the shared notes that were built on a deleted note", "REQ-CRYPT-115", "projection rebuild", "window in force before the overwrite"]) expect(text).toContain(step);
       expect(text).not.toMatch(/restore complete/i);
     });
 

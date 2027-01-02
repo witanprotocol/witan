@@ -72,7 +72,13 @@ export function crypt044Cases(a: ServerAdapter, w: World): void {
   const wraps = async (n: Note): Promise<string> => (await a.sql("keyring", `select count(*) from item_data_keys where dek_id = '${n.dek}'`)).trim();
   const expectGone = async (n: Note): Promise<void> => {
     for (const user of ["alice", "bob", "dave"]) expectNxEq(await as(user, "brain_get", { item_id: n.id }), await as(user, "brain_get", { item_id: randomId() }), `${n.marker} for ${user}, NX-EQ`);
+    // The index is built again after the start. Until a search finds a note that is still there, an empty answer says nothing.
+    for (let i = 0; !resultIds(await as("alice", "brain_search", { query: kept.marker, limit: 50 })).includes(kept.id); i++) {
+      expect(i, "control: a search finds the note that is kept").toBeLessThan(30);
+      await new Promise((done) => setTimeout(done, 1000));
+    }
     const found = await as("alice", "brain_search", { query: n.marker, limit: 50 });
+    expect(found.isError, found.text.slice(0, 300)).toBe(false);
     expect(resultIds(found), `${n.marker} is not found`).not.toContain(n.id);
     expect(found.text, `${n.marker} is not found`).not.toContain(`Body ${n.marker}`);
     expect(await wraps(n), `the keyring holds no wrap of the data key of ${n.marker}`).toBe("0");
@@ -312,6 +318,7 @@ export function crypt044Cases(a: ServerAdapter, w: World): void {
       const said = await refused("--erasure-log", OWN);
       expect(said).toContain(IN_BACKUPS);
       expect(said).toContain(`--erasure-log ${IN_BACKUPS}`);
+      expect(said).toContain(`--accept-history ${history}`);
       expect(said).toContain(`--leave-history ${history}`);
       await restored("--erasure-log", OWN, "--leave-history", history);
       expect((await record()).lost).toBe("lost");

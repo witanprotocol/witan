@@ -96,7 +96,7 @@ If the command stops between 2 and 3, the record still marks the restore, and th
 
 Exit statuses: 0 done, 1 refused, 2 done but the restored chain is broken, 3 done but the restored chain could not be verified (the key service is not serving), 64 wrong arguments.
 
-**This command does not complete a restore.** It does not remove the rows of deleted notes that the backup brought back (their keys are gone, so nobody can read them), does not apply REQ-CRYPT-115 to the brain token signing keys, does not rebuild the search projection itself (the next start does), and does not read the observation window in force before the item store was overwritten (REQ-SEC-071 item 5). It prints these as not done and never says the restore is complete. It also cannot yet announce the restore to every admin: no notice channel exists in this build, the command says so, and until it does an admin must be told by other means.
+**This command does not complete a restore.** It does not remove the rows of deleted notes that the backup brought back (their keys are gone, so nobody can read them), does not hide again the shared notes that were built on a deleted note (they can be read and found again, and a steward has to delete them), does not apply REQ-CRYPT-115 to the brain token signing keys, does not rebuild the search projection itself (the next start does), and does not read the observation window in force before the item store was overwritten (REQ-SEC-071 item 5). It prints these as not done and never says the restore is complete. It also cannot yet announce the restore to every admin: no notice channel exists in this build, the command says so, and until it does an admin must be told by other means.
 
 ## What the serving role can still do, and how it is found
 
