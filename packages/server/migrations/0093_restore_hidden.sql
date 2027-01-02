@@ -353,7 +353,134 @@ create trigger scope_groups_end_restore_requests after delete on scope_groups fo
 create trigger group_members_end_restore_requests after delete on group_members for each statement execute function restore_requests_lost();
 create trigger users_end_restore_requests after delete or update of status, is_admin on users for each statement execute function restore_requests_lost();
 
+-- Deleting a hidden version for good. What a delete of `root` changes, as `witan_built_on` has it. With `keep_later`, and when the last of the events of `root` that hid it or
+-- let it through hid it, it leaves out what was restored or proposed after that (REQ-SEC-038): whoever did so has looked at it since. A number that is missing keeps nothing. It
+-- is an argument because a delete that a restore of a backup repeats must hide them all (REQ-CRYPT-062).
+create function witan_withhold_set(root text, keep_later boolean) returns table (id text, waiting boolean) language sql stable security definer set search_path = pg_catalog, pg_temp as $$
+  with last as (select e.id as n, e.event from public.version_events e where e.version_id = root and e.event in ('approve', 'restore', 'withhold') order by e.id desc limit 1)
+  select b.id, b.waiting from public.witan_built_on(root, false) b
+   where not (keep_later and exists (
+     select 1 from last l join public.version_events e on e.version_id = b.id and e.event in ('restore', 'propose') and e.id > l.n where l.event = 'withhold'))
+$$;
+revoke all on function witan_withhold_set(text, boolean) from public;
+
+-- These two as in migration 0092, with that set. Both calls of one delete must say the same.
+drop function witan_withhold_plan(text);
+create function witan_withhold_plan(root text, keep_later boolean default false) returns table (id text, org_id text, scope_id text, scope_kind text, status text, writer_handle text, target_scope_id text, dek_id text, waiting boolean)
+  language plpgsql volatile security definer set search_path = pg_catalog, pg_temp as $$
+declare
+  seen text[] := '{}';
+  found_now text[];
+begin
+  perform public.witan_shared_erased_here(root);
+  loop
+    select coalesce(array_agg(c.id order by c.id), '{}') into found_now from public.witan_withhold_set(root, keep_later) c;
+    exit when found_now = seen;
+    perform 1 from public.item_versions v where v.id = any (found_now) order by v.id for update;
+    seen := found_now;
+  end loop;
+  return query
+    select v.id, v.org_id, v.scope_id, v.scope_kind, v.status, v.writer_handle, v.target_scope_id, v.dek_id, v.status = 'pending' from public.item_versions v where v.id = any (seen) order by v.id;
+end
+$$;
+revoke all on function witan_withhold_plan(text, boolean) from public;
+grant execute on function witan_withhold_plan(text, boolean) to witan_app;
+drop function witan_withhold_apply(text, text[], text[], timestamptz);
+create function witan_withhold_apply(root text, hide text[], send_back text[], at timestamptz, keep_later boolean default false) returns void language plpgsql volatile security definer set search_path = pg_catalog, pg_temp as $$
+begin
+  perform public.witan_shared_erased_here(root);
+  if exists (
+    select 1 from public.witan_withhold_set(root, keep_later) c
+      full join (select h, false as w from unnest(hide) h union all select b, true from unnest(send_back) b) g on g.h = c.id and g.w = c.waiting
+     where g.h is null or c.id is null
+  ) then
+    raise exception 'withhold: the set is not what was built on the root' using errcode = '42501';
+  end if;
+  delete from search.entries where version_id = any (hide);
+  update public.item_versions set status = 'withheld' where id = any (hide);
+  insert into public.version_events (version_id, event, at, channel) select h, 'withhold', at, 'system' from unnest(hide) h order by h;
+  update public.item_versions set status = 'private', target_scope_id = null, target_scope_kind = null where id = any (send_back);
+  update public.proposals set state = 'rejected', decided_at = at, decided_by = null where version_id = any (send_back) and state = 'open';
+  update public.declassifications set state = 'void', confirmed_by = null, confirmed_at = null where proposal_version_id = any (send_back) and state <> 'void';
+end
+$$;
+revoke all on function witan_withhold_apply(text, text[], text[], timestamptz, boolean) from public;
+grant execute on function witan_withhold_apply(text, text[], text[], timestamptz, boolean) to witan_app;
+
+-- Locks a hidden version that the caller may delete for good, a steward and member of its scope: the version, then its erase lock, in the order of migration 0092.
+create function witan_withheld_erase_lock(vid text) returns table (id text, org_id text, scope_id text, scope_kind text, status text, writer_handle text, target_scope_id text, dek_id text)
+  language plpgsql volatile security definer set search_path = pg_catalog, pg_temp as $$
+begin
+  perform 1 from public.item_versions v where v.id = vid and v.scope_kind <> 'private' for update;
+  if not public.witan_stewards_shared(vid, array['withheld'])
+     or not exists (select 1 from public.item_versions v cross join lateral public.witan_place_stewards(v.scope_id) q where v.id = vid and q.handle = current_setting('witan.person', true)) then
+    return;
+  end if;
+  perform pg_advisory_xact_lock(hashtextextended('witan.erase.' || vid, 0));
+  return query select v.id, v.org_id, v.scope_id, v.scope_kind, v.status, v.writer_handle, v.target_scope_id, v.dek_id from public.item_versions v where v.id = vid;
+end
+$$;
+revoke all on function witan_withheld_erase_lock(text) from public;
+grant execute on function witan_withheld_erase_lock(text) to witan_app;
+
+-- The erase of that version. A request for it ends with its state. False when the caller may not, and then nothing changed.
+create function witan_erase_withheld(vid text, at timestamptz, action text, via text) returns boolean language plpgsql volatile security definer set search_path = pg_catalog, pg_temp as $$
+begin
+  if not exists (select 1 from public.witan_withheld_erase_lock(vid)) then
+    return false;
+  end if;
+  perform public.witan_erase_rows(array[vid], at, action, current_setting('witan.person', true), null, via);
+  return true;
+end
+$$;
+revoke all on function witan_erase_withheld(text, timestamptz, text, text) from public;
+grant execute on function witan_erase_withheld(text, timestamptz, text, text) to witan_app;
+
 -- Down Migration
+drop function witan_erase_withheld(text, timestamptz, text, text);
+drop function witan_withheld_erase_lock(text);
+drop function witan_withhold_apply(text, text[], text[], timestamptz, boolean);
+create function witan_withhold_apply(root text, hide text[], send_back text[], at timestamptz) returns void language plpgsql volatile security definer set search_path = pg_catalog, pg_temp as $$
+begin
+  perform public.witan_shared_erased_here(root);
+  if exists (
+    select 1 from public.witan_built_on(root, false) c
+      full join (select h, false as w from unnest(hide) h union all select b, true from unnest(send_back) b) g on g.h = c.id and g.w = c.waiting
+     where g.h is null or c.id is null
+  ) then
+    raise exception 'withhold: the set is not what was built on the root' using errcode = '42501';
+  end if;
+  delete from search.entries where version_id = any (hide);
+  update public.item_versions set status = 'withheld' where id = any (hide);
+  insert into public.version_events (version_id, event, at, channel) select h, 'withhold', at, 'system' from unnest(hide) h order by h;
+  update public.item_versions set status = 'private', target_scope_id = null, target_scope_kind = null where id = any (send_back);
+  update public.proposals set state = 'rejected', decided_at = at, decided_by = null where version_id = any (send_back) and state = 'open';
+  update public.declassifications set state = 'void', confirmed_by = null, confirmed_at = null where proposal_version_id = any (send_back) and state <> 'void';
+end
+$$;
+revoke all on function witan_withhold_apply(text, text[], text[], timestamptz) from public;
+grant execute on function witan_withhold_apply(text, text[], text[], timestamptz) to witan_app;
+drop function witan_withhold_plan(text, boolean);
+create function witan_withhold_plan(root text) returns table (id text, org_id text, scope_id text, scope_kind text, status text, writer_handle text, target_scope_id text, dek_id text, waiting boolean)
+  language plpgsql volatile security definer set search_path = pg_catalog, pg_temp as $$
+declare
+  seen text[] := '{}';
+  found_now text[];
+begin
+  perform public.witan_shared_erased_here(root);
+  loop
+    select coalesce(array_agg(c.id order by c.id), '{}') into found_now from public.witan_built_on(root, false) c;
+    exit when found_now = seen;
+    perform 1 from public.item_versions v where v.id = any (found_now) order by v.id for update;
+    seen := found_now;
+  end loop;
+  return query
+    select v.id, v.org_id, v.scope_id, v.scope_kind, v.status, v.writer_handle, v.target_scope_id, v.dek_id, v.status = 'pending' from public.item_versions v where v.id = any (seen) order by v.id;
+end
+$$;
+revoke all on function witan_withhold_plan(text) from public;
+grant execute on function witan_withhold_plan(text) to witan_app;
+drop function witan_withhold_set(text, boolean);
 drop trigger users_end_restore_requests on users;
 drop trigger group_members_end_restore_requests on group_members;
 drop trigger scope_groups_end_restore_requests on scope_groups;

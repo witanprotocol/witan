@@ -8,7 +8,7 @@ import { SESSION_COOKIE, type PageSession } from "../../src/auth/sessions.js";
 import { checkWithheldForPage, establishPageContext } from "../../src/authz/page.js";
 import type { PersonHandle } from "../../src/directory/types.js";
 import { allowRestore, bringBack, mayAgree, questionForPage, refuseRestore, restoreCheck, type AnswerResult, type BringBackResult, type RestoreCheck, type RestoreDeps, type RestoreOutcome } from "../../src/items/restore.js";
-import { affectedBy, eraseSharedVersion } from "../../src/items/withhold.js";
+import { affectedBy, eraseSharedVersion, eraseWithheldVersion } from "../../src/items/withhold.js";
 import { NOT_FOUND } from "../../src/tools/result.js";
 import { whatOf } from "../../src/web/admin/audit.js";
 import { pageOpener } from "../../src/web/page-open.js";
@@ -594,6 +594,80 @@ describe("bringing back a hidden version", () => {
   });
 
   // Whoever comes first holds the rows and the other waits for it.
+  /** The delete for good of a hidden version, as its page does it. */
+  const destroy = async (id: string, steward: string, o: { fresh?: boolean; over?: Partial<Pick<RestoreDeps, "audit">> } = {}) => {
+    const session = await sessionOf(steward, o.fresh);
+    const caller = await establishPageContext(a.e.depsFor().context, steward as PersonHandle, "sess-page");
+    await caller.abort();
+    const d = deps();
+    return eraseWithheldVersion({ keys: d.keys, ring: d.ring, transition: d.transition, clock: d.clock, audit: a.audit.audit, directory: d.context.directory, ...o.over }, { versionId: id, session, caller });
+  };
+
+  describe("deleting one for good (REQ-SEC-038, 053)", () => {
+    const ERASED = { kind: "erased", finished: true };
+    const hide = async (id: string) => (await become(id, "withheld"), await event(id, "withhold"), id);
+
+    it("what was brought back or proposed after it was hidden stays; what has no event after that is hidden, and a waiting one goes back", async () => {
+      const h = await note("Root");
+      const back = await note("Brought back", { on: [h] });
+      const proposed = async (title: string) => {
+        const id = await a.proposal({ title });
+        await a.e.builtOn(id, h);
+        return id;
+      };
+      const early = await proposed("Proposed before");
+      await event(early, "propose");
+      for (const id of [h, back]) await hide(id);
+      await become(back, "published");
+      const unknown = await shared("No event");
+      await a.e.builtOn(unknown, h);
+      const before = await note("Only old events", { on: [h] });
+      await pool().query("alter table version_events disable trigger user");
+      await pool().query("delete from version_events where version_id = $1", [before]);
+      await pool().query("alter table version_events enable trigger user");
+      const late = await proposed("Proposed after");
+      await event(late, "propose");
+      expect(await destroy(h, w().carol)).toEqual(ERASED);
+      expect([await status(h), await status(back), await status(late), await status(early), await status(unknown), await status(before)]).toEqual(["erased", "published", "pending", "private", "withheld", "withheld"]);
+      const [gone, ...rest] = await audited();
+      expect(gone).toMatchObject({ action: "version.delete", actor: w().carol, refs: [["scope", fin(), ""], ["version", h, "deleted"]] });
+      expect(rest.map((x) => x.action)).toEqual(["version.withhold", "version.system_reject"]);
+      expect((await events(h)).at(-1)).toEqual({ event: "delete", actor: w().carol, channel: "admin" });
+    });
+
+    it("a note that is not hidden any more when it is deleted: everything built on it is hidden, also what was brought back while it was", async () => {
+      const h = await note("Root");
+      const d = await note("Built on it", { on: [h] });
+      for (const id of [h, d]) await hide(id);
+      for (const id of [h, d]) await become(id, "published");
+      // The delete that a restore of a backup repeats asks without the rule, and with it the answer is the same here: the note was let through last.
+      for (const keep of [true, false]) expect((await pool().query("select id from witan_withhold_set($1, $2)", [h, keep])).rows).toEqual([{ id: d }]);
+      const link = randomBytes(32);
+      await pool().query("insert into delete_links values ($1, $2, $3, 'ag-all', now(), now() + interval '1 hour')", [link, h, w().carol]);
+      const caller = await establishPageContext(a.e.depsFor().context, w().carol as PersonHandle, "sess-page");
+      const seen = (await affectedBy(caller.client, h)).digest;
+      await caller.abort();
+      const x = deps();
+      await eraseSharedVersion({ keys: x.keys, ring: x.ring, transition: x.transition, clock: x.clock, audit: a.audit.audit, directory: x.context.directory }, { versionId: h, link, seen, session: await sessionOf(w().carol), caller });
+      expect([await status(h), await status(d)]).toEqual(["erased", "withheld"]);
+    });
+
+    it("refused for everybody else, for what is not hidden, and without a new second factor", async () => {
+      const h = await hide(await note("Hidden"));
+      const open = await note("Published");
+      for (const [id, person] of [[h, w().alice], [h, a.hana], [h, a.admin], [open, w().carol], ["iv_none", w().carol]] as const) expect(await destroy(id, person), person).toEqual(refused("stale"));
+      // Still on the list of stewards, and not a member any more.
+      await leave(w().carol, "G-fin");
+      try {
+        expect(await destroy(h, w().carol)).toEqual(refused("stale"));
+      } finally {
+        await join(w().carol, "G-fin");
+      }
+      expect(await destroy(h, w().carol, { fresh: false })).toEqual(refused("not_fresh"));
+      expect([await status(h), await status(open), await audited()]).toEqual(["withheld", "published", []]);
+    });
+  });
+
   describe("at the same time as another change", () => {
     const somebodyWaits = async (): Promise<boolean> => {
       for (let i = 0; i < 80; i++) {
@@ -644,6 +718,15 @@ describe("bringing back a hidden version", () => {
       const h = await become(await note("Hidden"), "withheld");
       expect(await race((over) => press(h, w().carol, { over }), () => press(h, w().carol))).toEqual([BACK, refused("stale")]);
       expect((await events(h)).filter((e) => e.event === "restore")).toHaveLength(1);
+    });
+
+    it.each(["the restore", "the delete"] as const)("bringing it back and deleting it for good, %s first: only the first happens", async (first) => {
+      const h = await become(await note("Hidden"), "withheld");
+      const restore = (over: Partial<RestoreDeps> = {}) => press(h, w().carol, { over, seen: "current" });
+      const erase = (over: Partial<Pick<RestoreDeps, "audit">> = {}) => destroy(h, w().carol, { over });
+      const [won, lost] = first === "the restore" ? await race(restore, () => erase()) : await race(erase, () => restore());
+      expect([won, lost]).toMatchObject([{ kind: first === "the restore" ? "back" : "erased" }, refused("stale")]);
+      expect(await status(h)).toBe(first === "the restore" ? "published" : "erased");
     });
 
     it("the delete of its source, restore first: it is hidden again", async () => {

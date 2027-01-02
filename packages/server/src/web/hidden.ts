@@ -3,8 +3,9 @@
 // The pages for the stewards of the place of a hidden note (REQ-SEC-053, 082):
 //   GET  /hidden                the hidden notes of their places, by title (recorded as listed)
 //   GET  /hidden/:id            one of them in full, and what bringing it back does
+//   GET  /hidden/:id/delete     asks whether to delete it for good, and POST does so (`items/withhold.ts`)
 //   POST /hidden/:id/restore    brings it back, or asks the stewards of the places it was built on (`items/restore.ts`)
-// A note whose data key opens and whose content does not is shown without its title, content and sources: it cannot come back, and its steward is told whom to ask.
+// A note whose data key opens and whose content does not is shown without its title, content and sources: it cannot come back, and its steward is told whom to ask. They can delete it.
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { checkSourceForPage, checkWithheldForList, checkWithheldForPage, commitPageReads, type PageCtx } from "../authz/page.js";
 import { ListRecords } from "../authz/pdp.js";
@@ -14,16 +15,17 @@ import { storedSnapshot } from "../items/declass.js";
 import { bringBack, restoreOutcome, withheldDays, type RestoreDeps, type RestoreOutcome } from "../items/restore.js";
 import { openScopeNames, type ItemBody } from "../items/sealing.js";
 import { loadVersionMeta } from "../items/store.js";
+import { eraseWithheldVersion } from "../items/withhold.js";
 import { authentic } from "../tools/shared.js";
 import type { ApprovalDeps } from "./approval.js";
-import { agentsNamed, inFocus, writtenFacts } from "./delete.js";
+import { agentsNamed, backupsLine, inFocus, writtenFacts } from "./delete.js";
 import { HiddenPages, resultPage, Shown, type HiddenRequest, type HiddenView } from "./hidden-page.js";
 import { html, markerNote, titleHtml, written, type Html } from "./html.js";
 import { DATES_LINE, hiddenNotOpenedPage, notFoundPage, notOpenedPage, steppedLine } from "./layout.js";
 import { FROM_HIDDEN_LINK, HOME, isBackground, isOwnNavigation, isPreload, saysNoSite } from "./opened-by.js";
 import { fillPage, InvalidCursor, openPageCursor, sealPageCursor, type PageCursor } from "./page-cursor.js";
 import { humanRoute } from "./pages.js";
-import { hiddenPath, isVersionId, oneValue } from "./refs.js";
+import { hiddenDeletePath, hiddenPath, isVersionId, oneValue } from "./refs.js";
 import { dateText } from "./time.js";
 
 const PAGE = 25;
@@ -34,6 +36,12 @@ const TITLE = "Hidden note";
 const CHANGED = inFocus(html`<p class="warning" role="status"><strong>Something changed since you opened this page.</strong> Nothing was done. Read what happens and decide again.</p>`);
 const FAILED = "Open the note again. If it is still hidden, you can try once more.";
 const CANNOT = "A note that cannot be shown now";
+
+/** Leads to the question. Nothing is deleted by it. */
+const DELETE_LINK = (id: string): Html => html`<section class="block" aria-labelledby="delete-note">
+<h2 id="delete-note">Delete this note</h2>
+<p><a class="button danger" href="${hiddenDeletePath(id)}">Delete for good</a></p>
+</section>`;
 
 interface ListRow {
   id: string;
@@ -183,9 +191,11 @@ ${hiddenAt ? html`<dt>Hidden</dt><dd>${day(hiddenAt)}</dd>\n` : ""}`;
         title: TITLE,
         ...status,
         body: () => html`${notice}<h1>This note cannot be shown now</h1>
-<p>So it cannot be brought back here. Tell the person who runs Witan.</p>
+<p>So it cannot be brought back here. Tell the person who runs Witan. You can still delete it for good.</p>
+<p>The person who runs Witan may be able to repair it from a backup. Once you delete it, nobody can.</p>
 <dl class="facts">
 ${days}</dl>
+${DELETE_LINK(id)}
 ${DATES_LINE}`,
       };
     }
@@ -240,6 +250,7 @@ ${read}
 </div>
 </section>
 </div>
+${DELETE_LINK(id)}
 ${DATES_LINE}`,
     };
   }
@@ -288,6 +299,62 @@ ${DATES_LINE}`,
         if (out.why === "not_fresh") return toStepup();
         // `damaged` and `stale`: what its page shows now.
         return show(req, reply, id, out.why === "changed" ? CHANGED : html``);
+      },
+    });
+  });
+
+  // ---- Delete for good -----------------------------------------------------------------------------------------------------------------------------
+
+  /** The question. It shows nothing that the page of the note did not, and no word of a note that does not open. */
+  async function deleteView(r: HiddenRequest, id: string): Promise<HiddenView | null> {
+    const { ctx } = r;
+    const permit = await checkWithheldForPage(ctx, id);
+    if (!permit) return noLongerHidden(ctx, id);
+    const opened = await openHidden(r, [permit]);
+    const body = opened.bodies.get(id);
+    const ref = (await ctx.versionRefs([id]))[0];
+    if (!ref || (!body && !opened.broken.has(id))) return null;
+    if (body) await commitPageReads(ctx, [ref], "content");
+    const s = new Shown();
+    const title = body ? titleHtml(s.text, body.title) : null;
+    return {
+      title: "Delete a hidden note",
+      body: (csrf) => html`${markerNote(s.markers)}<h1>Delete this note?</h1>
+${title ? html`<dl class="facts"><dt>The note</dt><dd class="doomed">${title}</dd></dl>\n` : ""}<p>Nobody can read it or bring it back after this. Notes built on it do not change. Private notes that people wrote with the help of it stay with their writers. It cannot be undone.</p>
+<p>${backupsLine(deps.cfg.erasureBoundDays)}</p>
+<div class="decision">
+<form method="post" action="${hiddenDeletePath(id)}">
+<input type="hidden" name="csrf" value="${csrf}">
+<button type="submit" class="danger">Delete for good</button>
+</form>
+<a class="cancel" href="${hiddenPath(id)}">Leave it hidden</a>
+</div>`,
+    };
+  }
+
+  humanRoute(app, { method: "GET", path: "/hidden/:id/delete", session: "page" }, async (req, reply) => {
+    if (isPreload(req) || isBackground(req)) return notOpenedPage(reply);
+    const id = (req.params as { id: string }).id;
+    return pages.show(req, reply, async (r) => (isVersionId(id) ? deleteView(r, id) : null));
+  });
+
+  humanRoute(app, { method: "POST", path: "/hidden/:id/delete", session: "page" }, async (req, reply) => {
+    const id = (req.params as { id: string }).id;
+    const gone = async (): Promise<FastifyReply> => (isVersionId(id) ? show(req, reply, id, html``) : notFoundPage(reply));
+    return pages.act(req, reply, {
+      find: async (r) => ((await find(r, id)) ? r.ctx : null),
+      missing: gone,
+      code: { back: hiddenPath(id), what: "Deleting a hidden note" },
+      failed: FAILED,
+      act: async (caller, session, toStepup) => {
+        if (!tools.transition) throw new Error("this server has no transitions");
+        const out = await eraseWithheldVersion(
+          { keys: tools.keys, ring: tools.ring, transition: tools.transition, directory: tools.context.directory, clock, audit: deps.audit, ...(deps.log ? { log: deps.log } : {}) },
+          { versionId: id, session, caller },
+        );
+        if (out.kind === "refused") return out.why === "not_fresh" ? toStepup() : gone();
+        const rest = out.finished ? "" : html`<p>Witan is still clearing the last of it and keeps trying by itself. You do not have to do anything.</p>`;
+        return resultPage(reply, "Note deleted", "The note is deleted", html`<p>Nobody can read it or bring it back.</p>${rest}`, LIST);
       },
     });
   });

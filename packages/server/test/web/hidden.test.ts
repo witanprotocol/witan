@@ -233,6 +233,117 @@ describe("the pages for hidden notes", () => {
     });
   });
 
+  describe("delete for good", () => {
+    const erased = async () => (await pool().query<{ refs: string[][] }>("select refs from audit_records where action = 'version.delete' order by seq")).rows;
+    beforeEach(async () => void (await pool().query("truncate actions_in_progress")));
+    /** As the keyring holds it: the wraps of the data key of a note. */
+    const wraps = async (dek: string) => (await a.e.kr.query("select 1 from item_data_keys where dek_id = $1", [dek])).rowCount;
+    const keyOf = async (id: string) => (await pool().query<{ dek_id: string }>("select dek_id from item_versions where id = $1", [id])).rows[0]?.dek_id as string;
+    const question = async (b: Browser, id: string) => {
+      const link = /href="(\/hidden\/[^"]+\/delete)">Delete for good</.exec((await read(b, `/hidden/${id}`)).body)?.[1] as string;
+      return read(b, link);
+    };
+
+    it("asks first; then the note and its key are gone, a request for it ends, and what was built on it does not change", async () => {
+      const h = await asksFinance({ title: "Company <b>" });
+      await ask(h);
+      const back = await note("Brought back", { scope: org(), on: [h] });
+      await event(back, "restore");
+      const b = await a.browserFor(a.admin);
+      await pool().query("delete from readlog.entries");
+      const q = await question(b, h);
+      expect([q.status, title(q.body)]).toEqual([200, "Delete a hidden note"]);
+      expect(textOf(q.body)).toMatch(/^\s*Delete this note\?\s+The noteCompany &#60;b&#62;\s+Nobody can read it or bring it back after this\. Notes built on it do not change\. Private notes that people wrote with the help of it stay with their writers\. It cannot be undone\.\s+Backups made before now can still hold an encrypted copy, and the key to it for up to 30 days\./);
+      expect(q.body).not.toContain("Words of");
+      expect(await logged(a.admin)).toContain(`${h} ${org()} read`);
+      const key = await keyOf(h);
+      expect([await status(h), await wraps(key)]).toEqual(["withheld", 1]);
+      const done = await post(b, q.body, `/hidden/${h}/delete`);
+      expect([done.statusCode, title(done.body)]).toEqual([200, "Note deleted"]);
+      expect([await status(h), await status(back), await wraps(key)]).toEqual(["erased", "published", 0]);
+      expect((await pool().query("select 1 from restore_requests")).rowCount).toBe(0);
+      expect((await erased()).at(-1)).toEqual({ refs: [["scope", org(), ""], ["version", h, "deleted"]] });
+      // Pressed again, and opened again: a steward of its place is told that it is gone.
+      for (const r of [await post(b, q.body, `/hidden/${h}/delete`), await b.req("GET", `/hidden/${h}/delete`)]) expect([r.statusCode, textOf(r.body)]).toEqual([404, expect.stringContaining("It is back, or it was deleted.")]);
+    });
+
+    it("everybody else gets the page of a random reference, before a code is asked; an older second factor goes to the code page", async () => {
+      const h = await hidden("First");
+      const shared = await note("Shared");
+      for (const person of [w().alice, a.erin, a.hana, a.admin, w().carol]) {
+        const b = await a.browserFor(person, { fresh: false });
+        await b.req("GET", "/account/factors");
+        const none = await read(b, noId());
+        for (const id of person === w().carol ? [shared] : [h, shared]) {
+          expect(await read(b, `/hidden/${id}/delete`), person).toEqual(none);
+          expect((await b.req("POST", `/hidden/${id}/delete`, {})).body, person).toBe(none.body);
+        }
+      }
+      const b = await a.browserFor(w().carol, { fresh: false });
+      const r = await post(b, (await question(b, h)).body, `/hidden/${h}/delete`);
+      expect([r.statusCode, r.headers["location"]]).toEqual([303, `/stepup?return_to=${encodeURIComponent(`/hidden/${h}`)}`]);
+      expect([await status(h), await status(shared)]).toEqual(["withheld", "published"]);
+    });
+
+    it("a note whose content does not open can be deleted, and its page says that nobody can repair it after that (TC-CRYPT-047 (c))", async () => {
+      const [h, other] = [await hidden("Broken"), await note("Other")];
+      const key = await keyOf(h);
+      await damage(h);
+      const b = await carol();
+      expect(textOf((await read(b, `/hidden/${h}`)).body)).toMatch(/You can still delete it for good\.\s+The person who runs Witan may be able to repair it from a backup\. Once you delete it, nobody can\.[\s\S]+Delete this note/);
+      const q = await question(b, h);
+      expect(q.body).not.toMatch(/Broken|The note</);
+      expect(title((await post(b, q.body, `/hidden/${h}/delete`)).body)).toBe("Note deleted");
+      expect([await status(h), await wraps(key), await wraps(await keyOf(other))]).toEqual(["erased", 0, 1]);
+    });
+
+    it("the key ID of another note, put there after the question or before the last check: nothing is deleted, and the other note still opens (TC-CRYPT-047 (a))", async () => {
+      const b = await carol();
+      for (const late of [false, true]) {
+        const [h, other] = [await hidden("First"), await hidden("Other")];
+        const keys = [await keyOf(h), await keyOf(other)] as const;
+        const q = await question(b, h);
+        const before = (await erased()).length;
+        let back: () => Promise<void> = async () => undefined;
+        const transition = a.tools.transition as unknown as { pool: { connect: () => Promise<unknown> } };
+        const connect = transition.pool.connect;
+        // `late`: the checks of the form have passed, and the change is about to lock the row.
+        if (late) transition.pool.connect = async function (this: unknown, ...x: unknown[]) {
+          transition.pool.connect = connect;
+          back = await swapKey(h, other);
+          return (connect as (...y: unknown[]) => Promise<unknown>).apply(transition.pool, x);
+        } as typeof connect;
+        else back = await swapKey(h, other);
+        let r;
+        try {
+          r = await post(b, q.body, `/hidden/${h}/delete`);
+        } finally {
+          transition.pool.connect = connect;
+        }
+        expect(r.body, String(late)).toBe((await read(b, noId())).body);
+        expect([await status(h), await wraps(keys[0]), await wraps(keys[1]), (await erased()).length], String(late)).toEqual(["withheld", 1, 1, before]);
+        await back();
+        expect((await read(b, `/hidden/${other}`)).body).toContain("Words of Other");
+      }
+    });
+
+    it("while the keys cannot be read nothing is deleted", async () => {
+      const h = await hidden("First");
+      const b = await carol();
+      const q = await question(b, h);
+      const ring = a.tools.ring as unknown as { getDataKeys: unknown };
+      const getDataKeys = ring.getDataKeys;
+      ring.getDataKeys = async () => Promise.reject(new Error("no keyring"));
+      try {
+        const r = await post(b, q.body, `/hidden/${h}/delete`);
+        expect([r.statusCode, textOf(r.body)]).toEqual([503, expect.stringContaining("Open the note again. If it is still hidden, you can try once more.")]);
+      } finally {
+        ring.getDataKeys = getDataKeys;
+      }
+      expect(await status(h)).toBe("withheld");
+    });
+  });
+
   describe("a request", () => {
     it("is offered without a title; its page shows the note, and both answers get the same page", async () => {
       const source = await hidden("Finance source");
