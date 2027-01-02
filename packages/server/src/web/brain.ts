@@ -5,13 +5,14 @@
 import type { FastifyInstance } from "fastify";
 import { isOrgAdmin } from "../directory/admin.js";
 import { offeredTo } from "../items/declass.js";
+import { offeredRestores } from "../items/restore.js";
 import { registerLists } from "./brain-lists.js";
 import { registerLinks } from "./brain-links.js";
 import { registerNote } from "./brain-note.js";
 import { registerSearch } from "./brain-search.js";
 import { BrainPages, nameOf, partRow, placePath, placesOf, readersOf, searchForm, searchStopped, type BrainDeps } from "./brain-page.js";
 import { html } from "./html.js";
-import { FROM_QUEUE_LINK } from "./opened-by.js";
+import { FROM_HIDDEN_LINK, FROM_QUEUE_LINK } from "./opened-by.js";
 
 export function registerBrain(app: FastifyInstance, deps: BrainDeps): void {
   const pages = new BrainPages(deps);
@@ -39,17 +40,17 @@ export function registerBrain(app: FastifyInstance, deps: BrainDeps): void {
         [ctx.stewardScopes],
       )
     ).rows[0]?.n;
-    const waiting = (ready ?? 0) + (await offeredTo(ctx.client, session.handle)).length;
+    const waiting = (ready ?? 0) + (await offeredTo(ctx.client, session.handle)).length + (await offeredRestores(ctx.client)).length;
     const why = [mine && mine.pending > 0 ? `${mine.pending} waiting for approval` : null, mine && mine.returned > 0 ? `${mine.returned} returned to you` : null].filter((x) => x !== null);
     const approves = ctx.stewardScopes.length > 0 || waiting > 0;
-    // Another site's link to the queue ends here (REQ-WRT-029 item 7). The line says why, and nothing about what waits.
-    const fromQueueLink = approves && (req.query as Record<string, unknown>)["from"] === FROM_QUEUE_LINK;
+    // Another site's link to the queue or to the list of hidden notes ends here (REQ-WRT-029 item 7). The line says why, and nothing about what waits.
+    const from = approves ? (req.query as Record<string, unknown>)["from"] : undefined;
     const empty = waiting === 0 && rows.length === 0;
     const admin = empty && (await isOrgAdmin(ctx.client, session.handle));
     return {
       title: "Brain",
       body: (csrf) => html`<h1>Brain</h1>
-${fromQueueLink ? html`<p class="notice" role="note">The approval queue does not open from a link on another site. <a href="/approvals">Open the approval queue</a></p>\n` : ""}<p class="lede">Notes that you and your colleagues saved with your AI apps. You see only the notes you may read.</p>
+${from === FROM_HIDDEN_LINK ? html`<p class="notice" role="note">The list of hidden notes does not open from a link on another site. <a href="/hidden">Open the list of hidden notes</a></p>\n` : ""}${from === FROM_QUEUE_LINK ? html`<p class="notice" role="note">The approval queue does not open from a link on another site. <a href="/approvals">Open the approval queue</a></p>\n` : ""}<p class="lede">Notes that you and your colleagues saved with your AI apps. You see only the notes you may read.</p>
 ${searchStopped(req) ? html`<p role="status">You were signed out before your search ran. Please search again.</p>\n` : ""}${searchForm(csrf)}
 ${empty ? html`<div class="start"><p><strong>No notes for you to read yet.</strong> Notes are written by the AI apps that people connect to Witan. ${admin ? html`You decide which apps may do what under <a href="/admin">Administration</a>.` : html`Ask your admin how to connect yours. Then tell it, for example: "Save this in Witan".`}</p></div>\n` : ""}<ul class="parts" role="list">
 ${approves ? html`${partRow("/approvals", html`Waiting for you`, waiting, html`Requests that need your decision`, waiting > 0, "request")}\n` : ""}${partRow("/brain/mine", html`Mine`, mine?.n ?? 0, html`Notes you wrote that are not shared${why.length > 0 ? `: ${why.join(", ")}` : ""}`)}

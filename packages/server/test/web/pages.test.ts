@@ -319,7 +319,8 @@ describe("human pages", () => {
     // Every file that sends a page registers it through humanRoute, never app.get or app.post.
     for (const f of files.filter((f) => /sendHtml\(/.test(readFileSync(f, "utf8")) && !f.endsWith("web/layout.ts"))) {
       const src = readFileSync(f, "utf8");
-      expect(src, f).toContain("humanRoute(");
+      // `hidden-page.ts` has no route of its own: two modules that do send their pages through it.
+      if (!f.endsWith("web/hidden-page.ts")) expect(src, f).toContain("humanRoute(");
       expect(src, f).not.toMatch(/\bapp\.(get|post)\(/);
     }
   });

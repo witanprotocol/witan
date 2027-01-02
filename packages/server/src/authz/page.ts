@@ -18,7 +18,7 @@ import { ReadAudit, type Displayed, type ShownVersions } from "../items/read-aud
 import { record, recordedScope, type ReadEntry } from "../items/read-log.js";
 import type { PersonHandle } from "../directory/types.js";
 import { privateScopeOf, applyRlsSettings, endRequest, showWithheld, ContextRejected, ContextUnavailable, failureClass, type ContextDeps } from "./context.js";
-import { createPdp, type PageActionName, type Pdp } from "./pdp.js";
+import { createPdp, type ListRecords, type PageActionName, type Pdp } from "./pdp.js";
 import { guarded, requestContextOf, searchAll, strictDecisions, type PepContext, type ScopeInfo } from "./pep.js";
 import { issuePagePermit, type PagePermit, type VersionRef } from "./permit.js";
 
@@ -185,6 +185,14 @@ export async function checkWithheldForPage(c: PageCtx, versionId: string): Promi
   return issuePagePermit(v, { personHandle: c.person, purpose: "withheld" });
 }
 
+/** The same for the rows of the list of hidden versions. The decision point reads each record it needs once for the list (`records`). The transaction sees those rows from now on, and not the ones of an earlier call. */
+export async function checkWithheldForList(c: PageCtx, vs: readonly VersionRef[], records: ListRecords): Promise<PagePermit[]> {
+  const allowed: VersionRef[] = [];
+  for (const v of vs) if (await userMay(c, v, "withheld_manage", undefined, records)) allowed.push(v);
+  await showWithheld(c.client, allowed.map((v) => v.id));
+  return allowed.map((v) => issuePagePermit(v, { personHandle: c.person, purpose: "withheld" }));
+}
+
 /**
  * May this person answer this question of a request to bring back a hidden version (REQ-SEC-053)? `stillAsked` is the check of this moment (`items/restore.ts`), which needs the
  * hidden row: the transaction sees it from the decision on, and no longer when that check says no. Null for every reason, a question that does not exist included.
@@ -222,14 +230,14 @@ async function userMayRead(c: PageCtx, v: VersionRef, purpose: PagePermit["purpo
 }
 
 /** The user evaluation of one action on one version: a failure of the decision point is a deny. */
-export async function userMay(c: PepContext, v: VersionRef, action: "read" | "delete" | "withheld_manage" | "restore_answer", recordedScopeId?: string): Promise<boolean> {
+export async function userMay(c: PepContext, v: VersionRef, action: "read" | "delete" | "withheld_manage" | "restore_answer", recordedScopeId?: string, records?: ListRecords): Promise<boolean> {
   const context = requestContextOf(c);
   try {
     const resp = await guarded(c, () =>
       c.pdp.evaluations({
         evaluations: [{ subject: { type: "user", id: c.person }, action: { name: action }, resource: { type: "item", id: v.id, properties: { scope: v.scopeId, status: v.status, writer: v.writerHandle, ...(recordedScopeId !== undefined ? { recorded_scope: recordedScopeId } : {}) } }, context }],
         options: { evaluations_semantic: "deny_on_first_deny" },
-      }),
+      }, records),
     );
     return strictDecisions(resp, 1)?.[0] === true;
   } catch {
@@ -248,9 +256,13 @@ export async function userMay(c: PepContext, v: VersionRef, action: "read" | "de
  * `as` is what the page shows of the versions, for the read audit record that the commit writes (REQ-CRYPT-073) and for the read log, which records a version
  * shown by its title alone as `listed` (REQ-SEC-084): one word for all, or a function that says it for each when a page shows the text of one and the title of
  * another.
+ *
+ * `restore` is the hidden version of a page on which a steward of a source's place answers whether it may come back. For anybody but its writer it is recorded like such a
+ * proposal, under its own scope (REQ-SEC-070 item 5).
  */
-export async function commitPageReads(c: PageCtx, versions: readonly VersionRef[], as: Displayed | ((v: VersionRef) => Displayed)): Promise<void> {
+export async function commitPageReads(c: PageCtx, versions: readonly VersionRef[], as: Displayed | ((v: VersionRef) => Displayed), restore?: VersionRef): Promise<void> {
   const requests: ReadEntry[] = [];
+  if (restore && restore.writerHandle !== c.person) requests.push({ versionId: restore.id, recordedScopeId: restore.scopeId, kind: "request" }, ...(await requestSources(c, restore.id, restore.scopeId)));
   for (const v of await notReady(c, versions.filter((x) => x.status === "pending" && x.writerHandle !== c.person))) {
     requests.push({ versionId: v.id, recordedScopeId: recordedScope(v, c.person), kind: "request" }, ...(await requestSources(c, v.id)));
   }
@@ -274,6 +286,10 @@ export async function commitBrainReads(c: PageCtx, shown: { content?: readonly V
   await c.commit(new Map([...titles.map((v) => [v.id, "title"] as const), ...content.map((v) => [v.id, "content"] as const)]));
 }
 
+const uniquePairs = (rows: ReadonlyArray<{ versionId: string; recordedScopeId: string }>): Array<{ versionId: string; recordedScopeId: string }> => [
+  ...new Map(rows.map(({ versionId, recordedScopeId }) => [`${versionId} ${recordedScopeId}`, { versionId, recordedScopeId }])).values(),
+];
+
 /** The proposals among these that are not ready for the stewards of their target: a declassification is still open. One definition (migration 0041). */
 async function notReady(c: PageCtx, proposals: readonly VersionRef[]): Promise<VersionRef[]> {
   if (proposals.length === 0) return [];
@@ -290,13 +306,16 @@ async function notReady(c: PageCtx, proposals: readonly VersionRef[]): Promise<V
  * proposal's snapshot recorded; none recorded with a private scope. For each listed scope of the proposal, the proposal itself as `listed` under that scope
  * (REQ-SEC-070 item 5). A proposal that waits for a declassification has a source or a listed scope: neither is a failure, and the page is not sent. It runs
  * before the commit, while the page's connection can still read the proposal.
+ *
+ * For a hidden version that may come back to `place` the walk leaves out the direct sources that nobody is asked for, and these are added.
  */
-async function requestSources(c: PageCtx, versionId: string): Promise<ReadEntry[]> {
+async function requestSources(c: PageCtx, versionId: string, place?: string): Promise<ReadEntry[]> {
   const rows = await storedSnapshot(c.client, versionId);
   const listed = await storedListedScopes(c.client, versionId);
   if (rows.length === 0 && listed.length === 0) throw new Error("a proposal with an open declassification has no recorded source");
   const removed = await removedAmong(c.client, rows.map((r) => r.versionId));
-  const reached = removedSourceWalk(rows, await sourceFacts(c.client, rows));
+  const walked = place === undefined ? removedSourceWalk(rows, await sourceFacts(c.client, rows)) : removedSourceWalk(rows, await sourceFacts(c.client, [...rows, { versionId, recordedScopeId: place }]), versionId);
+  const reached = place === undefined ? walked : uniquePairs([...rows.filter((r) => r.kind !== "chain"), ...walked]);
   const scopes = await c.scopeInfo([...new Set(reached.map((r) => r.recordedScopeId))]);
   return [
     ...reached.filter((r) => scopes.get(r.recordedScopeId)?.kind !== "private").map((r): ReadEntry => ({ ...r, kind: "request", removed: removed.has(r.versionId) })),

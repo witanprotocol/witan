@@ -272,6 +272,53 @@ $$;
 revoke all on function witan_restore_refuse(uuid) from public;
 grant execute on function witan_restore_refuse(uuid) to witan_app;
 
+-- The pages (REQ-SEC-082). When a version was hidden, as its history has it.
+create function witan_hidden_at(vid text) returns timestamptz language sql stable security definer set search_path = pg_catalog, pg_temp as $$
+  select e.at from public.version_events e where e.version_id = vid and e.event = 'withhold' order by e.id desc limit 1
+$$;
+revoke all on function witan_hidden_at(text) from public;
+
+-- The next hidden versions of the places that the caller stewards and is a member of, the one that was written first at the top: after the one named, or before it when `back`.
+create function witan_withheld_list(back boolean, from_at timestamptz, from_id text, n int)
+  returns table (id text, scope_id text, status text, writer_handle text, created_at timestamptz, t text, hidden_at timestamptz)
+  language sql stable security definer set search_path = pg_catalog, pg_temp as $$
+  select v.id, v.scope_id, v.status, v.writer_handle, v.created_at, to_char(v.created_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US'), public.witan_hidden_at(v.id)
+    from public.item_versions v
+   where v.status = 'withheld' and v.scope_kind <> 'private'
+     and v.scope_id in (select s.id from unnest(string_to_array(current_setting('witan.steward_scopes', true), ',')) s(id)
+                         where exists (select 1 from public.witan_place_stewards(s.id) q where q.handle = current_setting('witan.person', true)))
+     and (from_id is null or case when back then (v.created_at, v.id) < (from_at, from_id) else (v.created_at, v.id) > (from_at, from_id) end)
+   order by case when back then v.created_at end desc, case when back then v.id end desc, v.created_at, v.id limit n
+$$;
+revoke all on function witan_withheld_list(boolean, timestamptz, text, int) from public;
+grant execute on function witan_withheld_list(boolean, timestamptz, text, int) to witan_app;
+
+-- The days on the page of one hidden version: when it was hidden, and when somebody last asked for it, whatever became of that.
+create function witan_withheld_days(vid text) returns table (hidden_at timestamptz, asked_at timestamptz) language sql stable security definer set search_path = pg_catalog, pg_temp as $$
+  select public.witan_hidden_at(vid), (select r.asked_at from public.restore_requests r where r.version_id = vid) where public.witan_stewards_shared(vid, array['withheld'])
+$$;
+revoke all on function witan_withheld_days(text) from public;
+grant execute on function witan_withheld_days(text) to witan_app;
+
+-- Whether this version was hidden once and is not any more, for a steward and member of its scope: back, or deleted.
+create function witan_no_longer_withheld(vid text) returns boolean language sql stable security definer set search_path = pg_catalog, pg_temp as $$
+  select public.witan_stewards_shared(vid, array['published', 'superseded', 'erased']) and public.witan_hidden_at(vid) is not null
+     and exists (select 1 from public.item_versions v cross join lateral public.witan_place_stewards(v.scope_id) q where v.id = vid and q.handle = current_setting('witan.person', true))
+$$;
+revoke all on function witan_no_longer_withheld(text) from public;
+grant execute on function witan_no_longer_withheld(text) to witan_app;
+
+-- The questions that the caller may answer now: the place of a source that they answer for, and the place that the version would come back to. Nothing of the version.
+create function witan_restore_offered() returns table (id uuid, source_place text, place text) language sql stable security definer set search_path = pg_catalog, pg_temp as $$
+  select c.id, c.scope_id, v.scope_id from public.restore_requests r
+    join public.restore_confirmations c on c.version_id = r.version_id and c.confirmed_by is null and c.scope_id = any (string_to_array(current_setting('witan.steward_scopes', true), ','))
+    join public.item_versions v on v.id = r.version_id
+   where r.open and current_setting('witan.person', true) in (select h from public.witan_restore_may_answer(r.version_id, c.scope_id) h)
+   order by c.id
+$$;
+revoke all on function witan_restore_offered() from public;
+grant execute on function witan_restore_offered() to witan_app;
+
 -- A request is for a version that is hidden: whatever changes that ends it.
 create function restore_requests_end() returns trigger language plpgsql security definer set search_path = pg_catalog, pg_temp as $$
 begin
@@ -314,6 +361,11 @@ drop trigger scope_stewards_end_restore_requests on scope_stewards;
 drop function restore_requests_lost();
 drop trigger item_versions_end_restore_requests on item_versions;
 drop function restore_requests_end();
+drop function witan_restore_offered();
+drop function witan_no_longer_withheld(text);
+drop function witan_withheld_days(text);
+drop function witan_withheld_list(boolean, timestamptz, text, int);
+drop function witan_hidden_at(text);
 drop function witan_restore_refuse(uuid);
 drop function witan_restore_agree(uuid, timestamptz, text[], text[], text[]);
 drop function witan_restore_answer_lock(uuid);

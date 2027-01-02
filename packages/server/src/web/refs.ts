@@ -12,6 +12,8 @@ export const isVersionId = (v: unknown): v is string => typeof v === "string" &&
 export const isProposalRef = (v: unknown): v is string => typeof v === "string" && PROPOSAL_REF.test(v);
 /** The request's own random ID, the reference of a declassification page (a version or proposal ID is on no declassification URL or form field). */
 export const isRequirementRef = isProposalRef;
+/** The random ID of a question whether a hidden note may come back. */
+export const isQuestionRef = isProposalRef;
 
 /** The reference of a delete link. It is a secret of the person who asked for it: the server keeps its hash alone (REQ-WRT-027). */
 export const isDeleteRef = (v: unknown): v is string => typeof v === "string" && DELETE_REF.test(v);
@@ -31,3 +33,10 @@ export const notePath = (versionId: string): string => `/brain/notes/${versionId
 
 /** The URL of one declassification request: the request's own random ID. */
 export const declassPath = (requirementId: string): string => `/declassifications/${requirementId}`;
+
+/** The URL of one hidden note, for the stewards of its place, and of the question whether to delete it for good. */
+export const hiddenPath = (versionId: string): string => `/hidden/${versionId}`;
+export const hiddenDeletePath = (versionId: string): string => `${hiddenPath(versionId)}/delete`;
+
+/** The URL of one request to bring back a hidden note: a random ID. The version ID is on no such URL or form field. */
+export const restoreRequestPath = (questionId: string): string => `/restore-requests/${questionId}`;

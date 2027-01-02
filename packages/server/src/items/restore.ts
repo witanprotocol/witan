@@ -80,6 +80,25 @@ export async function restoreOutcome(db: Db, versionId: string): Promise<Restore
   return (await db.query<{ o: RestoreOutcome | null }>("select witan_restore_outcome($1) as o", [versionId])).rows[0]?.o ?? null;
 }
 
+/** The days that the page of one hidden version shows to its steward. `askedAt`: somebody last asked for it back, whatever became of that. */
+export async function withheldDays(db: Db, versionId: string): Promise<{ hiddenAt: Date | null; askedAt: Date | null }> {
+  const r = (await db.query<{ hidden_at: Date | null; asked_at: Date | null }>("select hidden_at, asked_at from witan_withheld_days($1)", [versionId])).rows[0];
+  return { hiddenAt: r?.hidden_at ?? null, askedAt: r?.asked_at ?? null };
+}
+
+/** A question that the person of the connection may answer, without anything of the hidden version: for `place`, built on content of `sourcePlace`. */
+export interface OfferedRestore {
+  id: string;
+  sourcePlace: string;
+  place: string;
+}
+
+/** In the order of their random IDs. Read live every time. */
+export async function offeredRestores(db: Db): Promise<OfferedRestore[]> {
+  const { rows } = await db.query<{ id: string; source_place: string; place: string }>("select id, source_place, place from witan_restore_offered()");
+  return rows.map((r) => ({ id: r.id, sourcePlace: r.source_place, place: r.place }));
+}
+
 /** `keys` and `ring` are only handed to the transition. */
 export interface RestoreDeps extends Pick<TransitionDeps, "keys" | "ring"> {
   context: ContextDeps;

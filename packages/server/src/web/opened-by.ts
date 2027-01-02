@@ -19,11 +19,13 @@ export const HOME = "/brain";
 
 /** The fixed `?from=` key of Home reached from another site's link to the queue: the page then says why it opened. */
 export const FROM_QUEUE_LINK = "queue-link";
+/** The same for a link to the list of hidden notes. */
+export const FROM_HIDDEN_LINK = "hidden-link";
 
 /** A browser that does not say where a request came from: it cannot open the approval queue or a list of notes at all, and is told so instead of being sent in a circle. */
 export const saysNoSite = (req: FastifyRequest): boolean => req.headers["sec-fetch-site"] === undefined;
 
-/** Whether this path (with its query) is the address of a list: the approval queue, or a Brain page that is neither Home nor one note. */
+/** Whether this path (with its query) is the address of a list: the approval queue, the list of hidden notes, or a Brain page that is neither Home nor one note. */
 export function isListAddress(path: string): boolean {
   let p: string;
   try {
@@ -31,5 +33,5 @@ export function isListAddress(path: string): boolean {
   } catch {
     return true;
   }
-  return p === "/approvals" || (p.startsWith("/brain/") && !/^\/brain\/notes\/[^/]+$/.test(p));
+  return p === "/approvals" || p === "/hidden" || (p.startsWith("/brain/") && !/^\/brain\/notes\/[^/]+$/.test(p));
 }

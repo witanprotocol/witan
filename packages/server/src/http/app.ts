@@ -38,6 +38,8 @@ import { registerApprovals } from "../web/approval.js";
 import { registerBrain } from "../web/brain.js";
 import { registerDeclassifications } from "../web/declassify.js";
 import { registerDeletePage } from "../web/delete.js";
+import { registerHidden } from "../web/hidden.js";
+import { registerRestoreRequests } from "../web/restore-requests.js";
 import { isPrivilegedAccount } from "../accounts/hold.js";
 import { isOrgAdmin } from "../directory/admin.js";
 import { listAccounts } from "../directory/list.js";
@@ -229,6 +231,8 @@ export function buildApp(deps: AppDeps): FastifyInstance {
       if (throttle && deps.accounts && deps.tools && deps.audit) registerBrain(scope, { sessions, clock, tools: deps.tools, publicBaseUrl: cfg.publicBaseUrl, ...(deps.log ? { log: deps.log } : {}) });
       if (throttle && deps.accounts && deps.tools && deps.audit) registerDeclassifications(scope, { cfg, sessions, accounts: deps.accounts, guard: throttle.guard, clock, tools: deps.tools, audit: deps.audit, ...(deps.log ? { log: deps.log } : {}) });
       if (throttle && deps.accounts && deps.tools && deps.audit) registerDeletePage(scope, { cfg, sessions, accounts: deps.accounts, guard: throttle.guard, clock, tools: deps.tools, audit: deps.audit, ...(deps.log ? { log: deps.log } : {}) });
+      if (throttle && deps.accounts && deps.tools && deps.audit) registerHidden(scope, { cfg, sessions, accounts: deps.accounts, guard: throttle.guard, clock, tools: deps.tools, audit: deps.audit, ...(deps.log ? { log: deps.log } : {}) });
+      if (throttle && deps.accounts && deps.tools && deps.audit) registerRestoreRequests(scope, { cfg, sessions, accounts: deps.accounts, guard: throttle.guard, clock, tools: deps.tools, audit: deps.audit, ...(deps.log ? { log: deps.log } : {}) });
       if (throttle && deps.accounts) registerStepup(scope, { cfg, sessions, guard: throttle.guard, accounts: deps.accounts, clock });
       const enrol = deps.accounts && deps.audit ? { store: deps.accounts, sessions, audit: deps.audit, clock, ...(deps.firstBindingHoldMs !== undefined ? { firstBindingHoldMs: deps.firstBindingHoldMs } : {}), ...(deps.keys ? { orgName: () => readOrgName(deps.keys as KeyService, pool) } : {}) } : undefined;
       if (throttle && deps.accounts) {

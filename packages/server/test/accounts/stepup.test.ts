@@ -78,6 +78,8 @@ describe("step-up and freshness", () => {
     ["/account/password", undefined, "/account/password?stepped=1"],
     ["/account/factors", undefined, "/account/factors?stepped=1"],
     ["/declassifications/d1", undefined, "/declassifications/d1?stepped=1"],
+    ["/hidden/iv_1", undefined, "/hidden/iv_1?stepped=1"],
+    ["/restore-requests/r1", undefined, "/restore-requests/r1?stepped=1"],
   ])("a TOTP step-up with return_to %s (draft %s) returns to %s", async (returnTo, draft, location) => {
     const { secret, b } = await factored("ret");
     w.clock.advance(11 * 60);
