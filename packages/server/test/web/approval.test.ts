@@ -5,7 +5,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { PersonHandle } from "../../src/directory/types.js";
 import type { Browser } from "../helpers/factors.js";
-import { formFields, startApprovalEnv, type ApprovalEnv } from "../helpers/approval.js";
+import { formFields, overtakeReads, startApprovalEnv, type ApprovalEnv } from "../helpers/approval.js";
 import { createTestAccount } from "../helpers/accounts.js";
 import { CSRF_COOKIE } from "../../src/web/signin.js";
 
@@ -523,6 +523,97 @@ describe("the approval page", () => {
       // The refusal is a bare page: no band, no skip link.
       expect([...bodies][0]).not.toContain("<header");
       expect([...bodies][0]).not.toContain('class="skip"');
+    });
+
+    it("as many pages at once as the server has connections, of any kind, are all answered: no page waits for a second connection while it holds one", async () => {
+      const id = await a.proposal();
+      const asked = await a.proposal({ target: a.e.w.scopes.org, kind: "org", requires: [a.e.w.scopes.fin] });
+      const requirement = (await pool().query<{ id: string }>("select id from declassifications where proposal_version_id = $1", [asked])).rows[0]?.id ?? "";
+      const base = await a.e.put({ scope: a.e.w.scopes.fin, kind: "group", writer: a.e.w.alice, title: "Base", content: "x" });
+      await a.e.source(asked, base, "declared", a.e.w.scopes.fin);
+      await a.e.cite(await a.e.put({ scope: a.e.w.scopes.fin, kind: "group", writer: a.e.w.alice, title: "User", content: "x" }), [base]);
+      const size = a.e.k.db.app.options.max ?? 10;
+      const { context } = a.tools;
+      try {
+        for (const url of ["/approvals", `/approvals/${id}`, "/declassifications", `/declassifications/${requirement}`, "/brain", `/brain/scopes/${a.e.w.scopes.fin}`, `/brain/notes/${base}`, `/brain/notes/${base}/used`, `/brain/notes/${id}`]) {
+          // Every page that has its connection waits here until the pool has none left.
+          let holding = 0;
+          let full!: () => void;
+          const all = new Promise<void>((r) => (full = r));
+          context.wrapPdp = (pdp) => ({
+            ...pdp,
+            health: async () => {
+              if (++holding === size) full();
+              await all;
+              return pdp.health();
+            },
+          });
+          const answers = await Promise.all(Array.from({ length: size + 2 }, () => carol.req("GET", url, undefined, { "sec-fetch-site": "same-origin" })));
+          // The address of a waiting note leads its approver to the request, with a page request of its own.
+          expect(answers.map((r) => r.statusCode), url).toEqual(answers.map(() => (url === `/brain/notes/${id}` ? 303 : 200)));
+        }
+      } finally {
+        delete context.wrapPdp;
+      }
+    });
+
+    it("a page that a change of its note overtakes is tried once more, on what is there then: nothing of the first try is shown or recorded", async () => {
+      const own = { "sec-fetch-site": "same-origin" };
+      const other = await a.browserFor(a.e.w.carol);
+      const kept = await a.proposal({ title: "Stays" });
+      const overtakenBy = async (url: string, change: () => Promise<unknown>, { times = 1, tries = 2 } = {}) => {
+        await pool().query("delete from readlog.entries");
+        const o = overtakeReads(change, times);
+        const res = await carol.req("GET", url, undefined, own);
+        o.restore();
+        expect(o.tries(), url).toBe(tries);
+        return res;
+      };
+      const reject = async (id: string) => {
+        const page = await other.req("GET", `/approvals/${id}`);
+        expect((await other.req("POST", `/approvals/${id}/reject`, formFields(page.body, `/approvals/${id}/reject`))).statusCode).toBe(303);
+        await pool().query("delete from readlog.entries");
+      };
+      const one = await a.proposal({ title: "Goes one" });
+      const gone = await overtakenBy(`/approvals/${one}`, () => reject(one), { tries: 1 }); // the second try has nothing to record
+      expect([gone.statusCode, gone.body]).toEqual([404, (await carol.req("GET", "/approvals/iv_00000000000000000000000000")).body]);
+      expect(await logged(a.e.w.carol, one)).toEqual([]);
+
+      const two = await a.proposal({ title: "Goes two" });
+      const queue = await overtakenBy("/approvals", () => reject(two));
+      expect(queue.statusCode).toBe(200);
+      expect(queue.body).toContain("Stays");
+      expect(queue.body).not.toContain("Goes two");
+      expect([await logged(a.e.w.carol, kept), await logged(a.e.w.carol, two)]).toEqual([[a.e.w.scopes.fin], []]);
+
+      // A change that leaves the note where it is: the same page, recorded once. A second one in the same request ends it: there is no third try.
+      const touch = (id: string) => () => pool().query(`begin; select 1 from item_versions where id = '${id}' for update; update item_versions set status = status where id = '${id}'; commit`);
+      const again = await overtakenBy(`/approvals/${kept}`, touch(kept));
+      expect([again.statusCode, again.body.includes("Stays")]).toEqual([200, true]);
+      expect(await logged(a.e.w.carol, kept)).toEqual([a.e.w.scopes.fin]);
+      for (const url of ["/approvals", `/approvals/${kept}`]) {
+        const res = await overtakenBy(url, touch(kept), { times: 2 });
+        expect([res.statusCode, res.body.includes("Stays")], url).toEqual([503, false]);
+        expect(await logged(a.e.w.carol, kept)).toEqual([]);
+      }
+    });
+
+    it("the second try of an overtaken page starts when the first has given its connection back", async () => {
+      const id = await a.proposal();
+      const { context } = a.tools;
+      const app = a.e.k.db.app;
+      try {
+        for (const url of ["/approvals", `/approvals/${id}`]) {
+          const held: number[] = [];
+          context.wrapPdp = (pdp) => ({ ...pdp, health: async () => (held.push(app.totalCount - app.idleCount), pdp.health()) });
+          const o = overtakeReads(() => pool().query(`begin; select 1 from item_versions where id = '${id}' for update; update item_versions set status = status where id = '${id}'; commit`));
+          const res = await carol.req("GET", url, undefined, { "sec-fetch-site": "same-origin" });
+          o.restore();
+          expect([res.statusCode, held], url).toEqual([200, [1, 1]]);
+        }
+      } finally {
+        delete context.wrapPdp;
+      }
     });
 
     it("another steward of the same target sees the same version through the same URL (REQ-WRT-024)", async () => {

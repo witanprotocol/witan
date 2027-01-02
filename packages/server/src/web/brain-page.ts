@@ -8,7 +8,7 @@ import { establishPageContext, type PageCtx } from "../authz/page.js";
 import type { Clock } from "../clock.js";
 import { makeIntegrityReporter } from "../items/integrity.js";
 import { openScopeNames } from "../items/sealing.js";
-import type { ToolDeps } from "../tools/shared.js";
+import { overtaken, type ToolDeps } from "../tools/shared.js";
 import { html, showText, type Html } from "./html.js";
 import { forbiddenPage, listNotOpenedPage, notFoundPage, notOpenedPage, page, sendHtml } from "./layout.js";
 import { pageOpener, type PageOpener } from "./page-open.js";
@@ -110,8 +110,19 @@ export class BrainPages {
         // That took time: a session that ended meanwhile gets no page (REQ-BRAIN-008). The page request below decides everything else from the facts of now.
         if (!(await signedIn())) return toSignin();
       }
-      ctx = await establishPageContext(this.deps.tools.context, session.handle, session.id, { brain: kind === "home" ? "home" : "notes" });
-      const shown = await view({ ctx, session, laters });
+      let shown: Answer;
+      for (let again = false; ; again = true) {
+        ctx = await establishPageContext(this.deps.tools.context, session.handle, session.id, { brain: kind === "home" ? "home" : "notes" });
+        try {
+          shown = await view({ ctx, session, laters });
+          break;
+        } catch (e) {
+          if (!overtaken(e) || again) throw e;
+          await ctx.abort();
+          // As after `prepare`: the first try may have waited.
+          if (!(await signedIn())) return toSignin();
+        }
+      }
       // The band takes connections of its own: the page's connection goes back to the pool first.
       await ctx.abort();
       if (shown !== null && "goTo" in shown) return reply.code(303).header("location", shown.goTo).send();
