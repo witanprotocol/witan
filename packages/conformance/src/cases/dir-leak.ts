@@ -5,7 +5,7 @@
 // TC-LEAK-085's list of groups, mappings and content-free integrity alert are read on the admin page (slice 3), because a seam group lookup could raise the alert itself.
 // TC-POIS-051's alert is read from the integrity alert table.
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
-import { grep, grepDirectory } from "../grep.js";
+import { grep, grepDirectory, withoutRandom } from "../grep.js";
 import { directoryStrings } from "../fixture.js";
 import type { Browser } from "../pages.js";
 import { confirmOnPage, drainQueue, lastDrain, propose, stateOf, stepUpAccepted, versionPage } from "./approval-support.js";
@@ -137,14 +137,18 @@ export function dirLeakCases(w: World): void {
       expect(shown, `${label}: dave sees the integrity alert on the admin page`).not.toBe(pageAlertsBefore);
       for (const n of ["G-fin", "G-sales"]) expect(shown.includes(n), `${label}: the page's alert names no group (${n})`).toBe(false);
       // No name, ciphertext (as bytes and as its hex) or hash of a group name appears in any tool result, log line, audit record or read log entry of the run.
-      const names = ["G-fin", "G-sales", original.fin, original.sales, Buffer.from(original.fin, "hex"), Buffer.from(original.sales, "hex")];
-      for (const text of bodies) expect(grep(Buffer.from(text), names), `${label}: no group name or sealed name in a tool result`).toEqual([]);
+      const short = ["G-fin", "G-sales"];
+      const sealed = [original.fin, original.sales, Buffer.from(original.fin, "hex"), Buffer.from(original.sales, "hex")];
+      const names = [...short, ...sealed];
+      // The short names can stand in a random value by chance; the sealed ones cannot, so they are looked for everywhere.
+      const inText = (text: string): string[] => [...grep(Buffer.from(withoutRandom(text)), short), ...grep(Buffer.from(text), sealed)];
+      for (const text of bodies) expect(inText(text), `${label}: no group name or sealed name in a tool result`).toEqual([]);
       const logs = await a.logs(logMark);
       expect(grep(Buffer.from(`${logs.server}\n${logs.database}`, "utf8"), names), `${label}: no group name or sealed name in a log line of the run`).toEqual([]);
       const exported = await a.auditExport({ openDetails: true });
       expect(await auditSeq(), "control: the run wrote audit records").toBeGreaterThan(auditMark);
       expect(exported.exitCode, `control: the audit export ran (${exported.records.length} records of ${await auditSeq()}; ${JSON.stringify(exported.verify)})`).toBe(0);
-      expect(grep(Buffer.from(exported.text, "utf8"), names), `${label}: no group name or sealed name in an audit record`).toEqual([]);
+      expect(inText(exported.text), `${label}: no group name or sealed name in an audit record`).toEqual([]);
       expect(grep((await a.dumps()).readLog, names), `${label}: no group name or sealed name in a read log entry`).toEqual([]);
     };
 
@@ -200,7 +204,8 @@ export function dirLeakCases(w: World): void {
         expect(page.text, "(b) no part of alice's account name").not.toMatch(/\balice\b/i);
         expect(page.text, "(b) the writer field of the page shows unknown").toMatch(/Written by\b[^]{0,40}unknown/i);
         expect((await newAlerts(alertCount, (n) => n > alertsBefore)) - alertsBefore, "(b) the integrity alert is raised").toBeGreaterThanOrEqual(1);
-        expect(grep(await alertRowsText(a, [alice], rowsBefore), ["alice", alice, await w.handle("carol")]), "(b) and is content-free: no name, alice's handle only as the subject of her record's alert, and not the reader's (REQ-CRYPT-130 items 1 and 2)").toEqual([]);
+        const raised = await alertRowsText(a, [alice], rowsBefore);
+        expect([...grep(Buffer.from(withoutRandom(raised.toString("utf8"))), ["alice"]), ...grep(raised, [alice, await w.handle("carol")])], "(b) and is content-free: no name, alice's handle only as the subject of her record's alert, and not the reader's (REQ-CRYPT-130 items 1 and 2)").toEqual([]);
         const rejected = await b2.submit(page, { action: /reject/ });
         expect(rejected.status, "(b) carol can still reject W2").toBeLessThan(400);
         expect(await stateOf(w, w2), "(b) W2 is rejected").not.toBe("pending");

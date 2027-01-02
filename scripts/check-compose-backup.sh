@@ -57,5 +57,6 @@ printf '%s\n' "$IDENTITY" | backup witan load --items "$items" --keyring "$keyri
 $DC up -d --wait db witan
 n=$($DC exec -T db psql -U witan -d witan -tA -c "select (select count(*) from users) || ':' || (select count(*) from account_records)")
 [ "$n" = "1:1" ] || fail "the account is not back (users:records=$n)"
-$DC exec -T witan witan audit verify --json | grep -q '"result":"intact"' || fail "the audit log of the loaded backup is not intact"
+verdict="$($DC exec -T witan witan audit verify --json)" || fail "witan audit verify failed on the loaded backup"
+[[ "$verdict" == *'"result":"intact"'* ]] || fail "the audit log of the loaded backup is not intact"
 echo "compose backup check: ok"

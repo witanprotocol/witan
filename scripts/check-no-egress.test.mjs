@@ -3,13 +3,15 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { fileURLToPath, URL } from "node:url";
 
 // The detector of scripts/check-no-egress.sh is a filter over tcpdump lines. This pins it to lines taken from real captures: what a clean server shows must
 // pass, and every way out (another host, the proxy, an IPv6 address, a DNS question for another name) must be reported.
 const script = readFileSync(fileURLToPath(new URL("./check-no-egress.sh", import.meta.url)), "utf8");
-const parts = [/^db_re\(\) \{.*\}$/m, /^CAP_HEAD=.*$/m, /^question_re\(\) \{.*\}$/m, /^answer_re\(\) \{[\s\S]*?^\}/m, /^violations\(\) \{[\s\S]*?^\}/m].map((re) => re.exec(script)?.[0]);
+const parts = [/^none_ok\(\) \{.*\}$/m, /^db_re\(\) \{.*\}$/m, /^CAP_HEAD=.*$/m, /^question_re\(\) \{.*\}$/m, /^answer_re\(\) \{[\s\S]*?^\}/m, /^violations\(\) \{[\s\S]*?^\}/m].map((re) => re.exec(script)?.[0]);
 
 const run = (lines, phase = "startup, model load") =>
   spawnSync("bash", ["-c", `DB_IPS=(192.168.147.2 192.168.147.7); APP_IP=192.168.147.4; ${parts.join("\n")}\nviolations "$1"`, "bash", phase], { input: lines.join("\n") + "\n", encoding: "utf8" }).stdout.trim();
@@ -89,8 +91,8 @@ test("a capture that has stopped or is gone fails the check, in every phase and 
   assert.equal(status("echo true"), 0);
   assert.equal(status("echo false"), 1);
   assert.equal(status("return 1"), 1);
-  assert.match(script, /^ {2}all="\$\(cap_lines "\$CAP"\)"\n {2}need_capture "\$CAP" /m);
-  assert.match(script, /^control_bad="\$\(cap_lines "\$CTLCAP" \| violations control\)"\nneed_capture "\$CTLCAP" /m);
+  assert.match(script, /^ {2}all="\$\(cap_lines "\$CAP"\)" \|\| fail .*\n {2}need_capture "\$CAP" /m);
+  assert.match(script, /^control_bad="\$\(cap_lines "\$CTLCAP" \| violations control\)" \|\| fail .*\nneed_capture "\$CTLCAP" /m);
 });
 
 // A listener that writes its lines one by one. `docker logs | grep -q` stops at the first match, the writer then fails on the closed pipe, and under pipefail
@@ -100,18 +102,42 @@ const logs = (...lines) => `docker() { ${lines.map((l) => `echo '${l}'; sleep 0.
 
 test("whatever the listener heard fails a phase, and the canary in it fails the run", () => {
   const fn = /^check_phase\(\) \{[\s\S]*?^\}/m.exec(script)?.[0];
-  const stubs = "SEEN=0; CAP=cap; sleep() { command sleep 0.0; }; cap_lines() { :; }; need_capture() { :; }; violations() { :; }; question_re() { echo x; }; answer_re() { echo x; }";
-  const phase = (docker) => bash(`${stubs}\n${docker.replaceAll("sleep", "command sleep")}\n${fn}\ncheck_phase p`);
+  // Every writer is slow here, so a reader that ends early (the stub of `violations`, a `head`) is always gone before its text comes: a pipe between the two
+  // ends the script with 141, which chance decides when both are quick.
+  const slow = 'printf() { command sleep 0.05; builtin printf "$@"; }';
+  const stubs = `${parts[0]}; SEEN=0; CAP=cap; sleep() { command sleep 0.0; }; cap_lines() { :; }; need_capture() { :; }; violations() { :; }; question_re() { echo x; }; answer_re() { echo x; }; ${slow}`;
+  const phase = (docker, more = "") => bash(`${stubs}; ${more}\n${docker.replaceAll("sleep", "command sleep")}\n${fn}\ncheck_phase p`);
   assert.equal(phase(logs()).status, 0);
   const heard = phase(logs("PROXYCONN", "PROXYLINE CONNECT a:443 HTTP/1.1", "PROXYCONN"));
   assert.equal(heard.status, 1);
   assert.match(heard.stdout, /contacted the proxy listener/);
   assert.notEqual(phase("docker() { return 1; }").status, 0);
+  // A list longer than a pipe holds: the first lines are shown, and the verdict still names the phase.
+  const long = "seq -f 'line %06.0f of a long list' 1 20000";
+  const found = phase(logs(), `violations() { ${long}; }`);
+  assert.deepEqual([found.status, found.stderr.trim().split("\n").length], [1, 20]);
+  assert.match(found.stdout, /^FAIL: phase 'p': traffic other than/);
+  const loud = phase(`docker() { ${long}; }`);
+  assert.deepEqual([loud.status, loud.stderr.trim().split("\n").length], [1, 5]);
+  assert.match(loud.stdout, /^FAIL: phase 'p': the server contacted the proxy listener/);
 
   const canary = /^heard=.*\n.*CANARY.*$/m.exec(script)?.[0];
   assert.equal(bash(`${logs("PROXYCONN")}\n${canary}`).status, 0);
   assert.match(bash(`${logs("PROXYLINE canary123", "PROXYCONN")}\n${canary}`).stdout, /the canary reached/);
-  assert.ok(!script.split("\n").some((line) => !/^ *#/.test(line) && /\| *grep -[a-zA-Z]*q/.test(line)), "no grep -q behind a pipe");
+});
+
+test("a log or a filter that fails ends the check, and only a search that found nothing counts as nothing", () => {
+  const defs = `${parts.join("\n")}\n${/^cap_lines\(\) \{.*\}$/m.exec(script)?.[0]}\n${/^check_phase\(\) \{[\s\S]*?^\}/m.exec(script)?.[0]}`;
+  const packet = "1796298166.723853 eth0  Out IP 192.168.147.4.45044 > 192.168.147.2.5432: Flags [S], seq 1, length 0";
+  // `docker logs cap` is the capture, `docker logs proxy` the listener, which heard nothing.
+  const phase = (capture, more = "") =>
+    bash(`DB_IPS=(192.168.147.2); APP_IP=192.168.147.4; SEEN=0; CAP=cap\n${defs}\nsleep() { :; }; need_capture() { :; }; docker() { if [ "$2" = cap ]; then ${capture}; fi; }\n${more}\ncheck_phase p`);
+  for (const nothing of ["echo 'listening on any'", `echo '${packet}'`]) assert.equal(phase(nothing).status, 0, nothing);
+  assert.match(phase(`echo '${packet}'; return 1`).stdout, /^FAIL: phase 'p': the packet capture could not be read/);
+  // A grep that fails, one pattern at a time: in the reading of the log, in each filter, and in the counts.
+  const broken = (when) => phase(`echo '${packet}'`, `grep() { if [[ "$*" == ${when} ]]; then return 2; fi; command grep "$@"; }`);
+  for (const when of ["*'{10}'*", "*'ARP, '*", "*5432*", "*3000*", "-v*'A\\?'*", "-v*1/0/0*", "-c*'A\\?'*", "-c*1/0/0*", "'-c .'"]) assert.notEqual(broken(when).status, 0, when);
+  assert.match(broken("*5432*").stdout, /^FAIL: phase 'p': the packets could not be checked/);
 });
 
 test("the control needs both the capture filter and the proxy listener", () => {
@@ -121,4 +147,52 @@ test("the control needs both the capture filter and the proxy listener", () => {
   assert.equal(control("a packet", ...telemetry).status, 0);
   assert.match(control("", ...telemetry).stdout, /FAIL: control did not fire: the capture filter/);
   assert.match(control("a packet", "PROXYCONN").stdout, /FAIL: control did not fire: the proxy listener/);
+});
+
+test("the server's own file changes: a list that cannot be read or filtered fails the check", () => {
+  const block = /^changed=.*\n(?:.*\n)*?fi$/m.exec(script)?.[0];
+  assert.ok(block);
+  const run = (docker, more = "") => bash(`APP=app\n${parts[0]}\ndocker() { ${docker}; }\n${more}\n${block}`);
+  assert.equal(run("echo 'C /tmp'; echo 'A /tmp/go'").status, 0);
+  assert.equal(run(":").status, 0);
+  assert.match(run("echo 'C /tmp'; echo 'A /app/offline.db'").stdout, /^FAIL: the server added or changed files/);
+  for (const r of [run("echo 'C /tmp'; return 1"), run("echo 'C /tmp'", "grep() { return 2; }")]) assert.match(r.stdout, /^FAIL: the server's filesystem changes could not be read/);
+});
+
+test("the two images are compared only when each of the four paths was read in both", () => {
+  const block = /^tree_hash\(\) \{[\s\S]*?^\}\n(?:.*\n)*?(?=\n)/m.exec(script)?.[0];
+  assert.ok(block);
+  const root = mkdtempSync(join(tmpdir(), "witan-tree-"));
+  const paths = ["app/node_modules/.pnpm/onnxruntime-node@1", "app/node_modules/.pnpm/@huggingface+tokenizers@1", "app/dist/search", "opt/witan/models"];
+  const image = (name) => {
+    for (const p of paths) {
+      mkdirSync(join(root, name, p), { recursive: true });
+      writeFileSync(join(root, name, p, "file"), p);
+    }
+  };
+  // The script of the container runs here, on a folder that stands for the image.
+  const run = (more = "") => bash(`REL=rel; SEAM=seam; cd '${root}'\ndocker() { (cd "$5" && sh -c "$(sed -E 's# /(app|opt)/# \\1/#g' <<<"$7")"); }\n${more}\n${block}`);
+  try {
+    for (const name of ["rel", "seam"]) image(name);
+    assert.equal(run().status, 0, run().stdout + run().stderr);
+    writeFileSync(join(root, "seam", paths[0], "file"), "other");
+    assert.match(run().stdout, /^FAIL: the runtime, the search code or the model differ/);
+    image("seam");
+    const unread = /^FAIL: the runtime, the search code or the model could not be read/;
+    for (const p of paths) {
+      for (const name of ["rel", "seam"]) renameSync(join(root, name, p, "file"), join(root, name, `${paths.indexOf(p)}`));
+      assert.match(run().stdout, unread, `${p} is empty in both`);
+      for (const name of ["rel", "seam"]) renameSync(join(root, name, p), join(root, name, "gone"));
+      assert.match(run().stdout, unread, `${p} is missing in both`);
+      for (const name of ["rel", "seam"]) renameSync(join(root, name, "gone"), join(root, name, p));
+      for (const name of ["rel", "seam"]) image(name);
+    }
+    assert.match(run("docker() { return 1; }").stdout, unread);
+    // A program and not a shell function: the container's `sh`, and the one of Linux, do not take functions over. It fails for the files, and the sum of the sums still works.
+    mkdirSync(join(root, "bin"));
+    writeFileSync(join(root, "bin", "sha256sum"), "#!/bin/sh\n[ $# = 0 ] || exit 1\necho same\n", { mode: 0o755 });
+    assert.match(run(`PATH='${root}/bin':"$PATH"`).stdout, unread);
+  } finally {
+    rmSync(root, { recursive: true });
+  }
 });

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
+import { surviveLostConnections } from "../../src/db/lost-connection.js";
 import { settleAllAlerts } from "../../src/alerts/raise.js";
 import { readdirSync, readFileSync } from "node:fs";
 import pg from "pg";
@@ -34,6 +35,7 @@ describe("the sealed person record", () => {
     k = await startKeyed();
     ring = createKeyringStore(runtimeConfig(k.db.cfg));
     kr = new pg.Pool({ connectionString: k.db.cfg.keyringDatabaseUrl, max: 2 });
+    surviveLostConnections(kr);
     store = new AccountRecordStore({
       pool: k.db.app, keys: k.keys, ring, clock: k.clock, report: makeIntegrityReporter({ pool: k.db.app, ring, clock: k.clock }),
       log: (m) => logs0.push(m), step: async (n) => void (await stepHook?.(n)),

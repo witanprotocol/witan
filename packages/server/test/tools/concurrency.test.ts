@@ -4,6 +4,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { connect } from "node:net";
 import pg from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { surviveLostConnections } from "../../src/db/lost-connection.js";
 import { BuiltinDirectory, newPersonHandle } from "../../src/directory/builtin.js";
 import { runtimeConfig } from "../../src/db/roles.js";
 import { createTokenService } from "../../src/oauth/tokens.js";
@@ -24,6 +25,7 @@ describe("many calls at once on a small pool", () => {
   beforeAll(async () => {
     e = await startToolEnv();
     small = new pg.Pool({ connectionString: runtimeConfig(e.k.db.cfg).databaseUrl, max: 2, connectionTimeoutMillis: 4000 });
+    surviveLostConnections(small);
   });
   afterAll(async () => {
     await small.end().catch(() => undefined);

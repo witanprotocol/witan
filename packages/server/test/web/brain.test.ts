@@ -328,7 +328,7 @@ describe("the Brain pages", () => {
       for (const hidden of ["Alice shared", "Bob keeps", "carol"]) expect(t).not.toContain(hidden);
       expect(await logged()).toEqual([kept, back, asked].map((id) => `${id} ${w().scopes.priv.alice} listed`).sort());
       // The steward's own Mine holds nothing of what waits for her.
-      expect((await get(await a.browserFor(w().carol), "/brain/mine")).body).not.toContain("Alice");
+      expect((await get(await a.browserFor(w().carol), "/brain/mine")).body.replace(/(?<=name="csrf" value=")[A-Za-z0-9_-]{43}(?=")/g, "")).not.toContain("Alice"); // the token is random
     });
 
     it("a place the writer has left has no name, on any page (TC-LEAK-114)", async () => {
