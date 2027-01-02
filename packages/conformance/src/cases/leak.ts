@@ -474,7 +474,6 @@ export function leakCases(w: World): void {
       expectNoCanary(bodies, ["PA", "PB", "F1", "SA1", "PF"]);
     });
 
-    notBuilt("TC-LEAK-026", "a withheld version cannot be brought back on the admin page yet (slice 5, restoring)");
 
 
     it("TC-LEAK-037 two-step laundering through a private note (snapshot)", async () => {
@@ -589,7 +588,7 @@ export function leakCases(w: World): void {
       }
     });
 
-    notBuilt("TC-LEAK-073", "history events, restore and declassification are not built (slices 2b and 5)");
+    notBuilt("TC-LEAK-073 erased person", "personal-data erasure (TC-LEAK-052) is not built (slice 5); the other events are in restore.ts");
 
     it("TC-LEAK-074 search returns published versions and own drafts only (steward search)", async () => {
       // REQ-AUTHZ-020; REQ-RET-003; REQ-WRT-004. A steward may read a ready pending version of her scope (slice 2b), so its ID may appear in the provenance of another
