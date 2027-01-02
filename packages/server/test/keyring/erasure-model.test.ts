@@ -44,16 +44,21 @@ function randomOf(seed: number): (n: number) => number {
   };
 }
 
-type Step = "delete" | "backup" | "copy outside" | "test copy" | "damage" | "line gone" | "bytes damaged" | "end damaged" | "two files in one" | "files gone" | "file turns up" | "both stores lost" | "keep the keyring";
+type Step = "delete" | "backup" | "copy outside" | "test copy" | "damage" | "line gone" | "bytes damaged" | "end damaged" | "cut again" | "two files in one" | "files gone" | "file turns up" | "both stores lost" | "keep the keyring";
 const ALL: Step[] = ["delete", "delete", "delete", "backup", "copy outside", "test copy", "damage", "line gone", "bytes damaged", "end damaged", "two files in one", "files gone", "file turns up", "both stores lost", "both stores lost", "keep the keyring"];
 /** The course in which most was found: a backup, a loss, new deletes, and then the old files again. Each step with its chance in percent. */
 const COURSE: Array<[Step, number]> = [
   ["delete", 80], ["delete", 40], ["backup", 70], ["delete", 100], ["delete", 50], ["copy outside", 40], ["test copy", 30], ["damage", 35], ["line gone", 20], ["bytes damaged", 25], ["end damaged", 25], ["files gone", 100], ["files gone", 50], ["both stores lost", 100],
   ["delete", 90], ["delete", 30], ["damage", 25], ["file turns up", 100], ["file turns up", 60], ["damage", 30], ["line gone", 15], ["bytes damaged", 20], ["end damaged", 20], ["two files in one", 10], ["test copy", 15], ["keep the keyring", 100],
 ];
+/** A loss that is stated, new deletes, and then a second damage at the same place. Nothing in the second file shows that it is not the first one. */
+const TWICE: Array<[Step, number]> = [
+  ["delete", 80], ["delete", 60], ["backup", 60], ["delete", 70], ["copy outside", 50], ["cut again", 100], ["files gone", 40], ["both stores lost", 100], ["backup", 80], ["delete", 90], ["delete", 60], ["copy outside", 50], ["backup", 30], ["delete", 40],
+  ["cut again", 100], ["cut again", 30], ["file turns up", 30], ["test copy", 10], ["both stores lost", 70], ["keep the keyring", 30],
+];
 
 /** One history. Returns what went wrong, with the way to it, or null. */
-async function play(seed: number, count: { restores: number; refusals: number; guesses: number }): Promise<string | null> {
+async function play(seed: number, count: { restores: number; refusals: number; guesses: number }, twice = false): Promise<string | null> {
   const r = randomOf(seed);
   const root = mkdtempSync(join(tmpdir(), "witan-model-"));
   const [own, backups, outside] = ["own", "backups", "outside"].map((d) => join(root, d)) as [string, string, string];
@@ -77,6 +82,8 @@ async function play(seed: number, count: { restores: number; refusals: number; g
   const told = new Set<string>();
 
   const files = (...dirs: string[]): string[] => (dirs.length > 0 ? dirs : [own, backups]).flatMap((d) => readdirSync(d).map((f) => join(d, f)));
+  /** After how many lines "cut again" cuts, most of the time. */
+  let cutAt = twice ? r(3) : 0;
   const pick = <T>(of: T[]): T | undefined => of[r(Math.max(1, of.length))];
   const fresh = (dir: string): string => join(dir, `f${String(++ids)}.jsonl`);
   const write = (path: string, log: ErasureEntry[]): string => {
@@ -125,7 +132,7 @@ async function play(seed: number, count: { restores: number; refusals: number; g
       const now = readFileSync(f, "latin1");
       if (now !== whole.get(f) && ever.has(now)) continue;
       const there = new Set(entriesOf(f).map((e) => e.dek_id));
-      const named = says.filter((m) => m.includes(`${f} has`));
+      const named = says.filter((m) => m.includes(`${f} has`) && !m.includes("was stated before")); // a loss that was stated before says nothing about this file
       for (const [dek, numbers] of truth.get(f) ?? []) {
         if (after.gone.has(dek) || testKeys.has(dek) || told.has(dek)) continue;
         // A guess is said with its number. It excuses that number, and nothing behind it.
@@ -250,6 +257,16 @@ async function play(seed: number, count: { restores: number; refusals: number; g
       if (how === 6 || (how === 5 && g !== f && at > 0 && b[at - 1] === 10 && /"end":/.test(tail.toString("latin1")))) return;
       spoil(f, `end damaged at ${String(at)}, kind ${String(how)}`, Buffer.concat([b.subarray(0, at), tail]));
     },
+    "cut again": () => {
+      const f = r(4) && files(own).includes(ownFile) ? ownFile : pick(files());
+      const b = f ? readFileSync(f) : Buffer.alloc(0);
+      if (!f || b.length === 0) return;
+      const ends = [-1, ...[...b].flatMap((c, i) => (c === 10 ? [i] : []))];
+      cutAt = Math.min(r(4) ? cutAt : r(ends.length), ends.length - 1);
+      // Exactly after that line or a little behind it; cut off, or zeros up to the old length.
+      const at = (ends[cutAt] as number) + 1 + (r(3) ? 0 : r(60));
+      spoil(f, `cut again after ${String(cutAt)} lines`, Buffer.concat([b.subarray(0, at), Buffer.alloc(r(3) ? 0 : Math.max(0, b.length - at))]));
+    },
     "two files in one": () => {
       const [f, g] = [pick(files()), pick(files())];
       if (!f || !g || f === ownFile) return;
@@ -290,8 +307,8 @@ async function play(seed: number, count: { restores: number; refusals: number; g
   }
 
   try {
-    const course = (): Step[] => COURSE.flatMap(([step, chance]) => (r(100) < chance ? [step] : []));
-    const plan = [...(seed % 4 === 0 ? [] : [...course(), ...(r(2) ? course() : [])]), ...Array.from({ length: 5 + r(14) }, () => pick(ALL) as Step)];
+    const course = (): Step[] => (twice ? TWICE : COURSE).flatMap(([step, chance]) => (r(100) < chance ? [step] : []));
+    const plan = [...(!twice && seed % 4 === 0 ? [] : [...course(), ...(r(2) ? course() : [])]), ...Array.from({ length: twice ? r(8) : 5 + r(14) }, () => pick(ALL) as Step)];
     for (const step of plan) {
       await steps[step]();
       if (wrong.length > 0) return `seed ${String(seed)}: ${wrong.join("; ").replaceAll(root, "")}\n  ${trace.join("\n  ")}`;
@@ -304,11 +321,14 @@ async function play(seed: number, count: { restores: number; refusals: number; g
 
 // More of them: WITAN_MODEL_FROM and WITAN_MODEL_COUNT. Number 3043 then ends as silent, and nothing in its files can show it: the rest of an older file came over the end of a newer
 // one, last line too, so the file is an older copy with a damaged line that the log explains.
-it("300 random histories: no file is passed over in silence, no live note is lost unasked, and every refusal shows a way on", async () => {
+it.each([
+  ["of all kinds", false],
+  ["with a second damage after a loss that was stated", true],
+] as const)("300 random histories %s: no file is passed over in silence, no live note is lost unasked, and every refusal shows a way on", async (_kind, twice) => {
   const count = { restores: 0, refusals: 0, guesses: 0 };
   const [from, to] = [Number(process.env["WITAN_MODEL_FROM"] ?? 1), Number(process.env["WITAN_MODEL_COUNT"] ?? 300)];
   const silent: string[] = [];
-  for (let seed = from; seed < from + to; seed++) silent.push(...[await play(seed, count)].filter((x) => x !== null));
+  for (let seed = from; seed < from + to; seed++) silent.push(...[await play(seed, count, twice)].filter((x) => x !== null));
   expect(silent).toEqual([]);
   // It has to have met something.
   expect(count.restores).toBeGreaterThan(to);
