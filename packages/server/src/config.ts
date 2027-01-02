@@ -57,6 +57,10 @@ export interface Config {
   port: number;
   /** The erasure bound in days (REQ-CRYPT-061, WITAN_ERASURE_BOUND_DAYS): how long `witan backup` keeps a keyring backup, and what the admin page shows. */
   erasureBoundDays: number;
+  /** The folder for the erasure log as a file, outside the database (REQ-CRYPT-132, WITAN_ERASURE_LOG_DIR). Unset: the server warns, and an admin is told once there is an entry. */
+  erasureLogDir: string | undefined;
+  /** The folder that `witan backup` writes to (WITAN_BACKUP_DIR). A restore and a load read the erasure logs in it. */
+  backupDir: string;
   accessTokenTtlSeconds: number;
   /** Browser origins other than the server's own that may call /mcp (WITAN_ALLOWED_ORIGINS, comma separated). */
   allowedOrigins: string[];
@@ -237,5 +241,5 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     rejectsPerHour: toolLimit("WITAN_TOOL_REJECTS_PER_HOUR", DEFAULT_TOOL_LIMITS.rejectsPerHour),
     deletesPerHour: toolLimit("WITAN_TOOL_DELETES_PER_HOUR", DEFAULT_TOOL_LIMITS.deletesPerHour),
   };
-  return { publicBaseUrl, databaseUrl, keyringDatabaseUrl, kekFile, keyProvider, readLogWindowSeconds, appDbPassword, indexerDbPassword, labels: parseLabels(env["WITAN_LABELS"]), embedder: parseEmbedder(env), port, erasureBoundDays: parseErasureBound(env), accessTokenTtlSeconds, allowedOrigins, transition, signin, toolLimits, passwordBlocklistFile: env["WITAN_PASSWORD_BLOCKLIST_FILE"] || undefined };
+  return { publicBaseUrl, databaseUrl, keyringDatabaseUrl, kekFile, keyProvider, readLogWindowSeconds, appDbPassword, indexerDbPassword, labels: parseLabels(env["WITAN_LABELS"]), embedder: parseEmbedder(env), port, erasureBoundDays: parseErasureBound(env), erasureLogDir: env["WITAN_ERASURE_LOG_DIR"] || undefined, backupDir: env["WITAN_BACKUP_DIR"] || "/backups", accessTokenTtlSeconds, allowedOrigins, transition, signin, toolLimits, passwordBlocklistFile: env["WITAN_PASSWORD_BLOCKLIST_FILE"] || undefined };
 }

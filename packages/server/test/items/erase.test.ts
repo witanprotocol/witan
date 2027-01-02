@@ -59,7 +59,7 @@ describe("erase (T7)", () => {
   const rowOf = async (id: string) => (await pool().query("select * from item_versions where id = $1", [id])).rows[0];
   const dekOf = async (id: string) => (await rowOf(id)).dek_id as string;
   const wrapsOf = async (dek: string) => (await a.e.kr.query("select wrap_id from item_data_keys where dek_id = $1", [dek])).rows.length;
-  const log = async () => (await a.e.kr.query("select entry::int, kind, version_id, dek_id, action_id from erasure_log order by entry")).rows;
+  const log = async () => (await a.e.kr.query("select entry::int, kind, version_id, dek_id, action_id, scope from erasure_log order by entry")).rows;
   const audited = async () => (await pool().query("select action, action_id, actor_kind, refs, attrs from audit_records where seq > $1 order by seq", [floor])).rows;
   const running = async () => (await pool().query("select action_id, kind, state from actions_in_progress")).rows;
   /** A read of the past, as the read log holds it. */
@@ -104,7 +104,7 @@ describe("erase (T7)", () => {
       erase_action_id: expect.any(String),
     });
     expect(await wrapsOf(before.dek_id)).toBe(0);
-    expect(await log()).toEqual([{ entry: 1, kind: "version", version_id: id, dek_id: before.dek_id, action_id: row.erase_action_id }]);
+    expect(await log()).toEqual([{ entry: 1, kind: "version", version_id: id, dek_id: before.dek_id, action_id: row.erase_action_id, scope: "" }]);
     expect(await audited()).toMatchObject([{ action: "version.delete", action_id: row.erase_action_id, refs: expect.arrayContaining([["version", id, "deleted"]]) }]);
     expect(await running()).toEqual([{ action_id: row.erase_action_id, kind: "version.delete", state: "complete" }]);
     expect((await pool().query("select event, actor_handle, agent_client_id as agent, channel from version_events where version_id = $1", [id])).rows).toEqual([{ event: "delete", actor_handle: w().alice, agent: "ag-all", channel: "mcp" }]);
@@ -727,13 +727,13 @@ describe("erase (T7)", () => {
       const none = await priv();
       await a.e.kr.query("delete from item_data_keys where dek_id = $1", [await dekOf(none)]);
       expect(await erase(none)).toEqual(ERASED);
-      expect(await log()).toHaveLength(2);
+      expect((await log()).map((e) => e.scope)).toEqual(["", ""]);
       expect(await alerts()).toEqual([]);
     });
 
     it("a second destroy waits until the first one ends, and takes the next number", async () => {
       const [one, two] = [await a.e.kr.connect(), await a.e.kr.connect()];
-      const call = "select witan_erase_data_key($1, $2, 'sc_x', now(), 'act_x') as ok";
+      const call = "select witan_erase_data_key($1, $2, 'sc_x', now(), 'act_x', '') as ok";
       try {
         await one.query("begin");
         expect((await one.query(call, ["iv_1", "dk_1"])).rows).toEqual([{ ok: true }]);

@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
 // The conformance run on deployment D8, the audit log deployment: the only file that touches it. Its cases stop the server, change its storage,
-// put snapshots back and kill it (TC-AUD-001 to 005, TC-CRYPT-013, TC-AUTH-035).
+// put snapshots back and kill it (TC-AUD-001 to 005, TC-CRYPT-013, TC-CRYPT-044, TC-AUTH-035).
 import { HttpAdapter } from "./adapter.js";
 import { auditCases } from "./cases/audit.js";
 import { crypt034SetupCases } from "./cases/crypt-034-setup.js";
+import { crypt044Cases } from "./cases/crypt-044.js";
 import { signingKeyCases } from "./cases/signing-keys.js";
 import { World } from "./cases/world.js";
 
@@ -19,6 +20,12 @@ auditCases(
   }),
 );
 crypt034SetupCases(
+  adapter,
+  new World(adapter, () => {
+    throw new Error("D8 needs no harness listener");
+  }),
+);
+crypt044Cases(
   adapter,
   new World(adapter, () => {
     throw new Error("D8 needs no harness listener");

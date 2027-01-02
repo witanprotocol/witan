@@ -39,7 +39,7 @@ Upgrading from one alpha to the next is not supported. Nothing promises that dat
 
 ## Known limitations
 
-A restore (`witan load`, or the stores put back by hand and then `witan restore`) returns the brain to the state of the backup, so it brings back access that was removed after the backup: group memberships, steward and admin roles, agent grants and blocks, disabled accounts, revoked sessions, rejected proposals, removed second factors, revoked token signing keys and changed passwords. `witan restore` does not replay the erasure log (REQ-SEC-042) and does not replace the token signing keys (REQ-CRYPT-115); it prints what it did not do. See "After a restore" in `docs/operators.md`.
+A restore (`witan load`, or the stores put back by hand and then `witan restore`) returns the brain to the state of the backup, so it brings back access that was removed after the backup: group memberships, steward and admin roles, agent grants and blocks, disabled accounts, revoked sessions, rejected proposals, removed second factors, revoked token signing keys and changed passwords. Notes deleted after the backup stay unreadable only when the operator gives the restore the newest copy of the erasure log, or keeps the live keyring. Shared notes that were built on such a deleted note are not hidden again: they can be read and found again, and a steward has to delete them. `witan restore` does not replace the token signing keys (REQ-CRYPT-115); it prints what it did not do. See "After a restore" in `docs/operators.md`.
 
 ## Scope
 

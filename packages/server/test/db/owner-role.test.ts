@@ -54,7 +54,7 @@ describe("the owner role check of the commands", () => {
 
   it("restore refuses before it takes the lock", async () => {
     const errs: string[] = [];
-    const code = await runRestoreCli(["--backup-time", "2026-12-03T09:00:00Z"], { cfg: plain, clock: new ManualClock(), out: () => undefined, err: (m) => errs.push(m) });
+    const code = await runRestoreCli(["--backup-time", "2026-12-03T09:00:00Z", "--keep-keyring"], { cfg: plain, clock: new ManualClock(), out: () => undefined, err: (m) => errs.push(m) });
     expect(code).not.toBe(0);
     expect(errs.join("\n")).toMatch(/neither SUPERUSER nor BYPASSRLS/);
   });

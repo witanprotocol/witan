@@ -16,7 +16,8 @@ export COMPOSE_PROJECT_NAME="witan-keys-check"
 export WITAN_PORT="${CHECK_PORT:-3103}"
 export WITAN_PUBLIC_BASE_URL="http://localhost:${WITAN_PORT}"
 WITAN_SECRETS_DIR="$(mktemp -d)"
-export WITAN_SECRETS_DIR
+WITAN_ERASURE_LOG_DIR_HOST="$(mktemp -d)"
+export WITAN_SECRETS_DIR WITAN_ERASURE_LOG_DIR_HOST
 KEY="$WITAN_SECRETS_DIR/witan-kek"
 DC="docker compose"
 
@@ -30,7 +31,7 @@ remove_key() { in_secrets 'rm -f /secrets/witan-kek'; }
 # the mode when the backup is put back.
 backup_key() { in_secrets 'cp -p /secrets/witan-kek /secrets/backup' || fail "could not copy the key file"; }
 restore_key() { in_secrets 'cp -p /secrets/backup /secrets/witan-kek' || fail "could not put the key file back"; }
-cleanup() { $DC down -v >/dev/null 2>&1 || true; rm -rf "$WITAN_SECRETS_DIR"; }
+cleanup() { $DC down -v >/dev/null 2>&1 || true; rm -rf "$WITAN_SECRETS_DIR"; rm -rf "$WITAN_ERASURE_LOG_DIR_HOST" 2>/dev/null || true; } # on Linux the last one belongs to the service user by now
 trap cleanup EXIT
 $DC down -v >/dev/null 2>&1 || true
 

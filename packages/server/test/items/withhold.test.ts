@@ -7,7 +7,7 @@ import { createInProgress } from "../../src/audit/in-progress.js";
 import { SESSION_COOKIE } from "../../src/auth/sessions.js";
 import { establishPageContext } from "../../src/authz/page.js";
 import type { PersonHandle } from "../../src/directory/types.js";
-import { eraseResumer, type EraseDeps } from "../../src/items/erase.js";
+import { eraseResumer, finishErase, type EraseDeps, type FinishDeps } from "../../src/items/erase.js";
 import { affectedBy, eraseSharedVersion, type Affected, type EraseSharedResult } from "../../src/items/withhold.js";
 import { NOT_FOUND, REPLACED_SINCE } from "../../src/tools/result.js";
 import { formFields, startApprovalEnv, type ApprovalEnv } from "../helpers/approval.js";
@@ -126,6 +126,7 @@ describe("deleting a shared version (T8)", () => {
     return { f, z, y };
   };
   const audited = async () => (await pool().query("select action, action_id, actor_kind, refs, attrs, counts from audit_records where seq > $1 order by seq", [floor])).rows;
+  const logged = async () => (await a.e.kr.query("select version_id, scope from erasure_log order by entry")).rows;
   const indexed = async (ids: string[]) => (await pool().query<{ id: string }>("select version_id as id from search.entries where version_id = any ($1) order by 1", [ids])).rows.map((r) => r.id);
 
   it("hides what was built on it, to the end of the chain and in every place, in one action; the note itself is erased and its data key destroyed", async () => {
@@ -143,7 +144,7 @@ describe("deleting a shared version (T8)", () => {
     for (const id of [d1, d2, d3, old]) expect(await status(id)).toBe("withheld");
     expect(await status(other)).toBe("published");
     expect((await a.e.kr.query("select 1 from item_data_keys where dek_id = $1", [dek])).rowCount).toBe(0);
-    expect((await a.e.kr.query("select version_id from erasure_log")).rows).toEqual([{ version_id: v }]);
+    expect(await logged()).toEqual([{ version_id: v, scope: fin() }]);
     expect(await indexed([v, d1, d2, d3, old, other])).toEqual([other]);
     for (const id of [v, d1]) expect(await a.e.call("brain_get", { item_id: id }, { person: w().alice })).toEqual(NOT_FOUND);
     // The hidden ones keep their words and their keys: a steward can bring them back.
@@ -673,6 +674,34 @@ describe("deleting a shared version (T8)", () => {
     await ip.resumeAll();
     expect((await pool().query("select dek_id from item_versions where id = $1", [v])).rows).toEqual([{ dek_id: null }]);
     expect((await pool().query("select state from actions_in_progress")).rows).toEqual([{ state: "complete" }]);
+  });
+
+  describe("the scope in the erasure log (REQ-CRYPT-132)", () => {
+    hanaStewardsTheCompany();
+    // Here the keyring has nothing to compare the scope with, so only the entry shows that it was left out.
+    it.each(["group", "org"] as const)("the entry of the erasure log names the scope of a %s note also when no wrap of its key is left", async (kind) => {
+      const scope = kind === "org" ? org() : fin();
+      const v = await shared("Root", { scope, kind, ...(kind === "org" ? { writer: w().bob } : {}) });
+      await a.e.kr.query("delete from item_data_keys where dek_id = (select $1::text)", [(await pool().query("select dek_id from item_versions where id = $1", [v])).rows[0].dek_id]);
+      expect(await remove(v, kind === "org" ? { person: a.hana } : {})).toEqual(DONE);
+      expect(await logged()).toEqual([{ version_id: v, scope }]);
+    });
+
+    it("a scope that is not known is never taken for a private one: no key is destroyed until it is known", async () => {
+      const v = await shared("Root");
+      const dek = (await pool().query<{ dek_id: string }>("select dek_id from item_versions where id = $1", [v])).rows[0]!.dek_id;
+      const real = a.e.k.db.app;
+      const without = { query: (q: string, x: unknown[]) => (/ from scopes /.test(q) ? Promise.resolve({ rows: [] }) : real.query(q, x)) } as unknown as FinishDeps["pool"];
+      const down: EraseDeps["ring"] = new Proxy(a.e.ring, { get: (t, k) => (k === "eraseDataKey" ? () => Promise.reject(new Error("keyring down")) : (Reflect.get(t, k) as unknown)) });
+      expect(await remove(v, { over: { ring: down } })).toEqual({ kind: "erased", finished: false });
+      const action = (await pool().query("select action_id from actions_in_progress")).rows[0].action_id as string;
+      const finish = { ring: a.e.ring, clock: a.e.k.clock, keys: a.e.k.keys };
+      await expect(finishErase({ ...finish, pool: without }, action)).rejects.toThrow("the scope of the version is not known");
+      expect(await logged()).toEqual([]);
+      expect((await a.e.kr.query("select 1 from item_data_keys where dek_id = $1", [dek])).rowCount).toBe(1);
+      await finishErase({ ...finish, pool: real }, action);
+      expect(await logged()).toEqual([{ version_id: v, scope: fin() }]);
+    });
   });
 
   // Whoever comes first holds the rows and the other waits for it. Either order must end with nothing readable that was built on a note that is gone.

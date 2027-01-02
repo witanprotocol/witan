@@ -4,6 +4,7 @@ import pg, { type PoolClient } from "pg";
 import type { Config } from "../config.js";
 import { surviveLostConnections } from "../db/lost-connection.js";
 import type { WrapValues } from "../items/wrap-spec.js";
+import type { ErasureEntry } from "./erasure-log.js";
 import { writeKeyLog, type KeyLogEntry, type KeyLogRow } from "./key-log.js";
 
 /** The only module that holds a keyring connection. */
@@ -172,10 +173,23 @@ export type WrapCounter = { person: { handle: string; version: number } } | { ep
 const KEYRING_LOCK = 7_340_002;
 const SIGNING_KEY_LOCK = 7_340_003;
 const READ_AUDIT_KEY_LOCK = 7_340_004;
+const ERASURE_LOG_LOCK = 7_340_005;
 /** A wrapping key is replaced before this many uses (REQ-CRYPT-023). */
 const MAX_KEY_USES = 2 ** 31;
 
+async function erasureEntries(db: Pick<PoolClient, "query">, form: "current" | "earlier" = "current"): Promise<ErasureEntry[]> {
+  // A column that an earlier form does not have reads as "".
+  const more = ["person", "admin", "counts", "history", "scope"].map((c) => `coalesce(${form === "current" ? c : `to_jsonb(l) ->> '${c}'`}, '') as ${c}`).join(", ");
+  const { rows } = await db.query<Omit<ErasureEntry, "entry" | "time"> & { entry: string; at: Date }>(
+    `select entry, kind, coalesce(version_id, '') as version_id, coalesce(dek_id, '') as dek_id, at, action_id, ${more} from erasure_log l order by entry`,
+  );
+  return rows.map(({ entry, at, ...r }) => ({ ...r, entry: Number(entry), time: at.toISOString() }));
+}
+
 export class KeyringStore {
+  /** Called after a data key was destroyed and its entry in the erasure log is committed. It must return at once. */
+  onErased: (() => void) | undefined;
+
   protected constructor(protected readonly pool: pg.Pool) {}
 
   static connect(url: string, opts: { max?: number } = {}): KeyringStore {
@@ -570,11 +584,41 @@ export class KeyringStore {
 
   /**
    * Destroys the data key of an erased version and adds its entry to the erasure log, in one transaction (REQ-CRYPT-054). A second call for the key adds no entry.
-   * False: the key is not shown to belong to the version, and nothing changed. `scopeId` is the scope that the audit record of the delete names.
+   * False: the key is not shown to belong to the version, and nothing changed. `scopeId` is the scope that the audit record of the delete names;
+   * `goneFrom` is the same scope for a version in a group or org scope, and is left out for one in a private scope.
    */
-  async eraseDataKey(e: { versionId: string; dekId: string; scopeId: string; at: Date; actionId: string }): Promise<boolean> {
-    const { rows } = await this.pool.query<{ ok: boolean }>("select witan_erase_data_key($1, $2, $3, $4, $5) as ok", [e.versionId, e.dekId, e.scopeId, e.at, e.actionId]);
-    return rows[0]?.ok === true;
+  async eraseDataKey(e: { versionId: string; dekId: string; scopeId: string; at: Date; actionId: string; goneFrom?: string }): Promise<boolean> {
+    const { rows } = await this.pool.query<{ ok: boolean }>("select witan_erase_data_key($1, $2, $3, $4, $5, $6) as ok", [e.versionId, e.dekId, e.scopeId, e.at, e.actionId, e.goneFrom ?? ""]);
+    const done = rows[0]?.ok === true;
+    if (done) this.onErased?.();
+    return done;
+  }
+
+  /** The erasure log as it is now, without waiting for a server that is writing the file. */
+  async erasureLogNow(): Promise<ErasureEntry[]> {
+    return erasureEntries(this.pool);
+  }
+
+  /** Gives the whole erasure log to `use`, and keeps every other caller waiting until that ends (REQ-CRYPT-132 item 3). Nothing changes in the keyring. */
+  async withErasureLog<T>(use: (entries: ErasureEntry[]) => Promise<T>): Promise<T> {
+    const client = await this.pool.connect();
+    // A connection that is lost while `use` works on a file has no query to tell.
+    let lost: Error | undefined;
+    const onLost = (e: Error): void => void (lost = e);
+    client.on("error", onLost);
+    try {
+      await client.query("begin");
+      await client.query("select pg_advisory_xact_lock($1)", [ERASURE_LOG_LOCK]);
+      const result = await use(await erasureEntries(client));
+      await client.query("commit");
+      return result;
+    } catch (e) {
+      await client.query("rollback").catch(() => undefined);
+      throw e;
+    } finally {
+      client.off("error", onLost);
+      client.release(lost);
+    }
   }
 
   /**
@@ -793,6 +837,8 @@ export class KeyringStore {
   }
 }
 
+/** The command that finishes a load or a restore, wherever it stopped. */
+export const FINISH_RESTORE = "witan restore --continue";
 
 /**
  * The keyring as the deployment's owner role: the writes only setup, `witan audit finish-setup` and `witan restore` make (REQ-AUD-025, 063). The
@@ -928,10 +974,108 @@ export class KeyringOwner extends KeyringStore {
     }
   }
 
-  /** Sets the chain floor to a record, possibly lower than the one held, or creating it. Only the restore procedure calls it (REQ-AUD-063). */
+  /** The form of the erasure log in a restored keyring: a keyring from an earlier release has none, or one without the history and the scope of its entries. */
+  async erasureLogForm(): Promise<"none" | "earlier" | "current"> {
+    const { rows } = await this.pool.query<{ n: number }>(
+      "select count(*)::int as n from pg_attribute where attrelid = to_regclass('public.erasure_log') and attname in ('entry', 'scope') and not attisdropped",
+    );
+    return (["none", "earlier", "current"] as const)[rows[0]?.n ?? 0] ?? "none";
+  }
+
+  async erasureLog(): Promise<ErasureEntry[]> {
+    const form = await this.erasureLogForm();
+    return form === "none" ? [] : erasureEntries(this.pool, form);
+  }
+
+  /** The action IDs of the restores that this keyring went through, the oldest first (REQ-CRYPT-132 item 6). */
+  async restoresKnown(): Promise<Set<string>> {
+    if ((await this.erasureLogForm()) !== "current") return new Set();
+    const { rows } = await this.pool.query<{ action_id: string }>("select action_id from keyring_restores order by number");
+    return new Set(rows.map((r) => r.action_id));
+  }
+
+  /** The load or restore that has begun here and is not finished, or null. `FINISH_RESTORE` finishes it. */
+  async restoreOpen(): Promise<{ at: Date; backupTime: string; loadCommand: string | null } | null> {
+    if ((await this.pool.query("select 1 where to_regclass('public.restore_open') is not null")).rowCount === 0) return null;
+    const row = (await this.pool.query<{ at: Date; backup_time: string; load_command: string | null }>("select at, backup_time, load_command from restore_open")).rows[0];
+    return row ? { at: row.at, backupTime: row.backup_time, loadCommand: row.load_command } : null;
+  }
+
+  /** The last step of a restore. */
+  async closeRestore(): Promise<void> {
+    await this.pool.query("delete from restore_open");
+  }
+
+  /** Which of these data keys still have a wrap here. */
+  async dataKeysHeld(dekIds: readonly string[]): Promise<Set<string>> {
+    const { rows } = await this.pool.query<{ dek_id: string }>("select distinct dek_id from item_data_keys where dek_id = any($1::text[])", [dekIds]);
+    return new Set(rows.map((r) => r.dek_id));
+  }
+
+  /**
+   * The restore's step for the erasure log (REQ-CRYPT-132 items 4, 6, 7), in one transaction: this restore gets its row, after those of `accepted`, so that it stays
+   * the newest; `add` goes in under its own numbers, in the place of a `lost` entry where there is one, each number of `lost` becomes such an entry, and every wrap
+   * of a data key that the log names goes. Run again it adds only the row of that run. The same transaction sets the mark `restore_open`, and stores what the audit record has to say of this run
+   * (`lateEntries` is null when it adds no late copy, `copyLost`), and returns it together with that of every earlier run that stopped before its record.
+   */
+  async replayErasureLog(p: {
+    add: readonly ErasureEntry[];
+    lost: readonly number[];
+    accepted: readonly string[];
+    at: Date;
+    actionId: string;
+    lateEntries: number | null;
+    copyLost: boolean;
+    /** The mark that keeps the server off until `closeRestore`. */
+    open: { backupTime: string; loadCommand: string | null };
+  }): Promise<{ keysDestroyed: number; lateEntries: number | null; copyLost: boolean }> {
+    const client = await this.pool.connect();
+    try {
+      await client.query("begin");
+      await client.query("lock table erasure_log in exclusive mode");
+      await client.query(
+        `insert into keyring_restores (number, action_id, at)
+           select (select coalesce(max(number), 0) from keyring_restores) + n, id, $2 from unnest($1::text[]) with ordinality u(id, n)`,
+        [[...p.accepted, p.actionId], p.at],
+      );
+      await client.query("update keyring_restores set late_entries = $2, copy_lost = $3, told = false where action_id = $1", [p.actionId, p.lateEntries, p.copyLost]);
+      const of = (f: (e: ErasureEntry) => unknown): unknown[] => p.add.map(f);
+      if (p.add.length > 0) {
+        await client.query(
+          `insert into erasure_log (entry, kind, version_id, dek_id, at, action_id, history, scope)
+             select * from unnest($1::bigint[], $2::text[], $3::text[], $4::text[], $5::timestamptz[], $6::text[], $7::text[], $8::text[])
+           on conflict (entry) do update set kind = excluded.kind, version_id = excluded.version_id, dek_id = excluded.dek_id, at = excluded.at, action_id = excluded.action_id, history = excluded.history, scope = excluded.scope
+             where erasure_log.kind = 'lost'`,
+          [of((e) => e.entry), of((e) => e.kind), of((e) => e.version_id || null), of((e) => e.dek_id || null), of((e) => e.time), of((e) => e.action_id), of((e) => e.history), of((e) => e.scope)],
+        );
+      }
+      if (p.lost.length > 0) {
+        await client.query("insert into erasure_log (entry, kind, at, action_id, history) select n, 'lost', $2, $3, $3 from unnest($1::bigint[]) n on conflict do nothing", [p.lost, p.at, p.actionId]);
+      }
+      const { rows } = await client.query<{ n: number }>(
+        `with gone as (delete from item_data_keys where dek_id in (select dek_id from erasure_log where dek_id is not null) returning dek_id)
+         select count(distinct dek_id)::int as n from gone`,
+      );
+      await client.query("insert into restore_open (at, backup_time, load_command) values ($1, $2, $3) on conflict (only_one) do update set at = excluded.at, backup_time = excluded.backup_time, load_command = excluded.load_command", [p.at, p.open.backupTime, p.open.loadCommand]);
+      const untold = (await client.query<{ late: number | null; lost: boolean }>("select sum(late_entries)::int as late, bool_or(copy_lost) as lost from keyring_restores where not told")).rows[0]!;
+      await client.query("commit");
+      return { keysDestroyed: rows[0]?.n ?? 0, lateEntries: untold.late, copyLost: untold.lost };
+    } catch (e) {
+      await client.query("rollback").catch(() => undefined);
+      throw e;
+    } finally {
+      client.release();
+    }
+  }
+
+  /**
+   * Sets the chain floor to a record, possibly lower than the one held, or creating it. Only the restore procedure calls it (REQ-AUD-063). That record names what the
+   * restores so far did, so the same statement marks them as told: a stop before it repeats a fact in the next record and never drops one.
+   */
   async lowerAuditFloor(f: { orgId: string; epoch: number; seq: number; mac: Uint8Array; tag: Uint8Array }): Promise<void> {
     await this.pool.query(
-      `insert into audit_chain_floor (org_id, epoch, seq, mac, tag, raised_at) values ($1, $2, $3, $4, $5, now())
+      `with told as (update keyring_restores set told = true where not told)
+       insert into audit_chain_floor (org_id, epoch, seq, mac, tag, raised_at) values ($1, $2, $3, $4, $5, now())
        on conflict (singleton) do update set org_id = excluded.org_id, epoch = excluded.epoch, seq = excluded.seq, mac = excluded.mac, tag = excluded.tag, raised_at = excluded.raised_at`,
       [f.orgId, f.epoch, f.seq, Buffer.from(f.mac), Buffer.from(f.tag)],
     );

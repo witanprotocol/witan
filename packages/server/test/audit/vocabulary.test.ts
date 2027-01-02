@@ -32,7 +32,7 @@ const ref = (type: AuditRef["type"], id: string, role = ""): AuditRef => ({ type
 const SPEC: Record<string, { actors: ActorKind[]; required: string[]; optional: string[]; counts: string[]; requiredCounts: string[]; detail: string[] }> = {
   "audit.start": { actors: ["system"], required: [], optional: [], counts: [], requiredCounts: [], detail: [] },
   "deployment.upgrade": { actors: ["system"], required: ["step"], optional: [], counts: ["accounts", "groups"], requiredCounts: ["accounts", "groups"], detail: [] },
-  "deployment.restore": { actors: ["local_operator"], required: ["backup_time"], optional: [], counts: ["restored_head_seq", "floor_seq_before"], requiredCounts: ["restored_head_seq", "floor_seq_before"], detail: [] },
+  "deployment.restore": { actors: ["local_operator"], required: ["backup_time"], optional: ["erasure_log_copy"], counts: ["restored_head_seq", "floor_seq_before", "late_entries"], requiredCounts: ["restored_head_seq", "floor_seq_before"], detail: [] },
   "action.failed": { actors: ["person", "local_operator", "provider_staff", "system"], required: ["failed_action"], optional: [], counts: [], requiredCounts: [], detail: [] },
   "version.delete": { actors: ["person"], required: [], optional: [], counts: ["withheld"], requiredCounts: [], detail: [] },
   "version.restore": { actors: ["person", "system"], required: ["status"], optional: [], counts: [], requiredCounts: [], detail: [] },

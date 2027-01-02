@@ -854,6 +854,21 @@ export const ALERT_KIND: Record<string, { short: string; text: (subject: string,
     short: "record of who opened which notes could not be opened",
     text: () => "A record of who opened which notes could not be opened. It may have been changed. Ask the person who runs the server to look at it.",
   },
+  erasure_log_behind: {
+    short: "list of deleted notes not saved outside the database",
+    text: () =>
+      "Witan keeps a list of deleted notes in a file outside the database. That file is missing, or it has not been up to date for more than an hour. The deletes themselves are done. But if the database is lost and a backup is put back, those notes can be read again. Tell the person who runs the server.",
+  },
+  erasure_log_ahead: {
+    short: "deleted notes may be readable again",
+    text: () =>
+      "The file with the list of deleted notes has a delete that the database does not know. The database was probably put back from an older backup, so a note that somebody deleted may be readable again. Tell the person who runs the server now. A restore with that file puts it right. Until then, nobody should delete a note, because that makes the restore harder.",
+  },
+  erasure_log_replaced: {
+    short: "list of deleted notes was damaged or not ours",
+    text: () =>
+      "The file with the list of deleted notes was damaged, or it belongs to another Witan server. Witan kept it under another name and wrote a new one from the database. Tell the person who runs the server. If the database was put back from an older backup, a note that somebody deleted may be readable again. If two servers use the same folder, each needs its own.",
+  },
   keyring: {
     short: "organisation key could not be opened",
     text: () => "Witan could not open the key that protects this organisation's data. Tell the person who runs the server now.",

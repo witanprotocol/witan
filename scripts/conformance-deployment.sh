@@ -12,7 +12,7 @@ docker rm -f "$NAME" >/dev/null 2>&1 || true
 docker run -d --name "$NAME" --network "$DEP_NET" -p "$HOST_PORT:3000" \
   -e DATABASE_URL=postgres://witan:conf@"$DB_HOST":5432/witan \
   -e WITAN_PUBLIC_BASE_URL="$PUBLIC_URL" \
-  -e WITAN_ENV=test \
+  -e WITAN_ENV=test -e WITAN_ERASURE_LOG_DIR=/tmp \
   -e WITAN_APP_DB_PASSWORD="${WITAN_APP_DB_PASSWORD:-conformance-app-password}" \
   -e WITAN_INDEXER_DB_PASSWORD="${WITAN_INDEXER_DB_PASSWORD:-conformance-indexer-password}" \
   -v "$KEY_FILE_HOST:/run/secrets/witan_kek:ro" \

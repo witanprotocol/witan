@@ -131,6 +131,11 @@ describe("decrypt and permit structure", () => {
       "cli/read-audit.ts", "items/read-audit.ts",
       // The start-time step that adds the credential entries of passkeys bound before passkey sign-in takes the gate's owner keyring (slice 2d, REQ-CRYPT-129).
       "directory/credential-entries.ts",
+      // The backup reads the erasure log and its key as the keyring's owner, to copy the log beside the sealed files and to name files that know more deletes; a load
+      // writes the entries of that copy into the keyring before the item store goes in (REQ-CRYPT-132).
+      "cli/backup.ts", "cli/load.ts",
+      // The start reads, as the keyring's owner, whether a restore is not finished, and closes that connection at once (REQ-CRYPT-062).
+      "backup/open-restore.ts",
       "cli/audit.ts", "cli/restore.ts", "audit/append.ts", "audit/floor.ts", "audit/gate.ts", "audit/restore.ts", "audit/scheduled-verify.ts", "audit/setup.ts", "audit/verify.ts",
     ]);
     const importers = FILES.filter((f) => importsOf(f.text).some((i) => /(^|\/)keyring\/store\.js$/.test(i.from))).map((f) => f.path);

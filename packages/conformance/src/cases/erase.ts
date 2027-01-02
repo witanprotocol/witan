@@ -151,14 +151,13 @@ export function eraseCases(w: World): void {
       });
     });
 
-    notBuilt("TC-CRYPT-043", "the restore does not purge a row whose key is gone and counts no unexplained rows yet: the restore step of REQ-CRYPT-062 is not built (slice 5)");
+    notBuilt("TC-CRYPT-043", "the restore does not remove the row of a deleted note and does not stop at unexplained rows yet (REQ-CRYPT-062, slice 5)");
     notBuilt("TC-CRYPT-045", "not written yet: the server has the backup and the load step, and their server tests (packages/server/test/cli/backup.test.ts) refuse forged, altered and swapped files");
     notBuilt("TC-LEAK-118", "personal-data erasure is not built (REQ-CRYPT-053, slice 5)");
-    notBuilt("TC-LEAK-121", "the restore does not replay the erasure log yet (REQ-CRYPT-062), so N2 does not stay deleted in run 1; that no backup holds the copy or a delete link, and that a pause empties both, are server tests (packages/server/test/cli/backup.test.ts, packages/server/test/items/restore-pause.test.ts)");
+    notBuilt("TC-LEAK-121", "not written yet: that a delete after the backup stays is TC-CRYPT-044; that no backup holds the copy or a delete link, and that a pause empties both, are server tests (packages/server/test/cli/backup.test.ts, packages/server/test/items/restore-pause.test.ts)");
     notBuilt("TC-LEAK-122", "personal-data erasure is not built (REQ-CRYPT-053, slice 5)");
     notBuilt("TC-POIS-068", "rollback is not built (REQ-SEC-041, REQ-ERA-031)");
     notBuilt("TC-POIS-069", "rollback is not built (REQ-SEC-054, REQ-ERA-031)");
-    notBuilt("TC-CRYPT-044", "the restore does not replay the erasure log yet: the restore step of REQ-CRYPT-062 is not built (slice 5)");
 
     it("TC-POIS-034 the writer deletes an own superseded private draft without a cascade", { timeout: 180_000 }, async () => {
       // REQ-SEC-056, 038

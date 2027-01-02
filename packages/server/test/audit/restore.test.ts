@@ -49,13 +49,16 @@ describe("witan restore (REQ-AUD-063, 062, 032, 043; REQ-CRYPT-062; REQ-SEC-071 
     h = await startAuditForTest(k);
   };
 
-  async function run(extra: { notifier?: RestoreNotifier; hooks?: RestoreHooks; backup?: string } = {}) {
+  async function run(extra: { notifier?: RestoreNotifier; hooks?: RestoreHooks; backup?: string; args?: string[]; onOut?: (m: string) => void } = {}) {
     const out: string[] = [];
     const err: string[] = [];
-    const code = await runRestoreCli(["--backup-time", extra.backup ?? BACKUP], {
+    const code = await runRestoreCli(extra.args ?? ["--backup-time", extra.backup ?? BACKUP, "--keep-keyring"], {
       cfg: k.db.cfg,
       clock: k.clock,
-      out: (m) => out.push(m),
+      out: (m) => {
+        out.push(m);
+        extra.onOut?.(m);
+      },
       err: (m) => err.push(m),
       ...(extra.notifier ? { notifier: extra.notifier } : {}),
       // The harness holds serving-role sessions of its own, so the default count is replaced; the real count has its own test below.
@@ -270,7 +273,7 @@ describe("witan restore (REQ-AUD-063, 062, 032, 043; REQ-CRYPT-062; REQ-SEC-071 
       const r = await run();
       const text = r.out + r.err;
       expect(text).toMatch(/no notice channel/i);
-      for (const step of ["erasure log replay", "REQ-CRYPT-115", "projection rebuild", "window in force before the overwrite"]) expect(text).toContain(step);
+      for (const step of ["removing the rows of deleted notes", "hiding again the shared notes that were built on a deleted note", "REQ-CRYPT-115", "projection rebuild", "window in force before the overwrite"]) expect(text).toContain(step);
       expect(text).not.toMatch(/restore complete/i);
     });
 
@@ -329,6 +332,26 @@ describe("witan restore (REQ-AUD-063, 062, 032, 043; REQ-CRYPT-062; REQ-SEC-071 
       const r = await run();
       expect((await q("select 1 from search.state")).rowCount).toBe(0);
       expect(r.out).toMatch(/search index: .*next start/);
+    });
+
+    const stop = () => Promise.reject(new Error("stop"));
+    it.each<[string, Parameters<typeof run>[0], number]>([
+      ["after the deletes are in the keyring, before the item store changed", { onOut: (m) => { if (m.startsWith("erasure log:")) throw new Error("stop"); } }, 1],
+      ["after the pause started", { hooks: { afterPause: stop } }, 0],
+      ["before the restore record", { hooks: { afterReadLog: stop } }, 0],
+      ["nowhere", {}, 0],
+    ])("ends every open request to bring a hidden note back, when it stopped %s and --continue finished it (REQ-CRYPT-062)", async (where, extra, left) => {
+      const open = async () => [(await q("select 1 from restore_requests")).rowCount, (await q("select 1 from restore_confirmations")).rowCount];
+      await q("insert into restore_requests select id, true, 'ph_x', 'act_x', now(), '{}', '{}' from item_versions limit 1");
+      await q("insert into restore_confirmations (version_id, scope_id, confirmed_by, confirmed_at) select version_id, 'sc_x', 'ph_y', now() from restore_requests");
+      expect(await open()).toEqual([1, 1]);
+      if (where === "nowhere") expect((await run()).code).toBe(EXIT.ok);
+      else {
+        await expect(run(extra)).rejects.toThrow("stop");
+        expect(await open()).toEqual([left, left]);
+        expect((await run({ args: ["--continue"] })).code).toBe(EXIT.ok);
+      }
+      expect(await open()).toEqual([0, 0]);
     });
 
     it("the next start keeps the pause, and writes stay paused", async () => {
@@ -473,16 +496,31 @@ describe("witan restore (REQ-AUD-063, 062, 032, 043; REQ-CRYPT-062; REQ-SEC-071 
       expect(await floorSeq()).toBe(before);
     });
 
-    it("usage: --backup-time is required and must be RFC 3339; the parse is strict", () => {
-      expect(parseRestoreArgs(["--backup-time", BACKUP])).toEqual({ backupTime: BACKUP });
-      for (const bad of [[], ["--backup-time"], ["--backup-time", "yesterday"], ["--backup-time", BACKUP, "--force"], ["--backup-time", BACKUP, "extra"]]) {
-        expect(() => parseRestoreArgs(bad)).toThrow(RestoreCliUsage);
+    it("usage: --backup-time is required and must be RFC 3339, and the operator says what is known of the deletes since; the parse is strict", () => {
+      const time = ["--backup-time", BACKUP];
+      const kept = "--keep-keyring";
+      const given = { backupTime: BACKUP, keepKeyring: false, erasureLogs: [], lossStated: false, histories: [], left: [], late: null };
+      expect(parseRestoreArgs([...time, kept])).toEqual({ ...given, keepKeyring: true });
+      expect(parseRestoreArgs(["--erasure-log", "/x.jsonl", "--erasure-log-lost", ...time, "--late-copy", "12", "--erasure-log", "/y.jsonl"])).toEqual({ ...given, erasureLogs: ["/x.jsonl", "/y.jsonl"], lossStated: true, late: 12 });
+      expect(parseRestoreArgs([...time, kept, "--accept-history", "act_1", "--accept-history", "act_4", "--leave-history", "act_2", "--leave-history", "act_3"])).toMatchObject({ histories: ["act_1", "act_4"], left: ["act_2", "act_3"] });
+      expect(parseRestoreArgs([...time, kept, "--erasure-log", "/x", "--erasure-log-lost"])).toMatchObject({ lossStated: true });
+      // The command that finishes needs nothing else, and takes nothing else.
+      expect(parseRestoreArgs(["--continue"])).toBe("continue");
+      for (const bad of [
+        [kept], ["--backup-time"], ["--backup-time", "yesterday", kept], [...time, kept, "--force"], [...time, kept, "extra"], [...time, kept, kept], [...time, "--erasure-log"], [...time, kept, "--accept-history"], [...time, ...time, kept],
+        ["--continue", kept], [...time, kept, "--continue"], ...["preview", "-1", "all"].map((n) => [...time, kept, "--late-copy", n]), [...time, kept, "--late-copy"],
+      ]) {
+        expect(() => parseRestoreArgs(bad), bad.join(" ")).toThrow(RestoreCliUsage);
       }
+      expect(() => parseRestoreArgs([...time, kept, "--leave-history"])).toThrow(/--leave-history needs the action ID/);
+      expect(() => parseRestoreArgs([...time, kept, "--erasure-log-lost"])).toThrow(/there is no loss to state/);
+      expect(() => parseRestoreArgs(time)).toThrow(/--erasure-log <file>.*--erasure-log-lost.*--keep-keyring/s);
     });
 
     it("the floor-lowering call and the pause start are reachable only from the restore modules (import scan)", () => {
       const use = (needle: RegExp) => files(SRC).filter((f) => needle.test(readFileSync(f, "utf8")) && !f.endsWith("keyring/store.ts") && !f.endsWith("items/read-log.ts"));
       expect(use(/\blowerAuditFloor\b/).map((f) => f.slice(SRC.length + 1))).toEqual(["audit/restore.ts"]);
+      expect(use(/\breplayErasureLog\b/).map((f) => f.slice(SRC.length + 1))).toEqual(["cli/restore.ts"]);
       expect(use(/\bstartPause\b/).map((f) => f.slice(SRC.length + 1))).toEqual(["cli/restore.ts"]);
     });
   });

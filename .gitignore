@@ -8,4 +8,5 @@ conformance-results.json
 packages/conformance/.synthetic-*
 deploy/compose/secrets/
 deploy/compose/backups/
+deploy/compose/erasure-log/
 packages/server/.models/

@@ -240,13 +240,14 @@ docker compose exec -T witan witan read-audit --from 2026-12-01T00:00:00Z --to 2
 
 It runs in its own compose service, `backup`, which is not part of `up`: each run starts a container, does one thing and ends. Only that service can write to the backup folder. The server cannot, so whoever takes over the server cannot delete or replace the backups in it.
 
-**Four things you need to get a brain back.** Keep the first three in three places:
+**Five things you need to get a brain back.** Keep the first three in three places:
 
 | What | Where | Without it |
 |---|---|---|
 | The backup files | off this host | the data is lost |
 | The key file `witan-kek` | an offline copy, apart from the backup files | nobody can read the loaded data; the key file is **not** in the backup |
 | The private key of the backup | off this host, apart from the backup files | the backup files cannot be opened |
+| The erasure log, `witan-erasure-log.jsonl` | with the backup files, always the newest one | notes deleted since the backup can be read again |
 | Your settings, `deploy/compose/.env` | with the key file: it holds passwords | you write it again, see below |
 
 If `deploy/compose/.env` is lost, write it again. `WITAN_PUBLIC_BASE_URL` (and `WITAN_HOSTNAME`) must be the same address as before, or every passkey stops working and agents must be connected again. The three passwords may be new ones. Also note which compose files and project name you start with, your ports, proxy settings (`WITAN_BIND`, `WITAN_PROXY_*`, `WITAN_TRUSTED_PROXIES`) and the backup settings.
@@ -260,6 +261,7 @@ The settings go in `deploy/compose/.env`:
 | `WITAN_BACKUP_RECIPIENT` | none | The public key (`age1...`, one key) that every backup is sealed to. Without it `witan backup` refuses to run; it also refuses a private key. |
 | `WITAN_ERASURE_BOUND_DAYS` | `30` | How many days a keyring backup may exist, from 1 to 90 (see the next section). |
 | `WITAN_BACKUPS_DIR` | `./backups` | The folder for the files, relative to `deploy/compose`. One folder per deployment: a run deletes unfinished and expired files by their names, those of another deployment included. |
+| `WITAN_ERASURE_LOG_DIR_HOST` | `./erasure-log` | The folder where the server keeps the erasure log (see "The erasure log"), relative to `deploy/compose`. One folder per deployment. |
 
 1. On a machine that is not the server, make a key pair with [`age`](https://age-encryption.org) 1.3 or newer: `age-keygen -pq -o witan-backup.key`. The file is the private key; keep it off the server. The command prints the public key, which starts with `age1`.
 2. Put the public key in `deploy/compose/.env` as `WITAN_BACKUP_RECIPIENT`.
@@ -278,8 +280,8 @@ The settings go in `deploy/compose/.env`:
 
    Keep `run` as it is and do not use `exec`: a run deletes old keyring files also while the server or the database is down. If the runs are further apart than a day, say so, for example once a week: `... run --rm --no-deps -T backup witan backup --every-hours 168`. The command warns when the last backup is older than that.
 
-6. Copy the new files off the host after each run, and watch the exit status. Anything but 0 needs you: the message says what failed. The files get their final names only when both are whole; a failed run leaves none of its own behind. Do not rename the files. Each run prints the SHA-256 of both files and the release that made them. Keep that output somewhere else than the files: it tells you which release to check out for a load, and whether a file was changed, even by someone who has the key file.
-7. **Test it.** Load a backup on another machine with your offline copy of the key file, as below, and read a note. Do this once now and again after each upgrade. A backup that was never loaded is a hope. **Then take the test away again**: it is a full copy of the brain with its keyring, and it counts under the erasure bound. On that machine run `docker compose -f deploy/compose/compose.yaml down -v`, and delete the backup files, `deploy/compose/secrets/witan-kek` and the private key.
+6. Copy the whole folder off the host after each run, not a fixed list of names, and watch the exit status. Anything but 0 needs you: the message says what failed. The files get their final names only when both are whole; a failed run leaves none of its own behind. Do not rename the files. Each run prints the SHA-256 of both files and the release that made them. Keep that output somewhere else than the files: it tells you which release to check out for a load, and whether a file was changed, even by someone who has the key file.
+7. **Test it.** Load a backup on another machine with your offline copy of the key file, as below, and read a note. Do this once now and again after each upgrade. A backup that was never loaded is a hope. **Then take the test away again**: it is a full copy of the brain with its keyring, and it counts under the erasure bound. On that machine run `docker compose -f deploy/compose/compose.yaml down -v`, and delete the backup files, `deploy/compose/secrets/witan-kek` and the private key. Delete the `erasure-log` folder of the test as well, and never give its file to the real brain. A restore there refuses it until you name the restore of the test, but if you do, the notes you deleted in the test lose their keys for good.
 
 The server keeps running during a backup. Keep the clock of the host in sync: the ages of the files go by it.
 
@@ -300,6 +302,70 @@ Witan erases by destroying a key. A backup of the keyring still holds that key, 
 
 - **It does not protect against someone who has the key file.** The running server has it. After the server or its host was taken over, load only a backup from before that: the later ones can hold what the attacker put into the live database, and loading a backup runs the SQL in it with the rights of the database owner.
 - **An old backup stays genuine.** Someone can put an old pair in place of the new one. `witan load` prints when both files were made, and refuses a file whose name says something else; check that the times are the ones you expect.
+
+### The erasure log
+
+A backup from before a delete still holds the key of the deleted note. So that a restore does not bring the note back, the server keeps a list of all deletes in a file outside the database: `witan-erasure-log.jsonl` in `WITAN_ERASURE_LOG_DIR_HOST`. A load or a restore reads it and destroys those keys again.
+
+**Never move, rename or delete an erasure log to get a command to work.** Put every copy you find in the backup folder, under any name that ends in `.jsonl`, and leave it there. `witan load`, `witan restore` and the daily `witan backup` read all of them, and name the ones that are still needed. The server gives its own old file another name when nothing in it is needed any more.
+
+- **What is in it:** IDs, person handles and times. No names and no text of a note. It is not sealed: whoever reads it sees when something was deleted, not what. Every entry has a tag made with your org key, so a changed entry is found. It also names the last `witan restore` before it (`history`), so that the deletes of a test copy can be told from those of the real brain. That does not work for a copy of the volumes that was started elsewhere without `witan restore`. For a note that was shared with a group or the organisation it holds the ID of that place (`scope`). For a private note the field is empty.
+- **Who writes it:** the server only. It writes the file again after each delete. If it finds a file there that belongs to another brain, damaged lines, or no end that it can read, it keeps that file as `witan-erasure-log-replaced-<time>.jsonl` and writes a new one. It does the same after a restore that put the deletes of the file under other numbers. If the server finds damage for a delete that it does not know, or cannot tell where the file ended, the admins get an alert too. Look at the kept file, and check that no other Witan server uses this folder (`WITAN_ERASURE_LOG_DIR_HOST`). If it cannot write, the delete still works, the server log says so, the server tries again every hour, and after an hour the admins get an alert ("list of deleted notes not saved outside the database").
+- **`witan backup` copies it** to the backup folder as `witan-erasure-log.jsonl`. It never expires. Always keep the newest one: it holds all earlier deletes too. The file is there from the first start after `witan setup`. Its last line says where the list ends, so it has one line until something is deleted. If it is not there, or has a line that does not belong to this brain, the backup waits up to 10 seconds for the server to write it, then says so and exits with 1; the two backup files are written all the same.
+- **Copy it off the host at least as often as the backup.** When the host is lost, deletes made after your last copy are not known, and those notes can be read again after a restore. For fewer lost deletes, copy the folder `deploy/compose/erasure-log` itself more often.
+- **An older copy looks right.** Nothing can show that a newer one existed. The load prints the highest number and the latest time in the list: check that they are the ones you expect. The load also prints the same for the copy you gave. A copy that is cut off or damaged at its end is noticed.
+- **When it says that a line "is taken for what the log has", that is a guess by its number.** If you have a better copy of that file, run `witan restore` with it, also afterwards.
+- **Give each file by itself, as it is.** Never put two of them together in one file.
+- **It does not protect against someone who has the org key**, that is the key file and the keyring: they can write entries that pass.
+
+**When to run `witan restore` for it.** Leave every file where it is.
+
+- **The admins get the alert "deleted notes may be readable again".** A file knows a delete that the keyring does not: an older keyring was put back without it.
+- **`witan backup` ends with `ATTENTION` and exits with 1.** It names each file that is not used yet, and what to add for it. Until you run the restore, it writes the server's file beside its old copy, under another name. When a file in the backup folder has damaged or missing lines that nothing explains, it says so once, and the file is then called `witan-erasure-log-damaged-<time>.jsonl`. A file whose name does not end in `.jsonl`, such as a packed one, keeps its name and is named every day: unpack it, or give it a name that ends in `.jsonl`.
+- **You put a database back without `witan load`**, for example with a snapshot of the machine or a copy of the volume. Always run it then, also when nothing looks wrong: the files cannot show that this happened.
+
+**After a machine snapshot both folders are old too.** First put the newest `witan-erasure-log.jsonl` from off this host in the backup folder, under another name. Do not let the next copy off the host write over it.
+
+**One command, with every file that it names.** Stop the server first:
+
+```sh
+docker compose -f deploy/compose/compose.yaml stop witan
+```
+
+```sh
+docker compose -f deploy/compose/compose.yaml run --rm --no-deps backup witan restore \
+  --backup-time <the time of the backup> --erasure-log /erasure-log/witan-erasure-log.jsonl
+```
+
+The time of the backup is in the name of its files: `witan-items-20261231T024707Z-...` is `2026-12-31T02:47:07Z`. For a snapshot it is the time of the snapshot.
+
+The command reads all files before it changes anything. If something is open, it changes nothing and lists everything at once, with what to add. Run the same command again with that added. If it then asks for more, add that as well:
+
+| It says | Add |
+|---|---|
+| another file knows deletes that are not used yet | `--erasure-log <that file>`. You can give it more than once. |
+| a file has damaged lines, has no line for a number, or has no end that can be read | a better copy, with `--erasure-log`. If there is none: `--erasure-log-lost`. The good lines are still used. Notes deleted under the bad ones can be read, and the audit log records the loss. Without the end of a file nobody can tell whether it had more deletes, so the command then asks for `--erasure-log-lost` also with a better copy, and again in each later run that meets such a file: a newer file can be cut off at the same place. |
+| deletes have a number that holds another delete in the log | `--late-copy <the number it shows>`. A note was deleted here since the database was put back, so these deletes go to the end of the list. It shows the IDs of the versions that lose their key. It also shows how far each copy goes: if you expect a later delete, look for a newer copy first. This cannot be undone. |
+| deletes are from after a restore that this keyring never went through | one of the two below |
+
+For the last one, look at the action ID and the time it shows. The command cannot tell these two apart:
+
+- **An older backup of this brain was put back before that time.** Then these are real deletes: add `--accept-history <action ID>`.
+- **A test copy of this brain wrote the file.** Then its deletes must not be used here, because that destroys the keys of notes for good: add `--leave-history <action ID>`. The command shows the versions that can still be read, and the audit log records the copy as lost. At the end it asks you to move that file out of the folder. This is the only time that you move one.
+
+**When it has ended**, start the server again with `docker compose -f deploy/compose/compose.yaml up -d --wait`. New notes and corrections wait for 8 hours by default. If you also put a backup back, go on with "After a restore" below.
+
+**If a load or a restore stopped half way**, the server does not start, and its log says so. The deletes are already in the keyring then, so this needs no file and no other option:
+
+```sh
+docker compose -f deploy/compose/compose.yaml run --rm --no-deps backup witan restore --continue
+```
+
+If the item store was not loaded yet, it shows the `witan load ... --continue` command to run instead. Run that one in the same service, with `-T` after `--no-deps`. Until one of them has finished, the audit log may not show this restore, and `witan backup` ends with 1.
+
+If you had left out a test copy with `--leave-history`, move its file out of the folder now, and do not accept it.
+
+**After such a restore the admins can get one alert for each deleted note: "A stored note could not be opened".** The rows of the deleted notes are back, without their keys, and the server reports each one when it builds the search index or when somebody tries to open the note. That is expected; do not put another keyring back for it. A later release removes these rows.
 
 ### Clearing the database files: `witan maintain` (REQ-CRYPT-056)
 
@@ -362,8 +428,8 @@ Use the release that made the backup. The output of the backup names it; if you 
 
 `docker compose run` and `up` keep using an image that is already there, also after a `git checkout`. So **after every checkout the next command needs `--build`**, as below. The database must be new and empty, and the server must not have been started on it: a server that starts on an empty volume makes a new key. Read "After a restore" below first; it names one thing to do before the old deployment goes.
 
-1. Clone the repository if this is a new machine, check out the release (`git fetch --tags && git checkout v<release>`), and make the two folders, which are not in git: `mkdir -p deploy/compose/secrets deploy/compose/backups`. Put `deploy/compose/.env` in place, and set your project name (see "Your project name").
-2. Put the copy of the key file back as `deploy/compose/secrets/witan-kek`, and the two files of one run in `deploy/compose/backups`, under their own names. On Linux they must belong to the user of the service:
+1. Clone the repository if this is a new machine, check out the release (`git fetch --tags && git checkout v<release>`), and make the folders, which are not in git: `mkdir -p deploy/compose/secrets deploy/compose/backups`. Put `deploy/compose/.env` in place, and set your project name (see "Your project name").
+2. Put the copy of the key file back as `deploy/compose/secrets/witan-kek`, and the two files of one run in `deploy/compose/backups`, under their own names, with the **newest** `witan-erasure-log.jsonl` you have. If the old host still has its own folder `deploy/compose/erasure-log`, use the file from there: it is the newest. On Linux they must belong to the user of the service:
 
    ```sh
    sudo install -o 1000 -g 1000 -m 0400 <the copy of the key file> deploy/compose/secrets/witan-kek
@@ -375,8 +441,15 @@ Use the release that made the backup. The output of the backup names it; if you 
 
    ```sh
    docker compose -f deploy/compose/compose.yaml run --rm --build --no-deps -T backup witan load \
-     --items /backups/witan-items-<...>.age --keyring /backups/witan-keyring-<...>.age < witan-backup.key
+     --items /backups/witan-items-<...>.age --keyring /backups/witan-keyring-<...>.age \
+     --erasure-log /backups/witan-erasure-log.jsonl < witan-backup.key
    ```
+
+   The paths are those inside the container. On the same host the newest file is the server's own: `--erasure-log /erasure-log/witan-erasure-log.jsonl`. The command reads every erasure log in both folders. If one of them is still needed, or something else is open, it loads nothing and lists what to add to the same command; the table in "The erasure log" explains each line.
+
+   **If you have no erasure log**, say so with `--erasure-log-lost` instead: notes deleted after the backup can then be read again, and the audit log records that the copy was lost. If a copy turns up later, put it in the backup folder, stop the server and run `witan restore` with it.
+
+   **If it warns about entries from a restore that the keyring of this backup never went through**, the file you gave knows deletes from after another restore, and they are used. That is right when this brain once went back to an older backup. If the file comes from a test copy, start again with a new, empty volume and add the `--leave-history <action ID>` that the warning shows.
 
    If it names another release, check that one out and run the same command again. It reads both files to the end and checks them before it changes anything. It refuses a file this deployment did not make, a keyring backup that is older than the item store backup, files of two deployments, and a database that is not empty. Then it loads both, checks that the keyring has the data key of every note version, and runs `witan restore` with the right time by itself.
 5. Go on with "After a restore" below: first its step 1, while the release of the backup is still checked out. Then check out the current release if that is another one (read "Upgrading from one alpha to the next" first), and start the server with your compose files: `docker compose -f deploy/compose/compose.yaml up -d --build --wait`.
@@ -385,19 +458,28 @@ Use the release that made the backup. The output of the backup names it; if you 
    - Point the DNS name at the new machine, if you use one, and check that people reach it.
    - Set up the daily backup again (steps 3 to 6 of "Setting it up") and make one now. The backup folder, the `cron` line and the copy off the host did not come with the backup.
 
-**If only the item store is lost and the keyring database is still there, keep the live keyring**: give `--keep-keyring` instead of `--keyring <file>`. The live keyring knows every erasure since the backup; an older one from a file would bring the erased keys back.
+**If only the item store is lost and the keyring database is still there, keep the live keyring**: give `--keep-keyring` instead of `--keyring <file>`. The live keyring knows every erasure since the backup, so no erasure log has to be given; an older keyring from a file would bring the erased keys back. If a file in the two folders knows more all the same, the command says what to add. Keys that the live keyring loses are gone for good, so here it also asks about entries from a restore that it never went through.
 
-**If it says that note versions have no data key**, the backup is loaded but `witan restore` has not run, and the exit status is 1. The number is right when that many were erased after the backup, which happens with `--keep-keyring`; then finish with the `witan restore` command it prints: `docker compose -f deploy/compose/compose.yaml run --rm --no-deps backup witan restore --backup-time <the time it prints>`. Otherwise the keyring is older than the item store and those notes cannot be read: do not go on, and start again with files that fit.
+**If it says that note versions have no data key**, the backup is loaded but `witan restore` has not run, and the exit status is 1. Notes that the erasure log names are not counted. The number is right when that many were deleted after the backup and the erasure log lost their entries; then finish with `docker compose -f deploy/compose/compose.yaml run --rm --no-deps backup witan restore --continue`. Otherwise the keyring is older than the item store and those notes cannot be read: do not go on, and start again with files that fit.
 
-**If a load fails or is stopped half way**, the message says what is in the database. After a power cut, run the same load again: it removes what the stopped one left of the keyring, and if it says that the item store database is not empty, start again with a new, empty volume.
+**If a load fails or is stopped half way**, the message says what is in the database and what to do. After a power cut there is no message. Then run the same load again. If it says that a database is not empty, run `witan restore --continue`. If it says that there is no keyring database, or that the keyring holds no org key, start again with a new, empty volume. For any other refusal, remove the cause. **With `--keep-keyring` never delete the volume**: the live keyring is in it.
 
-A later release adds a copy of the erasure log to the backup folder, under a name that starts with `witan-erasure-log`. Copy the whole folder off the host, not a fixed list of names, and that file goes with it.
+**If it says that a server was started on the empty item store**, and you keep the live keyring, make only the item store database empty. Do this only when the message says so: it deletes everything in that database. Stop the server first. The keyring is in another database, `witan_keyring`, and stays.
+
+```sh
+docker compose -f deploy/compose/compose.yaml exec db psql -U witan -d postgres \
+  -c 'drop database witan with (force)' -c 'create database witan'
+```
+
+Then run the load that the message names.
 
 ## After a restore (R16)
 
 A restore puts back an older state. It can bring back a second factor the holder had removed, recovery codes that were already used, and reset the throttle counters (R16 in `spec/security/threat-model.md`). It also empties the read log, so the server pauses calls that create a version for one observation window after every restore (REQ-SEC-071); reads and confirming proposals go on. Tell the holders of factors that were removed on purpose to remove them again.
 
-A restore from an older backup also undoes every change made after that backup. Besides the removals above, these come back: notes that were deleted (with their data keys, if the keyring is restored too), group memberships, steward and admin roles, scope mappings, agent grants and blocks, names shown to colleagues that were changed or removed, disabled accounts, revoked sessions, rejected and withdrawn proposals (such a proposal is pending again, so a steward can approve it), cancelled setup codes, revoked token signing keys, and changed passwords (the old password works again). `witan restore` does not replay the erasure log or replace the signing keys, and says so when it ends.
+A restore from an older backup also undoes every change made after that backup. Besides the removals above, these come back: the rows of notes that were deleted (nobody can read them, because the restore destroys their keys again from the erasure log; without that log they can be read), group memberships, steward and admin roles, scope mappings, agent grants and blocks, names shown to colleagues that were changed or removed, disabled accounts, revoked sessions, rejected and withdrawn proposals (such a proposal is pending again, so a steward can approve it), cancelled setup codes, revoked token signing keys, and changed passwords (the old password works again). `witan restore` does not remove the rows of deleted notes or replace the signing keys, and says so when it ends. Each of those rows can give the admins one alert (see "After such a restore" above).
+
+**Shared notes that were built on a deleted note are not hidden again.** When the delete was made after the backup, the restore destroys the key of the deleted note, but everybody in their place can read and find the notes that were built on it, and these can repeat what the deleted note said. Waiting notes that went back to their writers wait for approval again. Nothing lists these notes, and the stewards do not find them under Hidden notes. Tell the stewards which notes were deleted since the backup, if you know it, and ask them to look for what was built on them: a steward has to delete those notes, and to reject the waiting ones.
 
 **Deleting a shared note.** A steward deletes one with a link that `brain_delete` gives their AI app: the link works once, for 1 hour, only for that person, and only while that app may still read and delete notes in that place. The server makes such links only when `WITAN_PUBLIC_BASE_URL` starts with `https://`, or with `http://` and an address of the computer itself (`localhost`, `127.0.0.1`, `[::1]`), as in a trial. With `http://` and any other address the tool answers that it is unavailable, and the log says why. The notes that were built on the deleted one are hidden or go back to their writers in the same step. That step has a time limit, 60 seconds unless `WITAN_TRANSITION_TIMEOUT_SECONDS` says otherwise. It was tested with 5000 hidden notes and 1000 that go back. The stewards of a hidden note's place find it under Approvals, Hidden notes, and can bring it back there or delete it for good. When it was built on content of another place, a steward of that place may have to agree first. A restore of a backup cancels every link that is still open. It also ends every open request to bring a hidden note back, so the stewards have to ask again.
 
@@ -644,4 +726,6 @@ Then follow "After a restore (R16)", with the old release's images and the key f
 docker compose -f deploy/compose/compose.yaml run --rm witan witan restore --backup-time <the time of the copy, RFC 3339>
 ```
 
-If you do not need the data, the simpler way back is a new deployment: `down -v`, then the quickstart of the new alpha.
+If the old release already keeps an erasure log, it also asks for it: add `--erasure-log /erasure-log/witan-erasure-log.jsonl`, and what else it names (see "The erasure log").
+
+If you do not need the data, the simpler way back is a new deployment: `down -v`, then the quickstart of the new alpha. `down -v` leaves the folders `deploy/compose/erasure-log` and `deploy/compose/backups`; delete them when nobody needs that brain any more.
